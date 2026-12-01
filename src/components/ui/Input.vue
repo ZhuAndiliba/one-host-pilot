@@ -1,0 +1,158 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type HTMLAttributes } from 'vue'
+import { buildInkDoubleRectPath, buildInkMarkerSweepPath } from '@/lib/ink'
+import { cn } from '@/lib/utils'
+import { useThemeStore } from '@/stores/theme'
+
+export interface InputProps {
+  modelValue?: string | number
+  type?: string
+  placeholder?: string
+  disabled?: boolean
+  readonly?: boolean
+  /** Use monospace tabular font for IPs, ports, fingerprints, hostnames */
+  mono?: boolean
+  size?: 'sm' | 'default'
+  id?: string
+  name?: string
+  autocomplete?: string
+  class?: HTMLAttributes['class']
+}
+
+const props = withDefaults(defineProps<InputProps>(), {
+  type: 'text',
+  disabled: false,
+  readonly: false,
+  mono: false,
+  size: 'default',
+})
+
+const emit = defineEmits<{
+  'update:modelValue': [value: string]
+}>()
+
+const { isLooseleaf, isDark } = useThemeStore()
+const uid = useId()
+const inputRef = ref<HTMLInputElement | null>(null)
+const box = ref({ width: 220, height: 32 })
+const isFocused = ref(false)
+
+let resizeObserver: ResizeObserver | null = null
+
+function measure() {
+  const el = inputRef.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const w = Math.max(40, Math.round(rect.width))
+  const h = Math.max(24, Math.round(rect.height))
+  if (w !== box.value.width || h !== box.value.height) {
+    box.value = { width: w, height: h }
+  }
+}
+
+onMounted(() => {
+  if (!inputRef.value) return
+  measure()
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(measure)
+    resizeObserver.observe(inputRef.value)
+  }
+})
+
+watch(isLooseleaf, async (active) => {
+  if (active) {
+    await nextTick()
+    measure()
+  }
+})
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = null
+})
+
+/**
+ * In Looseleaf mode, render deterministic hand-drawn double-pass ink frame directly as
+ * an SVG data URI on the native <input>. In shadcn mode, returns undefined for pure crisp CSS.
+ */
+const inkBgStyle = computed(() => {
+  if (!isLooseleaf.value) return undefined
+
+  const w = box.value.width
+  const h = box.value.height
+  const seed = `input:${props.name ?? props.id ?? uid}`
+  const { primary, secondary } = buildInkDoubleRectPath({
+    width: w,
+    height: h,
+    seed,
+    radius: 6,
+    inset: 2,
+    density: isFocused.value ? 'crisp' : 'subtle',
+    jitter: isFocused.value ? 1.25 : 0.95,
+    overshoot: isFocused.value ? 1.9 : 1.4,
+    segmentLength: 28,
+  })
+
+  const stroke = isFocused.value
+    ? isDark.value
+      ? '#6cb7a4'
+      : '#245a4f'
+    : isDark.value
+      ? 'rgba(236,229,213,0.62)'
+      : 'rgba(28,25,21,0.74)'
+
+  const hiFill = isDark.value ? 'rgba(234,204,108,0.22)' : 'rgba(243,220,122,0.48)'
+  const focusSweep = isFocused.value
+    ? `<path d="${buildInkMarkerSweepPath({
+        width: w,
+        height: h,
+        seed: `${seed}:hi`,
+        paddingX: 4,
+        paddingY: Math.max(4, h - 9),
+        slant: 2.5,
+        jitter: 0.7,
+      })}" fill="${hiFill}" />`
+    : ''
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${focusSweep}<path d="${secondary}" fill="none" stroke="${stroke}" stroke-width="${isFocused.value ? 1.25 : 1}" opacity="${isFocused.value ? 0.36 : 0.28}" stroke-linecap="round" stroke-linejoin="round"/><path d="${primary}" fill="none" stroke="${stroke}" stroke-width="${isFocused.value ? 1.85 : 1.5}" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+
+  return {
+    backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`,
+    backgroundRepeat: 'no-repeat',
+    backgroundSize: '100% 100%',
+  }
+})
+
+function onInput(event: Event) {
+  const target = event.target as HTMLInputElement
+  emit('update:modelValue', target.value)
+}
+</script>
+
+<template>
+  <input
+    ref="inputRef"
+    :id="id"
+    :name="name"
+    :type="type"
+    :value="modelValue ?? ''"
+    :placeholder="placeholder"
+    :disabled="disabled"
+    :readonly="readonly"
+    :autocomplete="autocomplete"
+    :style="inkBgStyle"
+    :class="
+      cn(
+        isLooseleaf
+          ? 'flex w-full rounded-[var(--ll-radius)] border-0 bg-surface text-ink placeholder:text-ink-faint shadow-[var(--ll-shadow-sm)] transition-[background-color,box-shadow] duration-150 focus:outline-none focus:shadow-[var(--ll-shadow)] disabled:cursor-not-allowed disabled:bg-paper-2 disabled:opacity-60'
+          : 'flex w-full rounded-md border border-input bg-card text-foreground placeholder:text-muted-foreground shadow-xs transition-[border-color,box-shadow] duration-150 focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20 disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-50',
+        size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]',
+        mono && 'font-mono-num',
+        props.class
+      )
+    "
+    @focus="isFocused = true"
+    @blur="isFocused = false"
+    @input="onInput"
+  />
+</template>

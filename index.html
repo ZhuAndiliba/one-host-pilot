@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="shadcn">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>OHP · One-Host Pilot</title>
+    <script>
+      ;(function () {
+        try {
+          var root = document.documentElement
+          var mode = localStorage.getItem('sc_theme_mode') || 'system'
+          var prefersDark =
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches
+          var isDark = mode === 'dark' || (mode === 'system' && prefersDark)
+          root.classList.toggle('dark', isDark)
+          root.dataset.theme = isDark ? 'dark' : 'light'
+          root.style.colorScheme = isDark ? 'dark' : 'light'
+
+          var skin = 'shadcn'
+          var rawPlugins = localStorage.getItem('sc_plugins_v1')
+          if (rawPlugins) {
+            try {
+              var parsedPlugins = JSON.parse(rawPlugins)
+              if (parsedPlugins && parsedPlugins['looseleaf-theme'] === true) {
+                skin = 'looseleaf'
+              }
+            } catch (_) {
+              if (localStorage.getItem('sc_theme_skin') === 'looseleaf') {
+                skin = 'looseleaf'
+              }
+            }
+          }
+          root.dataset.skin = skin
+        } catch (_) {}
+      })()
+    </script>
+  </head>
+  <body class="ll-paper-canvas text-ink antialiased selection:bg-[var(--ll-hi)] selection:text-[var(--ll-ink)]">
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

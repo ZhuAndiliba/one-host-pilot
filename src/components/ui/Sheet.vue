@@ -1,0 +1,336 @@
+<script setup lang="ts">
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  useId,
+  watch,
+  type ComponentPublicInstance,
+  type HTMLAttributes,
+} from 'vue'
+import {
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogOverlay,
+  DialogPortal,
+  DialogRoot,
+  DialogTitle,
+  DialogTrigger,
+} from 'reka-ui'
+import { X } from 'lucide-vue-next'
+import { buildInkLinePath } from '@/lib/ink'
+import { cn } from '@/lib/utils'
+import { useThemeStore } from '@/stores/theme'
+
+export type SheetSide = 'right' | 'left' | 'bottom'
+export type SheetSize = 'sm' | 'md' | 'lg' | 'xl' | 'full'
+
+export interface SheetProps {
+  open?: boolean
+  defaultOpen?: boolean
+  side?: SheetSide
+  size?: SheetSize
+  title?: string
+  description?: string
+  showClose?: boolean
+  class?: HTMLAttributes['class']
+  bodyClass?: HTMLAttributes['class']
+}
+
+const props = withDefaults(defineProps<SheetProps>(), {
+  side: 'right',
+  size: 'md',
+  showClose: true,
+})
+
+const emit = defineEmits<{
+  'update:open': [open: boolean]
+}>()
+
+const { isLooseleaf } = useThemeStore()
+const uid = useId()
+const contentRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
+const box = ref({ width: 440, height: 680 })
+let observer: ResizeObserver | null = null
+
+function resolveContentEl(): HTMLElement | null {
+  const raw = contentRef.value
+  if (!raw) return null
+  if (raw instanceof HTMLElement) return raw
+  const el = (raw as ComponentPublicInstance).$el
+  return el instanceof HTMLElement ? el : null
+}
+
+function measureContent() {
+  const el = resolveContentEl()
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const w = Math.max(120, Math.round(rect.width))
+  const h = Math.max(120, Math.round(rect.height))
+  if (w !== box.value.width || h !== box.value.height) {
+    box.value = { width: w, height: h }
+  }
+}
+
+function bindObserver() {
+  observer?.disconnect()
+  observer = null
+  const el = resolveContentEl()
+  if (!el) return
+  measureContent()
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(measureContent)
+    observer.observe(el)
+  }
+}
+
+watch(
+  [contentRef, () => props.open, isLooseleaf],
+  async () => {
+    await nextTick()
+    bindObserver()
+  },
+  { flush: 'post' }
+)
+
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  observer = null
+})
+
+const edgePrimaryPath = computed(() => {
+  if (!isLooseleaf.value) return ''
+  const isHorizontal = props.side === 'bottom'
+  return buildInkLinePath({
+    length: isHorizontal ? box.value.width : box.value.height,
+    seed: `sheet:edge:${props.side}:${uid}`,
+    orientation: isHorizontal ? 'horizontal' : 'vertical',
+    center: 4,
+    padding: 2,
+    density: 'crisp',
+  })
+})
+
+const edgeSecondaryPath = computed(() => {
+  if (!isLooseleaf.value) return ''
+  const isHorizontal = props.side === 'bottom'
+  return buildInkLinePath({
+    length: isHorizontal ? box.value.width : box.value.height,
+    seed: `sheet:edge2:${props.side}:${uid}`,
+    orientation: isHorizontal ? 'horizontal' : 'vertical',
+    center: 4.8,
+    padding: 4,
+    density: 'crisp',
+  })
+})
+
+const sideClasses = computed(() => {
+  if (props.side === 'left') {
+    const widthMap: Record<SheetSize, string> = {
+      sm: 'w-[260px] max-w-[86vw]',
+      md: 'w-[300px] max-w-[88vw]',
+      lg: 'w-[380px] max-w-[92vw]',
+      xl: 'w-[480px] max-w-[94vw]',
+      full: 'w-screen',
+    }
+    return cn(
+      'll-animate-sheet-left inset-y-0 left-0 h-full',
+      isLooseleaf.value
+        ? 'shadow-[4px_0_0_rgba(28,25,21,0.84)] dark:shadow-[5px_0_0_rgba(5,7,10,0.95)]'
+        : 'border-r border-border shadow-xl',
+      widthMap[props.size]
+    )
+  }
+
+  if (props.side === 'bottom') {
+    const heightMap: Record<SheetSize, string> = {
+      sm: 'max-h-[42vh]',
+      md: 'max-h-[62vh]',
+      lg: 'max-h-[78vh]',
+      xl: 'max-h-[88vh]',
+      full: 'h-[94vh]',
+    }
+    return cn(
+      'll-animate-sheet-bottom inset-x-0 bottom-0 w-full',
+      isLooseleaf.value
+        ? 'rounded-t-[8px] shadow-[0_-4px_0_rgba(28,25,21,0.84)] dark:shadow-[0_-5px_0_rgba(5,7,10,0.95)]'
+        : 'rounded-t-xl border-t border-border shadow-xl',
+      heightMap[props.size]
+    )
+  }
+
+  const widthMap: Record<SheetSize, string> = {
+    sm: 'w-[340px] max-w-[92vw]',
+    md: 'w-[440px] max-w-[94vw]',
+    lg: 'w-[560px] max-w-[96vw]',
+    xl: 'w-[680px] max-w-[96vw]',
+    full: 'w-screen',
+  }
+  return cn(
+    'll-animate-sheet-right inset-y-0 right-0 h-full',
+    isLooseleaf.value
+      ? 'shadow-[-4px_0_0_rgba(28,25,21,0.84)] dark:shadow-[-5px_0_0_rgba(5,7,10,0.95)]'
+      : 'border-l border-border shadow-xl',
+    widthMap[props.size]
+  )
+})
+</script>
+
+<template>
+  <DialogRoot
+    :open="open"
+    :default-open="defaultOpen"
+    @update:open="emit('update:open', $event)"
+  >
+    <DialogTrigger v-if="$slots.trigger" as-child>
+      <slot name="trigger" />
+    </DialogTrigger>
+
+    <DialogPortal>
+      <DialogOverlay
+        class="ll-animate-fade-in fixed inset-0 z-50 bg-[var(--ll-scrim)] backdrop-blur-[1px]"
+      />
+      <DialogContent
+        ref="contentRef"
+        :class="
+          cn(
+            'fixed z-50 flex flex-col focus:outline-none',
+            isLooseleaf ? 'll-surface-paper text-ink' : 'bg-card text-card-foreground',
+            sideClasses,
+            props.class
+          )
+        "
+      >
+        <!-- Looseleaf Mode: Hand-Drawn Double Ink Border along Sheet Opening Edge -->
+        <template v-if="isLooseleaf">
+          <svg
+            v-if="side === 'right'"
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-y-0 -left-[3px] z-[20] h-full w-[8px] overflow-visible"
+            :viewBox="`0 0 8 ${box.height}`"
+            preserveAspectRatio="none"
+          >
+            <path
+              :d="edgeSecondaryPath"
+              fill="none"
+              stroke="var(--ll-border-strong)"
+              stroke-width="1.3"
+              opacity="0.34"
+              stroke-linecap="round"
+            />
+            <path
+              :d="edgePrimaryPath"
+              fill="none"
+              stroke="var(--ll-border-strong)"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+
+          <svg
+            v-else-if="side === 'left'"
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-y-0 -right-[3px] z-[20] h-full w-[8px] overflow-visible"
+            :viewBox="`0 0 8 ${box.height}`"
+            preserveAspectRatio="none"
+          >
+            <path
+              :d="edgeSecondaryPath"
+              fill="none"
+              stroke="var(--ll-border-strong)"
+              stroke-width="1.3"
+              opacity="0.34"
+              stroke-linecap="round"
+            />
+            <path
+              :d="edgePrimaryPath"
+              fill="none"
+              stroke="var(--ll-border-strong)"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+
+          <svg
+            v-else
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-x-0 -top-[3px] z-[20] h-[8px] w-full overflow-visible"
+            :viewBox="`0 0 ${box.width} 8`"
+            preserveAspectRatio="none"
+          >
+            <path
+              :d="edgeSecondaryPath"
+              fill="none"
+              stroke="var(--ll-border-strong)"
+              stroke-width="1.3"
+              opacity="0.34"
+              stroke-linecap="round"
+            />
+            <path
+              :d="edgePrimaryPath"
+              fill="none"
+              stroke="var(--ll-border-strong)"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </template>
+
+        <!-- Header -->
+        <div
+          v-if="$slots.header || title || description || showClose"
+          :class="
+            isLooseleaf
+              ? 'relative z-[2] flex shrink-0 items-start justify-between gap-3 border-b border-ink-border-subtle bg-paper-2/70 px-4 py-3'
+              : 'relative z-[2] flex shrink-0 items-start justify-between gap-3 border-b border-border bg-muted/30 px-4 py-3'
+          "
+        >
+          <div class="min-w-0 flex-1">
+            <slot name="header">
+              <DialogTitle v-if="title" class="font-hand truncate text-[15px] font-semibold leading-snug text-ink">
+                {{ title }}
+              </DialogTitle>
+              <DialogDescription v-if="description" class="mt-0.5 text-xs leading-snug text-ink-muted">
+                {{ description }}
+              </DialogDescription>
+            </slot>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1.5">
+            <slot name="headerExtra" />
+            <DialogClose
+              v-if="showClose"
+              :class="
+                isLooseleaf
+                  ? 'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[5px] border border-[var(--ll-border)] bg-surface text-ink-muted shadow-[var(--ll-shadow-sm)] transition-[background-color,color,transform,box-shadow] duration-120 hover:bg-surface-hover hover:text-ink active:translate-x-[1px] active:translate-y-[1px] active:shadow-none'
+                  : 'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
+              "
+              aria-label="关闭抽屉"
+            >
+              <X class="h-4 w-4" />
+            </DialogClose>
+          </div>
+        </div>
+
+        <!-- Scrollable Body -->
+        <div :class="cn('relative z-[2] min-h-0 flex-1 overflow-y-auto px-4 py-3', bodyClass)">
+          <slot />
+        </div>
+
+        <!-- Optional Footer -->
+        <div
+          v-if="$slots.footer"
+          :class="
+            isLooseleaf
+              ? 'relative z-[2] shrink-0 border-t border-ink-border-subtle bg-paper-2/75 px-4 py-2.5'
+              : 'relative z-[2] shrink-0 border-t border-border bg-muted/30 px-4 py-2.5'
+          "
+        >
+          <slot name="footer" />
+        </div>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+</template>

@@ -1,0 +1,278 @@
+/* ==========================================================================
+   Default Kernel Theme: shadcn/ui (Neutral / Zinc)
+   Reference: https://ui.shadcn.com/docs/components
+   Crisp, sharp, high-density modern engineering UI.
+   Zero hand-drawn SVG strokes, zero dot-grid paper, zero highlighter tilt.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Typography — Clean modern engineering sans & tabular mono */
+  --ll-font-sans: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC',
+    'Source Han Sans SC', 'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --ll-font-hand: var(--ll-font-sans);
+  --ll-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    'Liberation Mono', monospace;
+
+  /* shadcn/ui Zinc Light Surfaces */
+  --background: #fafafa;
+  --foreground: #09090b;
+  --card: #ffffff;
+  --card-foreground: #09090b;
+  --popover: #ffffff;
+  --popover-foreground: #09090b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #dc2626;
+  --destructive-foreground: #fafafa;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #18181b;
+  --radius: 0.5rem;
+
+  /* Mapped --ll-* tokens -> shadcn Neutral/Zinc Light */
+  --ll-paper: var(--background);
+  --ll-paper-2: #f4f4f5;
+  --ll-surface: var(--card);
+  --ll-surface-hover: #f4f4f5;
+  --ll-surface-pressed: #e4e4e7;
+  --ll-scrim: rgba(9, 9, 11, 0.5);
+  --ll-dot-color: transparent;
+  --ll-notebook-margin: transparent;
+  --ll-notebook-hole: transparent;
+
+  --ll-ink: #09090b;
+  --ll-ink-2: #3f3f46;
+  --ll-ink-muted: #71717a;
+  --ll-ink-faint: #a1a1aa;
+  --ll-border: #e4e4e7;
+  --ll-border-strong: #d4d4d8;
+  --ll-border-subtle: #e4e4e7;
+  --ll-pen: 1;
+  --ll-pen-bold: 1;
+
+  /* Accent -> shadcn Primary Zinc-900 */
+  --ll-marker: #18181b;
+  --ll-marker-hover: #27272a;
+  --ll-marker-fg: #fafafa;
+  --ll-marker-soft: #f4f4f5;
+  --ll-marker-border: #d4d4d8;
+  --ll-hi: #f4f4f5;
+  --ll-hi-soft: #f4f4f5;
+
+  /* Restrained Modern Semantic Status Palette (Zero Neon) */
+  --ll-ok: #15803d;
+  --ll-ok-bg: #f0fdf4;
+  --ll-ok-border: #bbf7d0;
+  --ll-ok-bar: #16a34a;
+
+  --ll-warn: #b45309;
+  --ll-warn-bg: #fffbeb;
+  --ll-warn-border: #fde68a;
+  --ll-warn-bar: #d97706;
+
+  --ll-danger: #b91c1c;
+  --ll-danger-bg: #fef2f2;
+  --ll-danger-border: #fecaca;
+  --ll-danger-bar: #dc2626;
+
+  --ll-stale: #a16207;
+  --ll-stale-bg: #fefce8;
+  --ll-stale-border: #fef08a;
+  --ll-stale-bar: #ca8a04;
+
+  --ll-muted-state: #52525b;
+  --ll-muted-state-bg: #f4f4f5;
+  --ll-muted-state-border: #e4e4e7;
+  --ll-muted-state-bar: #71717a;
+
+  /* Subtle shadcn elevation shadows (no hard offset, no paper tooth) */
+  --ll-tooth-opacity: 0;
+  --ll-radius: var(--radius);
+  --ll-shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --ll-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --ll-shadow-hover: 0 4px 6px -1px rgb(0 0 0 / 0.07), 0 2px 4px -2px rgb(0 0 0 / 0.05);
+  --ll-shadow-sheet: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* shadcn/ui Zinc Dark Surfaces */
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #111114;
+  --card-foreground: #fafafa;
+  --popover: #111114;
+  --popover-foreground: #fafafa;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --secondary: #27272a;
+  --secondary-foreground: #fafafa;
+  --muted: #27272a;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272a;
+  --accent-foreground: #fafafa;
+  --destructive: #ef4444;
+  --destructive-foreground: #fafafa;
+  --border: #27272a;
+  --input: #27272a;
+  --ring: #d4d4d8;
+
+  /* Mapped --ll-* tokens -> shadcn Neutral/Zinc Dark */
+  --ll-paper: var(--background);
+  --ll-paper-2: #18181b;
+  --ll-surface: var(--card);
+  --ll-surface-hover: #1f1f23;
+  --ll-surface-pressed: #27272a;
+  --ll-scrim: rgba(0, 0, 0, 0.72);
+  --ll-dot-color: transparent;
+  --ll-notebook-margin: transparent;
+  --ll-notebook-hole: transparent;
+
+  --ll-ink: #fafafa;
+  --ll-ink-2: #d4d4d8;
+  --ll-ink-muted: #a1a1aa;
+  --ll-ink-faint: #71717a;
+  --ll-border: #27272a;
+  --ll-border-strong: #3f3f46;
+  --ll-border-subtle: #27272a;
+
+  /* Accent -> shadcn Dark Primary Zinc-50 */
+  --ll-marker: #fafafa;
+  --ll-marker-hover: #e4e4e7;
+  --ll-marker-fg: #09090b;
+  --ll-marker-soft: #27272a;
+  --ll-marker-border: #3f3f46;
+  --ll-hi: #27272a;
+  --ll-hi-soft: #27272a;
+
+  /* Restrained Dark Semantic Status Palette (Zero Neon Glow) */
+  --ll-ok: #4ade80;
+  --ll-ok-bg: rgba(34, 197, 94, 0.12);
+  --ll-ok-border: rgba(34, 197, 94, 0.28);
+  --ll-ok-bar: #22c55e;
+
+  --ll-warn: #fbbf24;
+  --ll-warn-bg: rgba(245, 158, 11, 0.12);
+  --ll-warn-border: rgba(245, 158, 11, 0.28);
+  --ll-warn-bar: #f59e0b;
+
+  --ll-danger: #f87171;
+  --ll-danger-bg: rgba(239, 68, 68, 0.12);
+  --ll-danger-border: rgba(239, 68, 68, 0.28);
+  --ll-danger-bar: #ef4444;
+
+  --ll-stale: #eab308;
+  --ll-stale-bg: rgba(234, 179, 8, 0.1);
+  --ll-stale-border: rgba(234, 179, 8, 0.26);
+  --ll-stale-bar: #ca8a04;
+
+  --ll-muted-state: #a1a1aa;
+  --ll-muted-state-bg: #18181b;
+  --ll-muted-state-border: #27272a;
+  --ll-muted-state-bar: #71717a;
+
+  /* Clean dark shadows */
+  --ll-tooth-opacity: 0;
+  --ll-shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.35);
+  --ll-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.42);
+  --ll-shadow-hover: 0 4px 10px -2px rgb(0 0 0 / 0.55);
+  --ll-shadow-sheet: 0 16px 32px -8px rgb(0 0 0 / 0.72);
+}
+
+/* ==========================================================================
+   Default shadcn/ui Neutral Utility Implementations (Zero Hand-Drawn Noise)
+   ========================================================================== */
+
+/* Headings & labels fall back to crisp modern sans-serif */
+.font-hand {
+  font-family: var(--ll-font-sans);
+  letter-spacing: -0.015em;
+}
+
+/* Smooth solid canvas — zero dot-grid, zero paper grain */
+.ll-paper-canvas {
+  background-color: var(--background);
+  background-image: none;
+}
+
+.ll-surface-paper {
+  background-color: var(--card);
+  background-image: none;
+}
+
+.ll-surface {
+  background-color: var(--card);
+  box-shadow: var(--ll-shadow);
+}
+
+.ll-ink-shadow-sm {
+  box-shadow: var(--ll-shadow-sm);
+}
+
+.ll-ink-shadow {
+  box-shadow: var(--ll-shadow);
+}
+
+.ll-ink-shadow-sheet {
+  box-shadow: var(--ll-shadow-sheet);
+}
+
+/* Restrained shadcn interaction — crisp transitions without bouncy translate */
+.ll-ink-press {
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease,
+    box-shadow 140ms ease;
+}
+.ll-ink-press:hover:not(:disabled) {
+  box-shadow: var(--ll-shadow-hover);
+}
+
+/* Restrained accent highlight — clean shadcn surface, zero tilted highlighter */
+.ll-marker-highlight {
+  position: relative;
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+  background-image: none;
+  border-radius: calc(var(--radius) - 2px);
+}
+
+/* Sidebar edge — clean 1px border only, zero notebook holes or red lines
+   NOTE: Do NOT set `position: relative` here — unlayered CSS overrides Tailwind's `lg:sticky`. */
+.ll-notebook-edge {
+  background-image: none;
+}
+
+.ll-paper-ruled {
+  background-color: var(--background);
+  background-image: none;
+}
+
+/* Subtle neutral-amber diagonal stripe for stale telemetry indicators */
+.ll-stale-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(202, 138, 4, 0.06) 5px,
+    rgba(202, 138, 4, 0.06) 7px
+  );
+}
+
+.dark .ll-stale-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(234, 179, 8, 0.08) 5px,
+    rgba(234, 179, 8, 0.08) 7px
+  );
+}

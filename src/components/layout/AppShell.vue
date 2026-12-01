@@ -1,0 +1,702 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronRight,
+  Globe,
+  Layers,
+  Menu,
+  Monitor,
+  Moon,
+  Palette,
+  PenTool,
+  Puzzle,
+  Server,
+  ShieldAlert,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-vue-next'
+import { InkBadge, InkDivider } from '@/components/looseleaf'
+import { Badge, Button, Sheet } from '@/components/ui'
+import KernelConfirmDialog from '@/components/kernel/KernelConfirmDialog.vue'
+import ClaudeDrawer from '@/components/claude/ClaudeDrawer.vue'
+import { useClaudeStore } from '@/stores/claude'
+import { useOpsStore } from '@/stores/ops'
+import { usePluginStore } from '@/stores/plugins'
+import { useThemeStore } from '@/stores/theme'
+import type { ThemeMode } from '@/types/domain'
+
+const route = useRoute()
+const router = useRouter()
+const themeStore = useThemeStore()
+const pluginStore = usePluginStore()
+const opsStore = useOpsStore()
+const claudeStore = useClaudeStore()
+
+const isLooseleaf = themeStore.isLooseleaf
+const mobileNavOpen = ref(false)
+
+interface NavItem {
+  key: 'servers' | 'services' | 'domains' | 'plugins'
+  label: string
+  to: string
+  icon: typeof Server
+  badge?: string
+  badgeVariant?: 'secondary' | 'warn' | 'danger' | 'outline'
+}
+
+const navItems = computed<NavItem[]>(() => {
+  const stats = opsStore.summaryStats.value
+  const items: NavItem[] = [
+    {
+      key: 'servers',
+      label: '服务器总览',
+      to: '/',
+      icon: Server,
+      badge: `${stats.onlineServers}/${stats.totalServers}`,
+      badgeVariant:
+        stats.criticalAnomalies > 0
+          ? 'danger'
+          : stats.staleServers > 0 || stats.disconnectedServers > 0
+            ? 'warn'
+            : 'secondary',
+    },
+    {
+      key: 'services',
+      label: '服务总览',
+      to: '/services',
+      icon: Layers,
+      badge: stats.degradedServices > 0 ? `${stats.degradedServices} 异常` : `${opsStore.services.value.length}`,
+      badgeVariant: stats.degradedServices > 0 ? 'warn' : 'secondary',
+    },
+  ]
+
+  // 域名资产入口受 domains 插件开关控制
+  if (pluginStore.isEnabled('domains')) {
+    const domainAlerts = stats.failingEndpoints + stats.expiringDomains
+    items.push({
+      key: 'domains',
+      label: '域名资产',
+      to: '/domains',
+      icon: Globe,
+      badge: domainAlerts > 0 ? `${domainAlerts} 提醒` : undefined,
+      badgeVariant: stats.failingEndpoints > 0 ? 'danger' : domainAlerts > 0 ? 'warn' : 'secondary',
+    })
+  }
+
+  items.push({
+    key: 'plugins',
+    label: '插件与内核',
+    to: '/plugins',
+    icon: Puzzle,
+    badge: `${pluginStore.enabledCount.value}/${pluginStore.totalCount.value}`,
+    badgeVariant: 'outline',
+  })
+
+  return items
+})
+
+const activeNavKey = computed(() => String(route.meta.navKey ?? 'servers'))
+
+const currentHost = computed(() => {
+  if (route.name !== 'host-detail') return undefined
+  const hostId = String(route.params.hostId ?? '')
+  return opsStore.serverById(hostId)
+})
+
+const pageTitle = computed(() => {
+  if (route.name === 'host-detail') {
+    return currentHost.value?.name ?? String(route.params.hostId ?? '单机详情')
+  }
+  return typeof route.meta.title === 'string' ? route.meta.title : '服务器总览'
+})
+
+const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
+
+const themeOptions: { mode: ThemeMode; label: string; icon: typeof Sun }[] = [
+  { mode: 'light', label: '日间', icon: Sun },
+  { mode: 'dark', label: '夜间', icon: Moon },
+  { mode: 'system', label: '跟随', icon: Monitor },
+]
+
+// Close mobile drawer when route changes
+watch(
+  () => route.fullPath,
+  () => {
+    mobileNavOpen.value = false
+  },
+)
+
+// Auto-dismiss feedback toast after 6s
+let feedbackTimer: ReturnType<typeof setTimeout> | null = null
+watch(
+  () => opsStore.lastActionFeedback.value?.id,
+  (id) => {
+    if (feedbackTimer) {
+      clearTimeout(feedbackTimer)
+      feedbackTimer = null
+    }
+    if (id) {
+      feedbackTimer = setTimeout(() => {
+        opsStore.clearFeedback()
+      }, 6000)
+    }
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  if (feedbackTimer) clearTimeout(feedbackTimer)
+})
+
+function openClaudeQuick() {
+  claudeStore.openDrawer()
+}
+
+function goHome() {
+  router.push('/')
+}
+
+function toggleSkinQuick() {
+  themeStore.toggleLooseleafTheme()
+}
+</script>
+
+<template>
+  <div
+    class="flex min-h-dvh bg-transparent text-ink"
+    :style="{ '--sc-topbar-h': isLooseleaf ? '2.75rem' : '3rem' }"
+  >
+    <!-- Desktop Fixed Sidebar -->
+    <aside
+      :class="
+        isLooseleaf
+          ? 'll-notebook-edge hidden lg:sticky lg:top-0 lg:z-20 lg:flex lg:h-dvh lg:w-[238px] lg:shrink-0 lg:self-start lg:flex-col lg:overflow-y-auto lg:border-r-[1.5px] lg:border-[var(--ll-border)] lg:bg-surface/92 lg:pl-[22px] lg:shadow-[2px_0_0_rgba(28,25,21,0.12)] dark:lg:shadow-[2px_0_0_rgba(0,0,0,0.45)]'
+          : 'hidden lg:sticky lg:top-0 lg:z-20 lg:flex lg:h-dvh lg:w-[228px] lg:shrink-0 lg:self-start lg:flex-col lg:overflow-y-auto lg:border-r lg:border-border lg:bg-card'
+      "
+    >
+      <!-- Brand mark -->
+      <div class="flex h-12 shrink-0 items-center justify-between px-3">
+        <button
+          type="button"
+          class="group flex cursor-pointer items-center gap-2 text-left"
+          @click="goHome"
+        >
+          <span
+            :class="
+              isLooseleaf
+                ? 'font-mono-num ll-ink-shadow-sm flex h-6 min-w-6 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--ll-border-strong)] bg-[var(--ll-marker)] px-1 text-[10px] font-semibold tracking-tight text-[var(--ll-marker-fg)] transition-transform group-hover:-translate-y-0.5'
+                : 'font-mono-num flex h-6 min-w-6 items-center justify-center rounded-md bg-primary px-1 text-[10px] font-semibold tracking-tight text-primary-foreground shadow-xs'
+            "
+          >
+            OHP
+          </span>
+          <div class="leading-tight">
+            <div class="font-hand text-[15px] font-semibold tracking-tight text-ink">
+              OHP
+            </div>
+            <div class="text-[10px] text-ink-muted">One-Host Pilot</div>
+          </div>
+        </button>
+      </div>
+
+      <div class="px-2.5">
+        <InkDivider seed="sidebar-brand-div" tone="default" />
+      </div>
+
+      <!-- Primary Navigation -->
+      <nav aria-label="主导航" class="min-h-0 flex-1 space-y-1 overflow-y-auto px-2.5 py-2.5">
+        <RouterLink
+          v-for="item in navItems"
+          :key="item.key"
+          :to="item.to"
+          class="group flex items-center justify-between gap-2 px-2.5 py-2 text-[13.5px] transition-all"
+          :class="
+            isLooseleaf
+              ? [
+                  'rounded-[var(--ll-radius)]',
+                  activeNavKey === item.key
+                    ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
+                    : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover/85 hover:text-ink',
+                ]
+              : [
+                  'rounded-md',
+                  activeNavKey === item.key
+                    ? 'bg-accent font-medium text-accent-foreground'
+                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                ]
+          "
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <component
+              :is="item.icon"
+              class="h-4 w-4 shrink-0"
+              :class="activeNavKey === item.key ? 'text-ink' : 'text-ink-muted group-hover:text-ink'"
+              aria-hidden="true"
+            />
+            <span class="font-hand truncate">{{ item.label }}</span>
+          </span>
+          <Badge
+            v-if="item.badge"
+            :variant="item.badgeVariant ?? 'secondary'"
+            size="xs"
+            mono
+          >
+            {{ item.badge }}
+          </Badge>
+        </RouterLink>
+      </nav>
+
+      <div class="px-2.5">
+        <InkDivider seed="sidebar-footer-div" tone="subtle" />
+      </div>
+
+      <!-- Sidebar Footer: Probe Status, Theme Mode & Skin Switcher -->
+      <div class="shrink-0 space-y-2 p-2.5">
+        <!-- Master ohpd probe status summary -->
+        <div
+          :class="
+            isLooseleaf
+              ? 'll-ink-shadow-sm rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper/75 px-2.5 py-2 text-[11px]'
+              : 'rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-[11px]'
+          "
+        >
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="font-hand flex items-center gap-1.5 text-[12px] font-semibold text-ink">
+              <Activity class="h-3 w-3 text-status-ok" aria-hidden="true" />
+              主控 ohpd
+            </span>
+            <InkBadge status="online" label="在线" size="xs" />
+          </div>
+          <div class="font-mono-num mt-1.5 flex items-center justify-between text-[10px] text-ink-muted">
+            <span>在线 {{ opsStore.summaryStats.value.onlineServers }}</span>
+            <span
+              :class="opsStore.summaryStats.value.staleServers > 0 ? 'font-semibold text-status-stale' : ''"
+            >
+              旧样本 {{ opsStore.summaryStats.value.staleServers }}
+            </span>
+            <span
+              :class="opsStore.summaryStats.value.disconnectedServers > 0 ? 'font-semibold text-status-danger' : ''"
+            >
+              断联 {{ opsStore.summaryStats.value.disconnectedServers }}
+            </span>
+          </div>
+        </div>
+
+        <!-- Theme 3-state switch (Light / Dark / System) -->
+        <div
+          role="group"
+          aria-label="明暗模式切换"
+          :class="
+            isLooseleaf
+              ? 'grid grid-cols-3 gap-0.5 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2/85 p-0.5'
+              : 'grid grid-cols-3 gap-0.5 rounded-lg bg-muted p-0.5'
+          "
+        >
+          <button
+            v-for="opt in themeOptions"
+            :key="opt.mode"
+            type="button"
+            class="inline-flex h-7 cursor-pointer items-center justify-center gap-1 text-[11px] font-medium transition-all"
+            :class="
+              isLooseleaf
+                ? [
+                    'rounded-[4px]',
+                    themeStore.mode.value === opt.mode
+                      ? 'll-ink-shadow-sm border border-[var(--ll-border)] bg-surface text-ink'
+                      : 'border border-transparent text-ink-muted hover:text-ink',
+                  ]
+                : [
+                    'rounded-md',
+                    themeStore.mode.value === opt.mode
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  ]
+            "
+            @click="themeStore.setMode(opt.mode)"
+          >
+            <component :is="opt.icon" class="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{{ opt.label }}</span>
+          </button>
+        </div>
+
+        <!-- Theme Skin Quick Bar (shadcn default <-> Looseleaf plugin) -->
+        <div
+          :class="
+            isLooseleaf
+              ? 'll-ink-shadow-sm flex items-center justify-between gap-1.5 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2 py-1.5 text-[11px]'
+              : 'flex items-center justify-between gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-[11px]'
+          "
+        >
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left transition-colors hover:text-ink"
+            :title="isLooseleaf ? '点击切回 shadcn/ui 默认主题' : '点击启用 Looseleaf 纸墨手绘主题插件'"
+            @click="toggleSkinQuick"
+          >
+            <PenTool
+              v-if="isLooseleaf"
+              class="h-3.5 w-3.5 shrink-0 text-[var(--ll-marker)]"
+              aria-hidden="true"
+            />
+            <Palette
+              v-else
+              class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <span class="truncate font-medium text-ink">
+              {{ isLooseleaf ? 'Looseleaf 手绘' : 'shadcn 默认' }}
+            </span>
+          </button>
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              :class="
+                isLooseleaf
+                  ? 'cursor-pointer rounded-[4px] border border-[var(--ll-border)] bg-paper-2 px-1.5 py-0.5 text-[10px] font-medium text-ink transition-colors hover:bg-surface-hover'
+                  : 'cursor-pointer rounded border border-border bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent'
+              "
+              @click="toggleSkinQuick"
+            >
+              切换
+            </button>
+            <RouterLink
+              to="/plugins"
+              class="rounded px-1 py-0.5 text-[10px] text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+              title="前往插件中心管理主题插件"
+            >
+              插件
+            </RouterLink>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Mobile Navigation Sheet -->
+    <Sheet
+      :open="mobileNavOpen"
+      side="left"
+      size="sm"
+      title="OHP"
+      description="One-Host Pilot"
+      body-class="flex flex-col justify-between p-3"
+      @update:open="mobileNavOpen = $event"
+    >
+      <nav aria-label="移动端主导航" class="space-y-1">
+        <RouterLink
+          v-for="item in navItems"
+          :key="item.key"
+          :to="item.to"
+          class="flex items-center justify-between gap-2 px-2.5 py-2.5 text-[13.5px] transition-all"
+          :class="
+            isLooseleaf
+              ? [
+                  'rounded-[var(--ll-radius)]',
+                  activeNavKey === item.key
+                    ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
+                    : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover hover:text-ink',
+                ]
+              : [
+                  'rounded-md',
+                  activeNavKey === item.key
+                    ? 'bg-accent font-medium text-accent-foreground'
+                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                ]
+          "
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <component :is="item.icon" class="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span class="font-hand truncate">{{ item.label }}</span>
+          </span>
+          <Badge
+            v-if="item.badge"
+            :variant="item.badgeVariant ?? 'secondary'"
+            size="xs"
+            mono
+          >
+            {{ item.badge }}
+          </Badge>
+        </RouterLink>
+      </nav>
+
+      <div class="mt-6 space-y-2 pt-2">
+        <InkDivider seed="mobile-nav-footer-div" tone="subtle" />
+        <div
+          :class="
+            isLooseleaf
+              ? 'll-ink-shadow-sm rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper/75 px-2.5 py-2 text-[11px]'
+              : 'rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-[11px]'
+          "
+        >
+          <div class="flex items-center justify-between">
+            <span class="font-hand text-[12px] font-semibold text-ink">主控 ohpd 探针</span>
+            <InkBadge status="online" label="正常" size="xs" />
+          </div>
+          <div class="font-mono-num mt-1 text-[10px] text-ink-muted">
+            在线 {{ opsStore.summaryStats.value.onlineServers }} · 旧样本
+            {{ opsStore.summaryStats.value.staleServers }} · 断联
+            {{ opsStore.summaryStats.value.disconnectedServers }}
+          </div>
+        </div>
+
+        <div
+          role="group"
+          aria-label="移动端明暗模式切换"
+          :class="
+            isLooseleaf
+              ? 'grid grid-cols-3 gap-0.5 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2 p-0.5'
+              : 'grid grid-cols-3 gap-0.5 rounded-lg bg-muted p-0.5'
+          "
+        >
+          <button
+            v-for="opt in themeOptions"
+            :key="opt.mode"
+            type="button"
+            class="inline-flex h-7 cursor-pointer items-center justify-center gap-1 text-[11px] font-medium transition-all"
+            :class="
+              isLooseleaf
+                ? [
+                    'rounded-[4px]',
+                    themeStore.mode.value === opt.mode
+                      ? 'll-ink-shadow-sm border border-[var(--ll-border)] bg-surface text-ink'
+                      : 'border border-transparent text-ink-muted hover:text-ink',
+                  ]
+                : [
+                    'rounded-md',
+                    themeStore.mode.value === opt.mode
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  ]
+            "
+            @click="themeStore.setMode(opt.mode)"
+          >
+            <component :is="opt.icon" class="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{{ opt.label }}</span>
+          </button>
+        </div>
+
+        <!-- Mobile Theme Skin Quick Bar -->
+        <div
+          :class="
+            isLooseleaf
+              ? 'll-ink-shadow-sm flex items-center justify-between gap-1.5 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2 py-1.5 text-[11px]'
+              : 'flex items-center justify-between gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-[11px]'
+          "
+        >
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+            @click="toggleSkinQuick"
+          >
+            <PenTool
+              v-if="isLooseleaf"
+              class="h-3.5 w-3.5 shrink-0 text-[var(--ll-marker)]"
+              aria-hidden="true"
+            />
+            <Palette
+              v-else
+              class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <span class="truncate font-medium text-ink">
+              {{ isLooseleaf ? 'Looseleaf 手绘' : 'shadcn 默认' }}
+            </span>
+          </button>
+          <button
+            type="button"
+            :class="
+              isLooseleaf
+                ? 'cursor-pointer rounded-[4px] border border-[var(--ll-border)] bg-paper-2 px-1.5 py-0.5 text-[10px] font-medium text-ink'
+                : 'cursor-pointer rounded border border-border bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground'
+            "
+            @click="toggleSkinQuick"
+          >
+            切换皮肤
+          </button>
+        </div>
+      </div>
+    </Sheet>
+
+    <!-- Main Content Column -->
+    <div class="flex min-h-dvh min-w-0 flex-1 flex-col bg-transparent">
+      <!-- Compact Sticky Top Bar -->
+      <header
+        :class="
+          isLooseleaf
+            ? 'sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b-[1.5px] border-[var(--ll-border)] bg-paper/82 px-3 backdrop-blur-[3px] sm:px-4'
+            : 'sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/85 px-3 backdrop-blur-sm sm:px-4'
+        "
+      >
+        <!-- Left: mobile menu + breadcrumb/title -->
+        <div class="flex min-w-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="lg:hidden"
+            aria-label="打开导航菜单"
+            @click="mobileNavOpen = true"
+          >
+            <Menu class="h-4 w-4" />
+          </Button>
+
+          <nav aria-label="当前位置" class="flex min-w-0 items-center gap-1.5 text-[14px]">
+            <template v-if="route.name === 'host-detail'">
+              <RouterLink
+                to="/"
+                class="font-hand shrink-0 text-ink-muted transition-colors hover:text-ink"
+              >
+                服务器总览
+              </RouterLink>
+              <ChevronRight class="h-3.5 w-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+              <span class="font-hand truncate text-[15px] font-semibold text-ink">{{ pageTitle }}</span>
+              <span
+                v-if="currentHost"
+                class="font-mono-num hidden text-xs text-ink-muted sm:inline"
+              >
+                ({{ currentHost.id }})
+              </span>
+              <InkBadge
+                v-if="currentHost"
+                :status="
+                  currentHost.probeStatus === 'online'
+                    ? 'online'
+                    : currentHost.probeStatus === 'stale'
+                      ? 'stale'
+                      : 'offline'
+                "
+                :label="
+                  currentHost.probeStatus === 'online'
+                    ? '在线'
+                    : currentHost.probeStatus === 'stale'
+                      ? '旧样本'
+                      : '断联'
+                "
+                class="hidden sm:inline-flex"
+              />
+            </template>
+
+            <template v-else>
+              <h1 class="font-hand truncate text-[15.5px] font-semibold text-ink">{{ pageTitle }}</h1>
+            </template>
+          </nav>
+        </div>
+
+        <!-- Right: compact status + Claude trigger -->
+        <div class="flex shrink-0 items-center gap-2">
+          <RouterLink
+            v-if="opsStore.summaryStats.value.totalAnomalies > 0 && route.path !== '/'"
+            to="/"
+            :class="
+              isLooseleaf
+                ? 'll-ink-shadow-sm ll-ink-press hidden items-center gap-1 rounded-[5px] border-[1.5px] border-[var(--ll-danger-border)] bg-status-danger-bg px-2 py-1 text-[11px] font-semibold text-status-danger sm:inline-flex'
+                : 'hidden items-center gap-1 rounded-md border border-[var(--ll-danger-border)] bg-status-danger-bg px-2 py-1 text-[11px] font-medium text-status-danger transition-colors hover:opacity-90 sm:inline-flex'
+            "
+          >
+            <AlertTriangle class="h-3 w-3" aria-hidden="true" />
+            <span class="font-mono-num">{{ opsStore.summaryStats.value.totalAnomalies }}</span>
+            <span>项主机异常</span>
+          </RouterLink>
+
+          <Button
+            v-if="claudeEnabled"
+            variant="outline"
+            size="sm"
+            :class="
+              isLooseleaf
+                ? 'border-[var(--ll-marker-border)] bg-surface text-ink hover:border-[var(--ll-marker)]'
+                : ''
+            "
+            @click="openClaudeQuick"
+          >
+            <Sparkles class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
+            <span class="font-hand">Claude 排查</span>
+            <span
+              v-if="claudeStore.activeSession.value"
+              class="font-mono-num hidden max-w-[110px] truncate rounded border border-border bg-secondary px-1 py-[1px] text-[10px] text-ink-muted md:inline"
+            >
+              {{ claudeStore.activeScope.value.label }}
+            </span>
+          </Button>
+        </div>
+      </header>
+
+      <!-- Page Workspace -->
+      <main class="min-w-0 flex-1 bg-transparent px-3 py-3 sm:px-4 sm:py-4">
+        <div class="mx-auto w-full min-w-0 max-w-[1440px]">
+          <slot />
+        </div>
+      </main>
+    </div>
+
+    <!-- Lightweight Kernel Feedback Toast -->
+    <Transition
+      enter-active-class="transition duration-200 ease-out"
+      enter-from-class="translate-y-2 opacity-0"
+      enter-to-class="translate-y-0 opacity-100"
+      leave-active-class="transition duration-150 ease-in"
+      leave-from-class="translate-y-0 opacity-100"
+      leave-to-class="translate-y-1 opacity-0"
+    >
+      <div
+        v-if="opsStore.lastActionFeedback.value"
+        role="status"
+        aria-live="polite"
+        :class="[
+          isLooseleaf
+            ? 'll-ink-shadow-sheet fixed bottom-4 right-4 z-40 flex max-w-[420px] items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] bg-surface px-3 py-2.5 text-xs text-ink'
+            : 'fixed bottom-4 right-4 z-40 flex max-w-[420px] items-start gap-2.5 rounded-lg border bg-card px-3.5 py-2.5 text-xs text-card-foreground shadow-lg',
+          {
+            'border-[var(--ll-ok-border)] border-l-[3.5px] border-l-[var(--ll-ok-bar)]':
+              opsStore.lastActionFeedback.value.tone === 'success',
+            'border-[var(--ll-warn-border)] border-l-[3.5px] border-l-[var(--ll-warn-bar)]':
+              opsStore.lastActionFeedback.value.tone === 'warn',
+            'border-[var(--ll-danger-border)] border-l-[3.5px] border-l-[var(--ll-danger-bar)]':
+              opsStore.lastActionFeedback.value.tone === 'error',
+          },
+        ]"
+      >
+        <CheckCircle2
+          v-if="opsStore.lastActionFeedback.value.tone === 'success'"
+          class="mt-0.5 h-4 w-4 shrink-0 text-status-ok"
+          aria-hidden="true"
+        />
+        <AlertTriangle
+          v-else-if="opsStore.lastActionFeedback.value.tone === 'warn'"
+          class="mt-0.5 h-4 w-4 shrink-0 text-status-warn"
+          aria-hidden="true"
+        />
+        <ShieldAlert
+          v-else
+          class="mt-0.5 h-4 w-4 shrink-0 text-status-danger"
+          aria-hidden="true"
+        />
+
+        <div class="min-w-0 flex-1 space-y-0.5">
+          <p class="leading-relaxed text-ink">
+            {{ opsStore.lastActionFeedback.value.message }}
+          </p>
+          <p class="font-mono-num text-[10px] text-ink-muted">
+            微内核反馈 · {{ opsStore.lastActionFeedback.value.timestamp.slice(11, 19) }}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          class="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+          aria-label="关闭提示"
+          @click="opsStore.clearFeedback()"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </Transition>
+
+    <!-- Global Kernel Confirmation Dialog & Read-only Claude Drawer -->
+    <KernelConfirmDialog />
+    <ClaudeDrawer />
+  </div>
+</template>

@@ -1,0 +1,309 @@
+/* ==========================================================================
+   Built-in Theme Plugin: Looseleaf Paper & Ink
+   Strictly scoped to html[data-skin='looseleaf'] so zero styles leak into
+   the default shadcn/ui kernel theme when disabled.
+   Three Visual Planes:
+     1. Paper Surface (Warm looseleaf dot-grid + subtle organic fiber grain)
+     2. Seeded SVG Ink (Expressive deterministic hand-drawn double-pass strokes)
+     3. Semantic DOM Controls (Accessible Reka UI + hard-offset paper shadows)
+   ========================================================================== */
+
+:root[data-skin='looseleaf'] {
+  color-scheme: light;
+
+  /* Typography */
+  --ll-font-sans: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Source Han Sans SC',
+    'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --ll-font-hand: 'Shantell Sans', 'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi',
+    'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', cursive, sans-serif;
+  --ll-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    'Liberation Mono', monospace;
+
+  /* Plane 1: Warm Cream Looseleaf Paper & Crisp Card Stock */
+  --ll-paper: #f5efe0;
+  --ll-paper-2: #ebe2ce;
+  --ll-surface: #fdfaf2;
+  --ll-surface-hover: #f7f1e1;
+  --ll-surface-pressed: #ede4cf;
+  --ll-scrim: rgba(24, 20, 16, 0.44);
+  --ll-dot-color: rgba(28, 25, 21, 0.14);
+  --ll-notebook-margin: rgba(182, 74, 70, 0.28);
+  --ll-notebook-hole: rgba(28, 25, 21, 0.18);
+
+  /* Plane 2: High-Contrast Fountain-Pen Ink Tokens */
+  --ll-ink: #1c1915;
+  --ll-ink-2: #3f3931;
+  --ll-ink-muted: #696156;
+  --ll-ink-faint: #968d7f;
+  --ll-border: rgba(28, 25, 21, 0.72);
+  --ll-border-strong: rgba(28, 25, 21, 0.92);
+  --ll-border-subtle: rgba(28, 25, 21, 0.24);
+  --ll-pen: 1.5;
+  --ll-pen-bold: 1.85;
+
+  /* Accent & Chisel Highlighter */
+  --ll-marker: #245a4f;
+  --ll-marker-hover: #1c483f;
+  --ll-marker-fg: #fdfaf2;
+  --ll-marker-soft: rgba(36, 90, 79, 0.13);
+  --ll-marker-border: rgba(36, 90, 79, 0.78);
+  --ll-hi: #f3dc7a;
+  --ll-hi-soft: rgba(243, 220, 122, 0.52);
+
+  /* Status Palette (Crisp Pigment Inks — Zero Neon) */
+  --ll-ok: #1b6543;
+  --ll-ok-bg: rgba(27, 101, 67, 0.13);
+  --ll-ok-border: rgba(27, 101, 67, 0.74);
+  --ll-ok-bar: #257a53;
+
+  --ll-warn: #945508;
+  --ll-warn-bg: rgba(184, 114, 18, 0.15);
+  --ll-warn-border: rgba(148, 85, 8, 0.76);
+  --ll-warn-bar: #c47a14;
+
+  --ll-danger: #a42726;
+  --ll-danger-bg: rgba(176, 42, 41, 0.13);
+  --ll-danger-border: rgba(164, 39, 38, 0.78);
+  --ll-danger-bar: #be3634;
+
+  --ll-stale: #784f22;
+  --ll-stale-bg: rgba(150, 99, 42, 0.14);
+  --ll-stale-border: rgba(120, 79, 34, 0.74);
+  --ll-stale-bar: #9b6b32;
+
+  --ll-muted-state: #595249;
+  --ll-muted-state-bg: rgba(89, 82, 73, 0.12);
+  --ll-muted-state-border: rgba(89, 82, 73, 0.58);
+  --ll-muted-state-bar: #7f776c;
+
+  /* Paper Grain & Hard-Offset Paper Ink Shadows (Zero Gaussian Blur) */
+  --ll-tooth-opacity: 0.045;
+  --ll-radius: 6px;
+  --ll-shadow-sm: 1.5px 1.5px 0 rgba(28, 25, 21, 0.76);
+  --ll-shadow: 2px 2px 0 rgba(28, 25, 21, 0.8);
+  --ll-shadow-hover: 3px 3px 0 rgba(28, 25, 21, 0.88);
+  --ll-shadow-sheet: 4px 4px 0 rgba(28, 25, 21, 0.84);
+
+  /* shadcn-vue Semantic Variable Mapping */
+  --background: var(--ll-paper);
+  --foreground: var(--ll-ink);
+  --card: var(--ll-surface);
+  --card-foreground: var(--ll-ink);
+  --popover: var(--ll-surface);
+  --popover-foreground: var(--ll-ink);
+  --primary: var(--ll-marker);
+  --primary-foreground: var(--ll-marker-fg);
+  --secondary: var(--ll-paper-2);
+  --secondary-foreground: var(--ll-ink);
+  --muted: var(--ll-paper-2);
+  --muted-foreground: var(--ll-ink-muted);
+  --accent: var(--ll-surface-hover);
+  --accent-foreground: var(--ll-ink);
+  --destructive: var(--ll-danger);
+  --destructive-foreground: #fdfaf2;
+  --border: var(--ll-border);
+  --input: var(--ll-border);
+  --ring: var(--ll-marker);
+  --radius: var(--ll-radius);
+}
+
+:root.dark[data-skin='looseleaf'] {
+  color-scheme: dark;
+
+  /* Plane 1: Deep Charcoal Draft Notebook Paper */
+  --ll-paper: #15181e;
+  --ll-paper-2: #101318;
+  --ll-surface: #1c2028;
+  --ll-surface-hover: #232833;
+  --ll-surface-pressed: #2b313e;
+  --ll-scrim: rgba(6, 8, 12, 0.68);
+  --ll-dot-color: rgba(236, 229, 213, 0.12);
+  --ll-notebook-margin: rgba(229, 124, 122, 0.24);
+  --ll-notebook-hole: rgba(236, 229, 213, 0.18);
+
+  /* Plane 2: Warm Chalk Ink (High Contrast, Zero Neon) */
+  --ll-ink: #ece5d5;
+  --ll-ink-2: #c5beb0;
+  --ll-ink-muted: #948d80;
+  --ll-ink-faint: #676259;
+  --ll-border: rgba(236, 229, 213, 0.56);
+  --ll-border-strong: rgba(236, 229, 213, 0.84);
+  --ll-border-subtle: rgba(236, 229, 213, 0.2);
+
+  /* Accent & Chalk Highlighter */
+  --ll-marker: #6cb7a4;
+  --ll-marker-hover: #7fc6b4;
+  --ll-marker-fg: #101514;
+  --ll-marker-soft: rgba(108, 183, 164, 0.18);
+  --ll-marker-border: rgba(108, 183, 164, 0.72);
+  --ll-hi: rgba(234, 204, 108, 0.36);
+  --ll-hi-soft: rgba(234, 204, 108, 0.22);
+
+  /* Status Palette (Warm Chalk Pigments — Zero Neon Glow) */
+  --ll-ok: #74ca9f;
+  --ll-ok-bg: rgba(116, 202, 159, 0.15);
+  --ll-ok-border: rgba(116, 202, 159, 0.66);
+  --ll-ok-bar: #5eb88c;
+
+  --ll-warn: #e5b25b;
+  --ll-warn-bg: rgba(229, 178, 91, 0.16);
+  --ll-warn-border: rgba(229, 178, 91, 0.68);
+  --ll-warn-bar: #daa246;
+
+  --ll-danger: #e8817f;
+  --ll-danger-bg: rgba(232, 129, 127, 0.16);
+  --ll-danger-border: rgba(232, 129, 127, 0.72);
+  --ll-danger-bar: #dc6e6c;
+
+  --ll-stale: #d5a773;
+  --ll-stale-bg: rgba(213, 167, 115, 0.15);
+  --ll-stale-border: rgba(213, 167, 115, 0.66);
+  --ll-stale-bar: #c2925e;
+
+  --ll-muted-state: #a49e93;
+  --ll-muted-state-bg: rgba(164, 158, 147, 0.14);
+  --ll-muted-state-border: rgba(164, 158, 147, 0.5);
+  --ll-muted-state-bar: #7c776e;
+
+  /* Paper Grain & Hard-Offset Paper Ink Shadows (Dark Draftbook) */
+  --ll-tooth-opacity: 0.032;
+  --ll-radius: 6px;
+  --ll-shadow-sm: 1.5px 1.5px 0 rgba(5, 7, 10, 0.88);
+  --ll-shadow: 2.5px 2.5px 0 rgba(5, 7, 10, 0.92);
+  --ll-shadow-hover: 3.5px 3.5px 0 rgba(5, 7, 10, 0.96);
+  --ll-shadow-sheet: 5px 5px 0 rgba(5, 7, 10, 0.95);
+
+  /* shadcn-vue Semantic Overrides */
+  --background: var(--ll-paper);
+  --foreground: var(--ll-ink);
+  --card: var(--ll-surface);
+  --card-foreground: var(--ll-ink);
+  --popover: var(--ll-surface);
+  --popover-foreground: var(--ll-ink);
+  --primary: var(--ll-marker);
+  --primary-foreground: var(--ll-marker-fg);
+  --secondary: var(--ll-paper-2);
+  --secondary-foreground: var(--ll-ink);
+  --muted: var(--ll-paper-2);
+  --muted-foreground: var(--ll-ink-muted);
+  --accent: var(--ll-surface-hover);
+  --accent-foreground: var(--ll-ink);
+  --destructive: var(--ll-danger);
+  --destructive-foreground: #171212;
+  --border: var(--ll-border);
+  --input: var(--ll-border);
+  --ring: var(--ll-marker);
+  --radius: var(--ll-radius);
+}
+
+/* ==========================================================================
+   Looseleaf Scoped Paper Texture, Hand-Drawn Utilities & Notebook Binding
+   ========================================================================== */
+
+/* Organic paper fiber tooth overlay across viewport (only when Looseleaf is active) */
+[data-skin='looseleaf'] body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: var(--ll-tooth-opacity);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+}
+
+/* Expressive pen-script font for titles, headings, nav items, and buttons */
+[data-skin='looseleaf'] .font-hand {
+  font-family: var(--ll-font-hand);
+  letter-spacing: 0.01em;
+}
+
+/* Looseleaf dot-grid notebook paper canvas (20px x 20px fine ink dots) */
+[data-skin='looseleaf'] .ll-paper-canvas {
+  background-color: var(--ll-paper);
+  background-image: radial-gradient(circle, var(--ll-dot-color) 1.05px, transparent 1.15px);
+  background-size: 20px 20px;
+  background-position: 6px 6px;
+}
+
+/* Lighter surface paper with subtle dot texture for drawers & modals */
+[data-skin='looseleaf'] .ll-surface-paper {
+  background-color: var(--ll-surface);
+  background-image: radial-gradient(circle, var(--ll-dot-color) 0.8px, transparent 0.95px);
+  background-size: 20px 20px;
+  background-position: 8px 8px;
+}
+
+/* Tactile press-down interaction matching hard-offset shadow */
+[data-skin='looseleaf'] .ll-ink-press {
+  transition: transform 110ms ease, box-shadow 110ms ease, background-color 140ms ease,
+    color 140ms ease;
+}
+[data-skin='looseleaf'] .ll-ink-press:hover:not(:disabled) {
+  transform: translate(-0.5px, -0.5px);
+  box-shadow: var(--ll-shadow-hover);
+}
+[data-skin='looseleaf'] .ll-ink-press:active:not(:disabled) {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: none;
+}
+
+/* Chisel highlighter sweep background for active nav, callouts, and keyword emphasis */
+[data-skin='looseleaf'] .ll-marker-highlight {
+  position: relative;
+  background-color: transparent;
+  color: var(--ll-ink);
+  background-image: linear-gradient(
+    102deg,
+    transparent 0%,
+    var(--ll-hi-soft) 5%,
+    var(--ll-hi) 46%,
+    var(--ll-hi-soft) 95%,
+    transparent 100%
+  );
+  border-radius: 3px 6px 4px 5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* Looseleaf left notebook binding accent (red margin double-line + binder punch hints)
+   NOTE: Do NOT set `position: relative` here — unlayered CSS overrides Tailwind's `lg:sticky`. */
+[data-skin='looseleaf'] .ll-notebook-edge {
+  background-image:
+    radial-gradient(circle at 8px 20px, var(--ll-notebook-hole) 2.5px, transparent 3px),
+    linear-gradient(
+      to right,
+      transparent 16px,
+      var(--ll-notebook-margin) 16px,
+      var(--ll-notebook-margin) 17.5px,
+      transparent 17.5px,
+      transparent 20px,
+      var(--ll-notebook-margin) 20px,
+      var(--ll-notebook-margin) 21px,
+      transparent 21px
+    );
+  background-size: 24px 44px, 24px 100%;
+  background-repeat: repeat-y, no-repeat;
+  background-position: left top, left top;
+}
+
+[data-skin='looseleaf'] .ll-paper-ruled {
+  background-color: var(--ll-paper);
+  background-image: linear-gradient(
+    to bottom,
+    transparent calc(100% - 1px),
+    var(--ll-border-subtle) 100%
+  );
+  background-size: 100% 28px;
+}
+
+/* Stale sample diagonal pen hatch */
+[data-skin='looseleaf'] .ll-stale-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 4px,
+    var(--ll-stale-bg) 4px,
+    var(--ll-stale-bg) 6.5px
+  );
+}

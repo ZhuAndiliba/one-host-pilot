@@ -1,0 +1,235 @@
+@import 'tailwindcss';
+@import './theme-shadcn.css';
+@import './theme-looseleaf.css';
+
+/* Enable class-based dark mode synced with html.dark (light / dark / system) */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   Shared Tailwind CSS v4 Theme Mapping & Core Operations Utilities
+   Active skin tokens come from theme-shadcn.css (default) or
+   theme-looseleaf.css (when html[data-skin='looseleaf'] is enabled).
+   ========================================================================== */
+
+@theme inline {
+  --font-sans: var(--ll-font-sans);
+  --font-hand: var(--ll-font-hand);
+  --font-mono: var(--ll-font-mono);
+
+  /* Surface & ink utilities (auto-mapped per active skin) */
+  --color-paper: var(--ll-paper);
+  --color-paper-2: var(--ll-paper-2);
+  --color-surface: var(--ll-surface);
+  --color-surface-hover: var(--ll-surface-hover);
+  --color-ink: var(--ll-ink);
+  --color-ink-2: var(--ll-ink-2);
+  --color-ink-muted: var(--ll-ink-muted);
+  --color-ink-faint: var(--ll-ink-faint);
+  --color-ink-border: var(--ll-border);
+  --color-ink-border-strong: var(--ll-border-strong);
+  --color-ink-border-subtle: var(--ll-border-subtle);
+  --color-marker: var(--ll-marker);
+  --color-marker-fg: var(--ll-marker-fg);
+  --color-hi: var(--ll-hi);
+
+  /* Status utilities */
+  --color-status-ok: var(--ll-ok);
+  --color-status-ok-bg: var(--ll-ok-bg);
+  --color-status-warn: var(--ll-warn);
+  --color-status-warn-bg: var(--ll-warn-bg);
+  --color-status-danger: var(--ll-danger);
+  --color-status-danger-bg: var(--ll-danger-bg);
+  --color-status-stale: var(--ll-stale);
+  --color-status-stale-bg: var(--ll-stale-bg);
+  --color-status-muted: var(--ll-muted-state);
+  --color-status-muted-bg: var(--ll-muted-state-bg);
+
+  /* shadcn-vue semantic utilities */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+}
+
+/* ==========================================================================
+   Base Document Rules
+   ========================================================================== */
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html {
+    font-family: var(--ll-font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    background-color: var(--background);
+    color: var(--foreground);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    background-color: var(--background);
+    color: var(--foreground);
+    position: relative;
+  }
+
+  #app {
+    position: relative;
+    z-index: 1;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+
+  /* Accessible focus ring */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* Clean, restrained scrollbars for dense ops tables & side panels */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--ll-border-subtle);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--ll-border-strong);
+  }
+}
+
+/* ==========================================================================
+   Shared Operational Typography & Overlay Helpers
+   ========================================================================== */
+
+/* Strict tabular monospace for all numbers, percentages, IPs, ports, logs, timestamps */
+.font-mono-num {
+  font-family: var(--ll-font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: 'tnum' 1, 'zero' 1;
+}
+
+.ll-ink-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 0;
+}
+
+/* Subtle keyframes for Dialog / Sheet overlays (respects reduced motion below) */
+@keyframes ll-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ll-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes ll-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes ll-sheet-in-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes ll-sheet-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes ll-sheet-in-bottom {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.ll-animate-fade-in {
+  animation: ll-fade-in 140ms ease-out;
+}
+.ll-animate-dialog-in {
+  animation: ll-dialog-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ll-animate-sheet-right {
+  animation: ll-sheet-in-right 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ll-animate-sheet-left {
+  animation: ll-sheet-in-left 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ll-animate-sheet-bottom {
+  animation: ll-sheet-in-bottom 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Strict prefers-reduced-motion compliance */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
