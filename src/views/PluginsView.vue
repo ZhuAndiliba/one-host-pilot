@@ -126,7 +126,7 @@ function goHostAudit(hostId: string) {
           <InkBadge status="accent" label="核心常驻" size="xs" />
         </div>
         <span class="text-xs text-ink-muted">
-          提供 One-Host Pilot (OHP) 所有上层插件共用的身份、连接、确认、审计与默认主题底座
+          提供 OH Pilot 所有上层插件共用的身份、连接、确认、审计与默认主题底座
         </span>
       </div>
 

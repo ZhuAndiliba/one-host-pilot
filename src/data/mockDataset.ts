@@ -522,7 +522,7 @@ export const INITIAL_HOST_DETAILS: Record<string, HostDetailBundle> = {
       {
         id: 'ohp-probe.service',
         name: 'ohp-probe.service',
-        description: 'One-Host Pilot (OHP) Read-Only Metrics Probe (unprivileged)',
+        description: 'OH Pilot Read-Only Metrics Probe (unprivileged)',
         activeState: 'active',
         subState: 'running',
         enabled: true,
@@ -1081,7 +1081,7 @@ server {
       {
         id: 'ohp-probe.service',
         name: 'ohp-probe.service',
-        description: 'One-Host Pilot (OHP) Read-Only Metrics Probe',
+        description: 'OH Pilot Read-Only Metrics Probe',
         activeState: 'active',
         subState: 'running',
         enabled: true,
@@ -1210,7 +1210,7 @@ server {
       {
         id: 'ohp-probe.service',
         name: 'ohp-probe.service',
-        description: 'One-Host Pilot (OHP) Read-Only Metrics Probe',
+        description: 'OH Pilot Read-Only Metrics Probe',
         activeState: 'active',
         subState: 'running',
         enabled: true,
@@ -1430,7 +1430,7 @@ server {
       {
         id: 'ohpd.service',
         name: 'ohpd.service',
-        description: 'One-Host Pilot (OHP) Control Plane Daemon (Go + PostgreSQL)',
+        description: 'OH Pilot Control Plane Daemon (Go + PostgreSQL)',
         activeState: 'active',
         subState: 'running',
         enabled: true,

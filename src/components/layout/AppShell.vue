@@ -189,15 +189,15 @@ function toggleSkinQuick() {
           <span
             :class="
               isLooseleaf
-                ? 'font-mono-num ll-ink-shadow-sm flex h-6 min-w-6 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--ll-border-strong)] bg-[var(--ll-marker)] px-1 text-[10px] font-semibold tracking-tight text-[var(--ll-marker-fg)] transition-transform group-hover:-translate-y-0.5'
-                : 'font-mono-num flex h-6 min-w-6 items-center justify-center rounded-md bg-primary px-1 text-[10px] font-semibold tracking-tight text-primary-foreground shadow-xs'
+                ? 'font-mono-num ll-ink-shadow-sm flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--ll-border-strong)] bg-[var(--ll-marker)] text-[11px] font-semibold tracking-tight text-[var(--ll-marker-fg)] transition-transform group-hover:-translate-y-0.5'
+                : 'font-mono-num flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary text-[11px] font-semibold tracking-tight text-primary-foreground shadow-xs'
             "
           >
-            OHP
+            OH
           </span>
           <div class="leading-tight">
             <div class="font-hand text-[15px] font-semibold tracking-tight text-ink">
-              OHP
+              OH Pilot
             </div>
             <div class="text-[10px] text-ink-muted">One-Host Pilot</div>
           </div>
@@ -381,7 +381,7 @@ function toggleSkinQuick() {
       :open="mobileNavOpen"
       side="left"
       size="sm"
-      title="OHP"
+      title="OH Pilot"
       description="One-Host Pilot"
       body-class="flex flex-col justify-between p-3"
       @update:open="mobileNavOpen = $event"

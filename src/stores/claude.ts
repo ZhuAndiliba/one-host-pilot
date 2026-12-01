@@ -194,7 +194,7 @@ function buildReadOnlyRefusal(scope: ChatScope, prompt: string): {
   const content = `**已触发只读保护（拒绝执行变更或命令）**
 
 我检测到你的指令包含执行/变更意图（「${prompt.slice(0, 48)}${prompt.length > 48 ? '…' : ''}」）。
-在 One-Host Pilot (OHP) 架构中，Claude 助手运行于主控 \`ohpd\` 侧的**严格只读排查模式**：
+在 OH Pilot 架构中，Claude 助手运行于主控 \`ohpd\` 侧的**严格只读排查模式**：
 - 绝不代执行 Shell / SSH 命令、不直接重启容器或 systemd 单元、不修改防火墙或公钥；
 - 所有运维写操作必须由你在对应主机页签手动发起，并通过**内核二次确认弹框**与审计日志留痕。
 

@@ -1,11 +1,11 @@
-# One-Host Pilot (OHP)
+# OH Pilot · One-Host Pilot
 
 一台主宿主机统管多台 Ubuntu / Debian 服务器的微内核运维面板。
 
 | 标识 | 名称 | 说明 |
 | :--- | :--- | :--- |
 | 项目名称 | **One-Host Pilot** | 面向个人与小团队的轻量级多主机运维控制面 |
-| 仓库 / 包名 | `one-host-pilot` | 简称 **`OHP`** |
+| 仓库 / 包名 | `one-host-pilot` | 简称 **`OH Pilot`** |
 | 主控守护进程 | `ohpd` | 规划运行于主宿主机的 Go 单二进制控制面 + PostgreSQL |
 | 被管机探针 | `ohp-probe` | 低权限、零监听端口、纯出站 HTTPS 上报的只读采集探针 |
 

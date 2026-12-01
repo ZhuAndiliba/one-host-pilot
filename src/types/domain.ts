@@ -1,5 +1,5 @@
 /**
- * One-Host Pilot (OHP) 核心领域模型定义
+ * OH Pilot (One-Host Pilot) 核心领域模型定义
  * 纯 TypeScript 声明，零第三方运行时依赖，严格兼容 isolatedModules / verbatimModuleSyntax。
  */
 

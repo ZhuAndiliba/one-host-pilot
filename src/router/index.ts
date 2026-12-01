@@ -69,7 +69,7 @@ export const router = createRouter({
 router.afterEach((to) => {
   const pageTitle = typeof to.meta.title === 'string' ? to.meta.title : '服务器总览'
   if (typeof document !== 'undefined') {
-    document.title = `${pageTitle} · OHP`
+    document.title = `${pageTitle} · OH Pilot`
   }
 })
 
