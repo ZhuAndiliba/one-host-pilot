@@ -162,6 +162,22 @@ func (r *RouterExecutor) WriteComposeFile(ctx context.Context, hostID, project s
 	return r.pick(hostID).WriteComposeFile(ctx, hostID, project, req)
 }
 
+func (r *RouterExecutor) ListHostProcesses(ctx context.Context, hostID string) (protocol.HostProcessListResponse, error) {
+	return r.pick(hostID).ListHostProcesses(ctx, hostID)
+}
+
+func (r *RouterExecutor) InspectHostProcess(ctx context.Context, hostID string, pid int) (protocol.HostProcessDetail, error) {
+	return r.pick(hostID).InspectHostProcess(ctx, hostID, pid)
+}
+
+func (r *RouterExecutor) ListListeningPortProcesses(ctx context.Context, hostID string) ([]protocol.ProbeListeningPort, error) {
+	return r.pick(hostID).ListListeningPortProcesses(ctx, hostID)
+}
+
+func (r *RouterExecutor) ReadLiveNetworkState(ctx context.Context, hostID string) (protocol.NetworkLiveResponse, error) {
+	return r.pick(hostID).ReadLiveNetworkState(ctx, hostID)
+}
+
 // SSHExecutor executes strictly validated Docker, systemd, Nginx, and UFW operations
 // on remote managed hosts using the master Ed25519 SSH key via /usr/bin/ssh.
 type SSHExecutor struct {
@@ -354,19 +370,38 @@ func (e *SSHExecutor) RunHostAction(ctx context.Context, hostID string, req prot
 		}
 		return ActionExecResult{Output: snippet}, nil
 
-	case "ufw_allow", "ufw_deny", "ufw_delete":
+	case "ufw_allow", "ufw_deny", "ufw_limit", "ufw_delete", "ufw_reload", "ufw_enable", "ufw_disable":
 		spec, err := BuildUFWCommand(action, req.Params, targetName, []int{22})
 		if err != nil {
 			return ActionExecResult{}, err
 		}
+		var outputs []string
+		for _, preArgs := range spec.PreSteps {
+			preCtx, cancelPre := context.WithTimeout(ctx, 18*time.Second)
+			preOut, preErr := e.runSSH(preCtx, sshTarget, nil, fmt.Sprintf("%sufw %s", sudo, shellJoin(preArgs)))
+			cancelPre()
+			if s := truncateOutput(preOut); s != "" {
+				outputs = append(outputs, s)
+			}
+			if preErr != nil {
+				return ActionExecResult{Output: truncateString(strings.Join(outputs, "\n"), MaxCommandOutputBytes)},
+					fmt.Errorf("%w: remote ufw %s: %v", ErrCommandFailed, strings.Join(preArgs, " "), preErr)
+			}
+		}
 		cmdCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		out, err := e.runSSH(cmdCtx, sshTarget, nil, fmt.Sprintf("%sufw %s", sudo, shellJoin(spec.Args)))
-		snippet := truncateOutput(out)
+		if s := truncateOutput(out); s != "" {
+			outputs = append(outputs, s)
+		}
+		snippet := truncateString(strings.Join(outputs, "\n"), MaxCommandOutputBytes)
 		if err != nil {
 			return ActionExecResult{Output: snippet}, fmt.Errorf("%w: remote ufw %s: %v", ErrCommandFailed, strings.Join(spec.Args, " "), err)
 		}
 		return ActionExecResult{Output: snippet}, nil
+
+	case "process_hup", "process_term", "process_kill":
+		return e.runRemoteProcessAction(ctx, sshTarget, action, req)
 
 	default:
 		return ActionExecResult{}, fmt.Errorf("%w: %q", ErrUnsupportedAction, action)

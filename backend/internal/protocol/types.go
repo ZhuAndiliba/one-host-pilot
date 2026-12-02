@@ -143,8 +143,29 @@ type ProbeListeningPort struct {
 	Port           int    `json:"port"`
 	ProcessName    string `json:"process_name"`
 	PID            *int   `json:"pid"`
+	User           string `json:"user,omitempty"`
+	CommandLine    string `json:"command_line,omitempty"`
+	ContainerName  string `json:"container_name,omitempty"`
+	SystemdUnit    string `json:"systemd_unit,omitempty"`
 	Exposure       string `json:"exposure"`
 	FirewallAction string `json:"firewall_action"`
+}
+
+// ProbeProcess represents a read-only running process snapshot collected by ohp-probe.
+type ProbeProcess struct {
+	PID            int      `json:"pid"`
+	PPID           int      `json:"ppid"`
+	User           string   `json:"user"`
+	Name           string   `json:"name"`
+	State          string   `json:"state"`
+	CPUPct         *float64 `json:"cpu_pct"`
+	MemPct         *float64 `json:"mem_pct"`
+	RSSMB          *float64 `json:"rss_mb"`
+	VSZMB          *float64 `json:"vsz_mb"`
+	Threads        int      `json:"threads"`
+	ElapsedSec     int64    `json:"elapsed_sec"`
+	CommandLine    string   `json:"command_line"`
+	IsKernelThread bool     `json:"is_kernel_thread,omitempty"`
 }
 
 // ProbeFirewallRule represents a read-only firewall rule snapshot.
@@ -204,6 +225,7 @@ type ProbeInventory struct {
 	NginxSites        []ProbeNginxSite          `json:"nginx_sites,omitempty"`
 	SSHKeys           []ProbeSSHKey             `json:"ssh_keys,omitempty"`
 	SSHPolicy         *ProbeSSHPolicy           `json:"ssh_policy,omitempty"`
+	Processes         []ProbeProcess            `json:"processes,omitempty"`
 	CollectorStatuses map[string]CollectorState `json:"collector_status,omitempty"`
 }
 
@@ -416,6 +438,10 @@ type ListeningPort struct {
 	Port           int    `json:"port"`
 	ProcessName    string `json:"processName"`
 	PID            *int   `json:"pid"`
+	User           string `json:"user,omitempty"`
+	CommandLine    string `json:"commandLine,omitempty"`
+	ContainerName  string `json:"containerName,omitempty"`
+	SystemdUnit    string `json:"systemdUnit,omitempty"`
 	Exposure       string `json:"exposure"`
 	FirewallAction string `json:"firewallAction"`
 }
@@ -482,6 +508,7 @@ type HostDetailBundle struct {
 	NginxSites        []NginxSite               `json:"nginxSites"`
 	SSHKeys           []SshKey                  `json:"sshKeys"`
 	SSHPolicy         SshPolicy                 `json:"sshPolicy"`
+	Processes         []HostProcess             `json:"processes,omitempty"`
 	CollectorStatuses map[string]CollectorState `json:"collectorStatus,omitempty"`
 	AuditLogs         []AuditLogEntry           `json:"auditLogs,omitempty"`
 }
@@ -597,6 +624,13 @@ type RegisteredDomain struct {
 	DNSSEC          bool     `json:"dnssec"`
 	Status          string   `json:"status"`
 	OwnerNote       string   `json:"ownerNote,omitempty"`
+	Provider            string   `json:"provider,omitempty"`
+	ProviderZoneID      string   `json:"providerZoneId,omitempty"`
+	ProviderAccountID   string   `json:"providerAccountId,omitempty"`
+	ProviderAccountName string   `json:"providerAccountName,omitempty"`
+	LastSyncedAt        string   `json:"lastSyncedAt,omitempty"`
+	SyncError           string   `json:"syncError,omitempty"`
+	RecordCount         int      `json:"recordCount,omitempty"`
 }
 
 type HostnameEndpoint struct {
@@ -1040,4 +1074,228 @@ type AuthLoginResponse struct {
 	Authenticated bool   `json:"authenticated"`
 	ExpiresAt     string `json:"expiresAt,omitempty"`
 	Message       string `json:"message,omitempty"`
+}
+
+// ============================================================================
+// 9. DNS Provider & Domain Record Management DTOs (Cloudflare / Aliyun)
+// ============================================================================
+
+type DNSRecord struct {
+	ID                 string `json:"id"`
+	RegisteredDomainID string `json:"registeredDomainId"`
+	Provider           string `json:"provider"`
+	ProviderRecordID   string `json:"providerRecordId"`
+	FQDN               string `json:"fqdn"`
+	RR                 string `json:"rr"`
+	Type               string `json:"type"`
+	Content            string `json:"content"`
+	TTL                int    `json:"ttl"`
+	Proxied            *bool  `json:"proxied,omitempty"`
+	Priority           *int   `json:"priority,omitempty"`
+	Line               string `json:"line,omitempty"`
+	Status             string `json:"status"`
+	Remark             string `json:"remark,omitempty"`
+	SyncedAt           string `json:"syncedAt"`
+}
+
+type DomainDNSRecordsResponse struct {
+	DomainID       string      `json:"domainId"`
+	Domain         string      `json:"domain"`
+	Provider       string      `json:"provider"`
+	ProviderZoneID string      `json:"providerZoneId"`
+	LastSyncedAt   string      `json:"lastSyncedAt,omitempty"`
+	Records        []DNSRecord `json:"records"`
+	Warnings       []string    `json:"warnings,omitempty"`
+}
+
+type TestDNSProvidersRequest struct {
+	Provider              string `json:"provider,omitempty"`
+	AccountID             string `json:"accountId,omitempty"`
+	CloudflareAPIToken    string `json:"cloudflareApiToken,omitempty"`
+	AliyunAccessKeyID     string `json:"aliyunAccessKeyId,omitempty"`
+	AliyunAccessKeySecret string `json:"aliyunAccessKeySecret,omitempty"`
+}
+
+type DNSProviderTestItem struct {
+	Provider    string `json:"provider"`
+	AccountID   string `json:"accountId,omitempty"`
+	AccountName string `json:"accountName,omitempty"`
+	Configured  bool   `json:"configured"`
+	OK          bool   `json:"ok"`
+	ZoneCount   int    `json:"zoneCount"`
+	DomainAPIOK *bool  `json:"domainApiOk,omitempty"`
+	LatencyMs   int64  `json:"latencyMs"`
+	Message     string `json:"message"`
+}
+
+type TestDNSProvidersResponse struct {
+	OK      bool                  `json:"ok"`
+	Results []DNSProviderTestItem `json:"results"`
+}
+
+type SyncDomainsRequest struct {
+	Provider  string `json:"provider,omitempty"`
+	AccountID string `json:"accountId,omitempty"`
+	DomainID  string `json:"domainId,omitempty"`
+	Actor     string `json:"actor,omitempty"`
+}
+
+type SyncDomainsResponse struct {
+	OK               bool           `json:"ok"`
+	ProvidersSynced  []string       `json:"providersSynced"`
+	AccountsSynced   int            `json:"accountsSynced,omitempty"`
+	DomainsSynced    int            `json:"domainsSynced"`
+	RecordsSynced    int            `json:"recordsSynced"`
+	EndpointsUpdated int            `json:"endpointsUpdated"`
+	Warnings         []string       `json:"warnings"`
+	AuditLog         *AuditLogEntry `json:"auditLog,omitempty"`
+}
+
+// DNSProviderAccountDTO describes a named Cloudflare or Aliyun provider account.
+// Security invariant: NEVER include raw plaintext secret values.
+type DNSProviderAccountDTO struct {
+	ID              string            `json:"id"`
+	Provider        string            `json:"provider"`
+	Name            string            `json:"name"`
+	Note            string            `json:"note,omitempty"`
+	Enabled         bool              `json:"enabled"`
+	SecretsMasked   map[string]string `json:"secretsMasked"`
+	LastTestedAt    string            `json:"lastTestedAt,omitempty"`
+	LastTestOK      *bool             `json:"lastTestOk,omitempty"`
+	LastTestMessage string            `json:"lastTestMessage,omitempty"`
+	DomainCount     int               `json:"domainCount"`
+	CreatedAt       string            `json:"createdAt"`
+	UpdatedAt       string            `json:"updatedAt"`
+}
+
+type DNSProviderAccountsPayload struct {
+	Accounts []DNSProviderAccountDTO `json:"accounts"`
+}
+
+type UpsertDNSProviderAccountRequest struct {
+	Provider              string `json:"provider"`
+	Name                  string `json:"name"`
+	Note                  string `json:"note,omitempty"`
+	Enabled               *bool  `json:"enabled,omitempty"`
+	CloudflareAPIToken    string `json:"cloudflareApiToken,omitempty"`
+	AliyunAccessKeyID     string `json:"aliyunAccessKeyId,omitempty"`
+	AliyunAccessKeySecret string `json:"aliyunAccessKeySecret,omitempty"`
+	Actor                 string `json:"actor,omitempty"`
+}
+
+type DeleteDNSProviderAccountRequest struct {
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type DNSProviderAccountMutationResponse struct {
+	OK       bool                   `json:"ok"`
+	Account  *DNSProviderAccountDTO `json:"account,omitempty"`
+	AuditLog *AuditLogEntry         `json:"auditLog,omitempty"`
+	Message  string                 `json:"message"`
+}
+
+type UpsertDNSRecordRequest struct {
+	RR              string `json:"rr"`
+	Type            string `json:"type"`
+	Content         string `json:"content"`
+	TTL             int    `json:"ttl"`
+	Proxied         *bool  `json:"proxied,omitempty"`
+	Priority        *int   `json:"priority,omitempty"`
+	Line            string `json:"line,omitempty"`
+	Remark          string `json:"remark,omitempty"`
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type DeleteDNSRecordRequest struct {
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type DNSRecordMutationResponse struct {
+	OK       bool           `json:"ok"`
+	Record   *DNSRecord     `json:"record,omitempty"`
+	AuditLog *AuditLogEntry `json:"auditLog,omitempty"`
+	Message  string         `json:"message"`
+}
+
+type ProbeEndpointResponse struct {
+	OK       bool             `json:"ok"`
+	Endpoint HostnameEndpoint `json:"endpoint"`
+	Message  string           `json:"message"`
+}
+
+// ============================================================================
+// 10. Process Management & Live Network/Firewall DTOs
+// ============================================================================
+
+type HostProcess struct {
+	PID             int      `json:"pid"`
+	PPID            int      `json:"ppid"`
+	User            string   `json:"user"`
+	Name            string   `json:"name"`
+	State           string   `json:"state"`
+	CPUPct          *float64 `json:"cpuPct"`
+	MemPct          *float64 `json:"memPct"`
+	RSSMB           *float64 `json:"rssMb"`
+	VSZMB           *float64 `json:"vszMb"`
+	Threads         int      `json:"threads"`
+	ElapsedSec      int64    `json:"elapsedSec"`
+	CommandLine     string   `json:"commandLine"`
+	ListeningPorts  []string `json:"listeningPorts"`
+	SystemdUnit     string   `json:"systemdUnit,omitempty"`
+	ContainerName   string   `json:"containerName,omitempty"`
+	IsKernelThread  bool     `json:"isKernelThread,omitempty"`
+	Protected       bool     `json:"protected,omitempty"`
+	ProtectedReason string   `json:"protectedReason,omitempty"`
+}
+
+type HostProcessListResponse struct {
+	HostID        string        `json:"hostId"`
+	Source        string        `json:"source"` // "live" | "probe"
+	TotalCount    int           `json:"totalCount"`
+	RunningCount  int           `json:"runningCount"`
+	SleepingCount int           `json:"sleepingCount"`
+	ZombieCount   int           `json:"zombieCount"`
+	StoppedCount  int           `json:"stoppedCount"`
+	Processes     []HostProcess `json:"processes"`
+	FetchedAt     string        `json:"fetchedAt"`
+	Notice        string        `json:"notice,omitempty"`
+}
+
+type HostProcessChild struct {
+	PID    int      `json:"pid"`
+	Name   string   `json:"name"`
+	State  string   `json:"state"`
+	CPUPct *float64 `json:"cpuPct"`
+	RSSMB  *float64 `json:"rssMb"`
+}
+
+// HostProcessDetail returns detailed read-only diagnostics for a single process.
+// Security invariant: EnvKeys contains strictly environment variable KEY names
+// only — NEVER raw secret/env values.
+type HostProcessDetail struct {
+	HostID     string             `json:"hostId"`
+	Process    HostProcess        `json:"process"`
+	ParentName string             `json:"parentName,omitempty"`
+	Cwd        string             `json:"cwd,omitempty"`
+	Exe        string             `json:"exe,omitempty"`
+	Cgroup     string             `json:"cgroup,omitempty"`
+	OpenFDs    *int               `json:"openFds"`
+	EnvKeys    []string           `json:"envKeys"`
+	Children   []HostProcessChild `json:"children"`
+	FetchedAt  string             `json:"fetchedAt"`
+}
+
+type NetworkLiveResponse struct {
+	HostID          string          `json:"hostId"`
+	ListeningPorts  []ListeningPort `json:"listeningPorts"`
+	FirewallRules   []FirewallRule  `json:"firewallRules"`
+	FirewallActive  bool            `json:"firewallActive"`
+	DefaultIncoming string          `json:"defaultIncoming,omitempty"`
+	DefaultOutgoing string          `json:"defaultOutgoing,omitempty"`
+	Source          string          `json:"source"` // "live" | "probe"
+	FetchedAt       string          `json:"fetchedAt"`
+	Notice          string          `json:"notice,omitempty"`
 }

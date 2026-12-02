@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type HTMLAttributes } from 'vue'
-import { buildInkMarkerSweepPath, buildInkPillPath, type InkSeed } from '@/lib/ink'
+import { buildInkPillFillPath, buildInkPillPath, type InkSeed } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 export type InkBadgeStatus =
   | 'online'
@@ -42,39 +42,66 @@ const props = withDefaults(defineProps<InkBadgeProps>(), {
 const { isLooseleaf } = useThemeStore()
 const fallbackId = useId()
 const hostRef = ref<HTMLElement | null>(null)
-const box = ref({ width: 58, height: 20 })
+const box = ref({ width: 0, height: 0 })
+const hasMeasured = ref(false)
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 function measure(el: HTMLElement) {
   const rect = el.getBoundingClientRect()
-  const w = Math.max(24, Math.round(rect.width))
-  const h = Math.max(16, Math.round(rect.height))
+  if (rect.width < 10 || rect.height < 10) return
+  const w = Math.max(14, Math.round(rect.width))
+  const h = Math.max(14, Math.round(rect.height))
+  hasMeasured.value = true
   if (w !== box.value.width || h !== box.value.height) {
     box.value = { width: w, height: h }
   }
 }
 
+function scheduleMeasure() {
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    if (hostRef.value) measure(hostRef.value)
+  })
+}
+
+function handleThemeSettled() {
+  if (hostRef.value) measure(hostRef.value)
+}
+
 onMounted(() => {
-  if (!hostRef.value) return
-  measure(hostRef.value)
-  if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(() => {
-      if (hostRef.value) measure(hostRef.value)
-    })
-    observer.observe(hostRef.value)
+  if (hostRef.value) {
+    measure(hostRef.value)
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (hostRef.value) measure(hostRef.value)
+      })
+      observer.observe(hostRef.value)
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
   }
 })
 
-watch(isLooseleaf, async (active) => {
-  if (active) {
-    await nextTick()
-    if (hostRef.value) measure(hostRef.value)
-  }
+watch(isLooseleaf, async () => {
+  await nextTick()
+  if (hostRef.value) measure(hostRef.value)
+  scheduleMeasure()
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (rafId !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(rafId)
+    rafId = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 interface StatusVisual {
@@ -197,41 +224,40 @@ const visual = computed(() => STATUS_MAP[props.status])
 const isDashed = computed(() => (props.dashed !== undefined ? props.dashed : visual.value.autoDashed))
 const displayLabel = computed(() => props.label ?? visual.value.defaultLabel)
 const resolvedSeed = computed(() => props.seed ?? `${props.status}:${props.label ?? fallbackId}`)
+const showInkSvg = computed(() => isLooseleaf.value && hasMeasured.value)
 
 const pillPath = computed(() =>
-  isLooseleaf.value
+  showInkSvg.value
     ? buildInkPillPath({
         width: box.value.width,
         height: box.value.height,
         seed: resolvedSeed.value,
-        inset: 1.5,
-        jitter: 0.9,
+        inset: 1.4,
+        jitter: 0.5,
       })
     : ''
 )
 
 const pillSecondaryPath = computed(() =>
-  isLooseleaf.value
+  showInkSvg.value
     ? buildInkPillPath({
         width: box.value.width,
         height: box.value.height,
         seed: `${resolvedSeed.value}:s2`,
-        inset: 1.25,
-        jitter: 1.05,
+        inset: 1.15,
+        jitter: 0.55,
       })
     : ''
 )
 
-const markerSweepPath = computed(() =>
-  isLooseleaf.value
-    ? buildInkMarkerSweepPath({
+const fillPath = computed(() =>
+  showInkSvg.value
+    ? buildInkPillFillPath({
         width: box.value.width,
         height: box.value.height,
-        seed: `${resolvedSeed.value}:fill`,
-        paddingX: 2,
-        paddingY: 2.2,
-        slant: 2.2,
-        jitter: 0.7,
+        seed: resolvedSeed.value,
+        inset: 1.4,
+        jitter: 0.5,
       })
     : ''
 )
@@ -241,7 +267,7 @@ const markerSweepPath = computed(() =>
   <span
     ref="hostRef"
     :style="
-      isLooseleaf
+      isLooseleaf && hasMeasured
         ? { color: visual.textColor }
         : {
             color: visual.textColor,
@@ -251,42 +277,48 @@ const markerSweepPath = computed(() =>
     "
     :class="
       cn(
-        'relative inline-flex shrink-0 items-center gap-1.5 font-medium leading-none whitespace-nowrap select-none',
+        'relative inline-flex shrink-0 items-center justify-center gap-1.5 font-medium leading-none whitespace-nowrap select-none',
         isLooseleaf
-          ? 'rounded-[5px]'
-          : ['rounded-md border', isDashed && 'border-dashed'],
-        size === 'xs' ? 'h-5 px-2 text-[11px]' : 'h-6 px-2.5 text-xs',
+          ? [
+              'rounded-[5px]',
+              !hasMeasured && ['border', isDashed && 'border-dashed'],
+              size === 'xs' ? 'min-h-[20px] px-2 py-0.5 text-[11px]' : 'min-h-[23px] px-2.5 py-0.5 text-xs',
+            ]
+          : [
+              'rounded-md border',
+              isDashed && 'border-dashed',
+              size === 'xs' ? 'h-5 px-2 text-[11px]' : 'h-6 px-2.5 text-xs',
+            ],
         props.class
       )
     "
   >
     <!-- Looseleaf Mode: Hand-Drawn Pill SVG -->
     <svg
-      v-if="isLooseleaf"
+      v-if="showInkSvg"
       aria-hidden="true"
       class="ll-ink-svg"
       :viewBox="`0 0 ${box.width} ${box.height}`"
       preserveAspectRatio="none"
     >
-      <!-- Hand-brushed highlighter wash fill -->
-      <path :d="markerSweepPath" :fill="visual.bgColor" />
-      <!-- Secondary light pen pass -->
+      <path :d="fillPath" :fill="visual.bgColor" />
       <path
         :d="pillSecondaryPath"
         fill="none"
         :stroke="visual.borderColor"
         stroke-width="1"
-        opacity="0.28"
+        vector-effect="non-scaling-stroke"
+        opacity="0.24"
         :stroke-dasharray="isDashed ? '3.5 2.5' : undefined"
         stroke-linecap="round"
         stroke-linejoin="round"
       />
-      <!-- Primary hand-drawn pill ink stroke -->
       <path
         :d="pillPath"
         fill="none"
         :stroke="visual.borderColor"
-        stroke-width="1.35"
+        stroke-width="1.3"
+        vector-effect="non-scaling-stroke"
         :stroke-dasharray="isDashed ? '3.5 2.5' : undefined"
         stroke-linecap="round"
         stroke-linejoin="round"
@@ -300,7 +332,6 @@ const markerSweepPath = computed(() =>
       class="relative z-[1] inline-flex shrink-0 items-center justify-center"
     >
       <template v-if="isLooseleaf">
-        <!-- Hand-inked solid dot -->
         <svg
           v-if="visual.dotStyle === 'solid'"
           class="h-2 w-2 overflow-visible"
@@ -311,7 +342,6 @@ const markerSweepPath = computed(() =>
             fill="currentColor"
           />
         </svg>
-        <!-- Hand-inked dashed ring (stale) -->
         <svg
           v-else-if="visual.dotStyle === 'ring'"
           class="h-2.5 w-2.5 overflow-visible"
@@ -326,7 +356,6 @@ const markerSweepPath = computed(() =>
             stroke-linecap="round"
           />
         </svg>
-        <!-- Hand-inked hollow circle (offline/muted/unknown) -->
         <svg
           v-else-if="visual.dotStyle === 'hollow'"
           class="h-2 w-2 overflow-visible"
@@ -340,7 +369,6 @@ const markerSweepPath = computed(() =>
             stroke-linecap="round"
           />
         </svg>
-        <!-- Hand-inked dash (missing) -->
         <svg
           v-else
           class="h-2 w-2.5 overflow-visible"
@@ -356,12 +384,8 @@ const markerSweepPath = computed(() =>
         </svg>
       </template>
 
-      <!-- shadcn Mode: Crisp Geometric Status Indicator -->
       <template v-else>
-        <span
-          v-if="visual.dotStyle === 'solid'"
-          class="h-1.5 w-1.5 rounded-full bg-current"
-        />
+        <span v-if="visual.dotStyle === 'solid'" class="h-1.5 w-1.5 rounded-full bg-current" />
         <span
           v-else-if="visual.dotStyle === 'ring'"
           class="h-2 w-2 rounded-full border border-dashed border-current"
@@ -370,14 +394,11 @@ const markerSweepPath = computed(() =>
           v-else-if="visual.dotStyle === 'hollow'"
           class="h-1.5 w-1.5 rounded-full border-[1.5px] border-current"
         />
-        <span
-          v-else
-          class="h-[1.5px] w-2 rounded-full bg-current"
-        />
+        <span v-else class="h-[1.5px] w-2 rounded-full bg-current" />
       </template>
     </span>
 
-    <span class="relative z-[1]">
+    <span class="relative z-[1] leading-none">
       <slot>{{ displayLabel }}</slot>
     </span>
   </span>

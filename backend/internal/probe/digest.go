@@ -202,5 +202,9 @@ func canonicalInventory(inv *protocol.ProbeInventory) *protocol.ProbeInventory {
 		}
 	}
 
+	// NOTE: inv.Processes is intentionally excluded from the canonical digest
+	// because per-process CPU% and elapsed_sec change on every tick and would
+	// mask stalled-sample detection.
+
 	return out
 }

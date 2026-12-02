@@ -162,6 +162,8 @@ export interface InkRectOptions {
   segmentLength?: number
   /** Fountain-pen start/end overshoot in px */
   overshoot?: number
+  /** Return a cleanly closed path (Z) suitable for fill shapes without overshoot */
+  closePath?: boolean
 }
 
 /**
@@ -184,46 +186,93 @@ export function buildInkRectPath(options: InkRectOptions): string {
   const sizeScale = Math.min(1, Math.min(w, h) / 26)
   const jitter = (options.jitter ?? preset.jitter) * (0.45 + 0.55 * sizeScale)
   const segLen = options.segmentLength ?? preset.segmentLength
-  const overshoot = (options.overshoot ?? preset.overshoot) * (0.45 + 0.55 * sizeScale)
+  const overshoot = options.closePath
+    ? 0
+    : (options.overshoot ?? preset.overshoot) * (0.45 + 0.55 * sizeScale)
 
   const rng = createInkRng(`${options.seed}:rect`)
   const j = (scale = 0.5) => jitterVal(rng, jitter * scale)
 
-  // Slight pen-entry lead-in before topStart
-  const leadIn = Math.min(overshoot * 0.45, Math.max(0, r * 0.5))
-  const topStart: Point = { x: x0 + r - leadIn + j(0.32), y: y0 + j(0.4) }
-  const topEnd: Point = { x: x1 - r + j(0.32), y: y0 + j(0.4) }
-  const rightStart: Point = { x: x1 + j(0.4), y: y0 + r + j(0.32) }
-  const rightEnd: Point = { x: x1 + j(0.4), y: y1 - r + j(0.32) }
-  const bottomStart: Point = { x: x1 - r + j(0.32), y: y1 + j(0.4) }
-  const bottomEnd: Point = { x: x0 + r + j(0.32), y: y1 + j(0.4) }
-  const leftStart: Point = { x: x0 + j(0.4), y: y1 - r + j(0.32) }
-  const leftEnd: Point = { x: x0 + j(0.4), y: y0 + r + j(0.32) }
+  const horizSpan = w - 2 * r
+  const vertSpan = h - 2 * r
+  const hasHorizSpan = horizSpan >= 1.5
+  const hasVertSpan = vertSpan >= 1.5
 
-  // Authentic fountain-pen close with slight overshoot past the starting anchor
-  const closeOvershoot = Math.min(overshoot * (0.65 + rng() * 0.55), Math.max(1, w * 0.14))
-  const closePoint: Point = {
-    x: topStart.x + leadIn + closeOvershoot,
-    y: topStart.y + j(0.55),
-  }
+  const leadIn =
+    !options.closePath && hasHorizSpan
+      ? Math.min(overshoot * 0.45, Math.max(0, r * 0.45), horizSpan * 0.2)
+      : 0
+
+  const midX = (x0 + x1) / 2
+  const midY = (y0 + y1) / 2
+
+  const topStart: Point = hasHorizSpan
+    ? { x: x0 + r - leadIn + j(0.28), y: y0 + j(0.34) }
+    : { x: midX + j(0.2), y: y0 + j(0.28) }
+  const topEnd: Point = hasHorizSpan
+    ? { x: x1 - r + j(0.28), y: y0 + j(0.34) }
+    : topStart
+
+  const rightStart: Point = hasVertSpan
+    ? { x: x1 + j(0.34), y: y0 + r + j(0.26) }
+    : { x: x1 + j(0.28), y: midY + j(0.2) }
+  const rightEnd: Point = hasVertSpan
+    ? { x: x1 + j(0.34), y: y1 - r + j(0.26) }
+    : rightStart
+
+  const bottomStart: Point = hasHorizSpan
+    ? { x: x1 - r + j(0.28), y: y1 + j(0.34) }
+    : { x: midX + j(0.2), y: y1 + j(0.28) }
+  const bottomEnd: Point = hasHorizSpan
+    ? { x: x0 + r + j(0.28), y: y1 + j(0.34) }
+    : bottomStart
+
+  const leftStart: Point = hasVertSpan
+    ? { x: x0 + j(0.34), y: y1 - r + j(0.26) }
+    : { x: x0 + j(0.28), y: midY + j(0.2) }
+  const leftEnd: Point = hasVertSpan
+    ? { x: x0 + j(0.34), y: y0 + r + j(0.26) }
+    : leftStart
 
   const parts: string[] = []
-  // Top edge
-  parts.push(buildJitteredSegment(topStart, topEnd, rng, jitter, segLen, true))
+  // Top edge (or anchor point if width is near-circular)
+  if (hasHorizSpan) {
+    parts.push(buildJitteredSegment(topStart, topEnd, rng, jitter, segLen, true))
+  } else {
+    parts.push(`M ${n(topStart.x)} ${n(topStart.y)}`)
+  }
   // Top-right corner
-  parts.push(`Q ${n(x1 + j(0.38))} ${n(y0 + j(0.38))} ${n(rightStart.x)} ${n(rightStart.y)}`)
-  // Right edge
-  parts.push(buildJitteredSegment(rightStart, rightEnd, rng, jitter, segLen, false))
+  parts.push(`Q ${n(x1 + j(0.32))} ${n(y0 + j(0.32))} ${n(rightStart.x)} ${n(rightStart.y)}`)
+  // Right edge (skip when vertical span < 1.5px to prevent reverse kinks)
+  if (hasVertSpan && rightEnd.y - rightStart.y >= 1.5) {
+    parts.push(buildJitteredSegment(rightStart, rightEnd, rng, jitter, segLen, false))
+  }
   // Bottom-right corner
-  parts.push(`Q ${n(x1 + j(0.38))} ${n(y1 + j(0.38))} ${n(bottomStart.x)} ${n(bottomStart.y)}`)
+  parts.push(`Q ${n(x1 + j(0.32))} ${n(y1 + j(0.32))} ${n(bottomStart.x)} ${n(bottomStart.y)}`)
   // Bottom edge
-  parts.push(buildJitteredSegment(bottomStart, bottomEnd, rng, jitter, segLen, false))
+  if (hasHorizSpan && bottomStart.x - bottomEnd.x >= 1.5) {
+    parts.push(buildJitteredSegment(bottomStart, bottomEnd, rng, jitter, segLen, false))
+  }
   // Bottom-left corner
-  parts.push(`Q ${n(x0 + j(0.38))} ${n(y1 + j(0.38))} ${n(leftStart.x)} ${n(leftStart.y)}`)
+  parts.push(`Q ${n(x0 + j(0.32))} ${n(y1 + j(0.32))} ${n(leftStart.x)} ${n(leftStart.y)}`)
   // Left edge
-  parts.push(buildJitteredSegment(leftStart, leftEnd, rng, jitter, segLen, false))
-  // Top-left corner closing with pen-lift overshoot
-  parts.push(`Q ${n(x0 + j(0.38))} ${n(y0 + j(0.38))} ${n(closePoint.x)} ${n(closePoint.y)}`)
+  if (hasVertSpan && leftStart.y - leftEnd.y >= 1.5) {
+    parts.push(buildJitteredSegment(leftStart, leftEnd, rng, jitter, segLen, false))
+  }
+
+  if (options.closePath) {
+    parts.push(`Q ${n(x0 + j(0.32))} ${n(y0 + j(0.32))} ${n(topStart.x)} ${n(topStart.y)} Z`)
+  } else {
+    // Authentic fountain-pen close with subtle overshoot past the starting anchor
+    const closeOvershoot = hasHorizSpan
+      ? Math.min(overshoot * (0.65 + rng() * 0.5), Math.max(0.6, horizSpan * 0.16))
+      : 0
+    const closePoint: Point = {
+      x: topStart.x + leadIn + closeOvershoot,
+      y: topStart.y + j(0.4),
+    }
+    parts.push(`Q ${n(x0 + j(0.32))} ${n(y0 + j(0.32))} ${n(closePoint.x)} ${n(closePoint.y)}`)
+  }
 
   return parts.join(' ').trim()
 }
@@ -580,12 +629,25 @@ export interface InkPillOptions {
   jitter?: number
 }
 
+function resolvePillGeometry(options: InkPillOptions) {
+  const inset = options.inset ?? 1.4
+  const innerH = Math.max(6, options.height - inset * 2)
+  const isCompactTag = options.height <= 26
+  const radius = isCompactTag
+    ? Math.min(5, Math.max(2.5, innerH * 0.32))
+    : Math.max(3, Math.min(innerH * 0.42, 12))
+  const jitter = isCompactTag
+    ? Math.min(options.jitter ?? 0.5, 0.55)
+    : (options.jitter ?? 0.85)
+  const overshoot = isCompactTag ? 0.8 : 1.2
+  return { inset, radius, jitter, overshoot }
+}
+
 /**
  * Generates a compact hand-drawn pill/tag outline for InkBadge, Badge, and Switch tracks.
  */
 export function buildInkPillPath(options: InkPillOptions): string {
-  const inset = options.inset ?? 1.65
-  const radius = Math.max(3, Math.min((options.height - inset * 2) / 2, 12))
+  const { inset, radius, jitter, overshoot } = resolvePillGeometry(options)
   return buildInkRectPath({
     width: options.width,
     height: options.height,
@@ -593,8 +655,28 @@ export function buildInkPillPath(options: InkPillOptions): string {
     radius,
     inset,
     density: 'subtle',
-    jitter: options.jitter ?? 0.95,
-    overshoot: 1.35,
+    jitter,
+    overshoot,
     segmentLength: 20,
+  })
+}
+
+/**
+ * Generates a cleanly closed hand-drawn pill fill path matching buildInkPillPath,
+ * so tag background washes stay snugly inside the rounded corners without protruding.
+ */
+export function buildInkPillFillPath(options: InkPillOptions): string {
+  const { inset, radius, jitter } = resolvePillGeometry(options)
+  return buildInkRectPath({
+    width: options.width,
+    height: options.height,
+    seed: `${options.seed}:pill`,
+    radius,
+    inset: Math.min(inset + 0.35, Math.max(1, Math.min(options.width, options.height) * 0.2)),
+    density: 'subtle',
+    jitter: jitter * 0.85,
+    overshoot: 0,
+    segmentLength: 20,
+    closePath: true,
   })
 }

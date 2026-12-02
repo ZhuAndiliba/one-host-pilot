@@ -543,3 +543,85 @@ func TestCollectDockerContainersConcurrentStatsAndStoppedNil(t *testing.T) {
 		t.Fatalf("expected nil cpu/mem for stopped container, got cpu=%v mem=%v", stopped.CPUPct, stopped.MemMB)
 	}
 }
+
+func TestParseSSTLNP_TCPUDPAndEnrichPortsWithInventory(t *testing.T) {
+	ufwRaw := `Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+
+To                         Action      From
+--                         ------      ----
+80/tcp                     ALLOW IN    Anywhere
+53/udp                     ALLOW IN    Anywhere
+`
+	rules, active, defIn, defOut := ParseUFWStatusVerbose(ufwRaw)
+	if !active || defIn != "deny" || defOut != "allow" || len(rules) != 2 {
+		t.Fatalf("unexpected verbose ufw parse: active=%v in=%q out=%q rules=%+v", active, defIn, defOut, rules)
+	}
+
+	ssRaw := `Netid   State    Recv-Q   Send-Q     Local Address:Port      Peer Address:Port  Process
+udp     UNCONN   0        0          127.0.0.53%lo:53             0.0.0.0:*      users:(("systemd-resolve",pid=493,fd=12))
+udp     UNCONN   0        0                0.0.0.0:53             0.0.0.0:*      users:(("coredns",pid=900,fd=5))
+udp     UNCONN   0        0             10.0.0.2:41234           8.8.8.8:53     users:(("dig",pid=999,fd=4))
+tcp     LISTEN   0        511              0.0.0.0:80             0.0.0.0:*      users:(("nginx",pid=2306553,fd=20),("nginx",pid=614,fd=20))
+tcp     LISTEN   0        4096             0.0.0.0:8080           0.0.0.0:*
+`
+	ports := ParseSSTLNP(ssRaw, rules, active)
+	if len(ports) != 4 {
+		t.Fatalf("expected 4 listening ports (ignoring connected UDP socket), got %d: %+v", len(ports), ports)
+	}
+
+	EnrichPortsWithInventory(
+		ports,
+		[]protocol.ProbeDockerContainer{
+			{Name: "web-api", State: "running", Ports: []string{"0.0.0.0:8080->3000/tcp"}},
+		},
+		[]protocol.ProbeSystemdUnit{
+			{Name: "nginx.service", PID: protocol.IntPtr(614)},
+		},
+	)
+
+	var foundUDP53, foundNginx, foundDocker *protocol.ProbeListeningPort
+	for i := range ports {
+		p := &ports[i]
+		if p.Proto == "udp" && p.BindAddr == "0.0.0.0" && p.Port == 53 {
+			foundUDP53 = p
+		}
+		if p.Proto == "tcp" && p.Port == 80 {
+			foundNginx = p
+		}
+		if p.Proto == "tcp" && p.Port == 8080 {
+			foundDocker = p
+		}
+	}
+	if foundUDP53 == nil || foundUDP53.FirewallAction != "allow" || foundUDP53.ProcessName != "coredns" {
+		t.Fatalf("unexpected udp:53 port: %+v", foundUDP53)
+	}
+	if foundNginx == nil || foundNginx.PID == nil || *foundNginx.PID != 614 || foundNginx.SystemdUnit != "nginx.service" {
+		t.Fatalf("expected nginx master PID 614 + systemd unit, got %+v", foundNginx)
+	}
+	if foundDocker == nil || foundDocker.ContainerName != "web-api" || foundDocker.ProcessName != "docker-proxy" {
+		t.Fatalf("expected docker container enrichment on 8080, got %+v", foundDocker)
+	}
+}
+
+func TestParsePSProcesses(t *testing.T) {
+	raw := `    1     0 root                 Ss    0.0  0.1  12288  168000  1  86400 systemd         /sbin/init
+    2     0 root                 S     0.0  0.0      0       0  1  86400 kthreadd        [kthreadd]
+  614     1 root                 Ss    0.2  0.4  20480  120000  1   3600 nginx           nginx: master process /usr/sbin/nginx
+ 9001   614 www-data             R     8.5  1.2 102400  512000  4    120 node            /usr/bin/node /opt/app/server.js --port 3000
+`
+	procs := ParsePSProcesses(raw, 10)
+	if len(procs) != 4 {
+		t.Fatalf("expected 4 processes, got %d", len(procs))
+	}
+	if !procs[1].IsKernelThread {
+		t.Fatalf("expected kthreadd to be marked as kernel thread: %+v", procs[1])
+	}
+	if procs[3].PID != 9001 || procs[3].User != "www-data" || procs[3].CPUPct == nil || *procs[3].CPUPct != 8.5 || procs[3].RSSMB == nil || *procs[3].RSSMB != 100.0 || procs[3].Threads != 4 {
+		t.Fatalf("unexpected node process parse: %+v", procs[3])
+	}
+	if procs[3].CommandLine != "/usr/bin/node /opt/app/server.js --port 3000" {
+		t.Fatalf("unexpected cmdline: %q", procs[3].CommandLine)
+	}
+}

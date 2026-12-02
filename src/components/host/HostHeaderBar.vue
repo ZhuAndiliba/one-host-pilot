@@ -327,46 +327,30 @@ function toggleAck(anomaly: HostAnomaly) {
       v-if="isDisconnected"
       :class="
         isLooseleaf
-          ? 'll-ink-shadow-sm flex items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] border-l-[4px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-ink'
-          : 'flex items-start gap-2.5 rounded-md border border-l-[3px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-ink'
+          ? 'll-ink-shadow-sm flex items-center gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-l-[4px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-status-danger'
+          : 'flex items-center gap-2 rounded-md border border-l-[3px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-status-danger'
       "
       role="alert"
     >
-      <WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-status-danger" />
-      <div class="min-w-0 flex-1 space-y-0.5 leading-relaxed">
-        <p class="font-hand text-[13px] font-semibold text-status-danger">
-          探针已断联，下方展示断联前最后快照，断联不等于故障恢复，写操作将被内核拦截
-        </p>
-        <p class="text-ink-2">
-          {{
-            host.probeNote ||
-            `最后一次收到探针心跳于 ${formatClockOnly(host.lastSampleAt)}（${formatSampleAge(host.sampleAgeSec)}），断联前未确认异常将继续保留。`
-          }}
-        </p>
-      </div>
+      <WifiOff class="h-3.5 w-3.5 shrink-0" />
+      <span class="font-medium">
+        探针已断联，展示断联前快照，暂不可执行写操作（上次心跳 {{ formatClockOnly(host.lastSampleAt) }}）
+      </span>
     </div>
 
     <div
       v-else-if="isStale"
       :class="
         isLooseleaf
-          ? 'll-stale-hatch ll-ink-shadow-sm flex items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-ink'
-          : 'flex items-start gap-2.5 rounded-md border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-ink'
+          ? 'll-stale-hatch ll-ink-shadow-sm flex items-center gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-status-stale'
+          : 'flex items-center gap-2 rounded-md border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-status-stale'
       "
       role="status"
     >
-      <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-status-stale" />
-      <div class="min-w-0 flex-1 space-y-0.5 leading-relaxed">
-        <p class="font-hand text-[13px] font-semibold text-status-stale">
-          探针持续重复上报旧样本（样本内容自 <span class="font-mono-num">{{ formatClockOnly(host.lastSampleChangedAt) }}</span> 起未变化，已停滞 <span class="font-mono-num">{{ formatSampleAge(host.sampleAgeSec) }}</span>）
-        </p>
-        <p class="text-ink-2">
-          {{
-            host.probeNote ||
-            '虽仍能收到心跳，但采集计数器已停滞。当前所有指标均标为旧样本（stale），不代表此刻真实状态。'
-          }}
-        </p>
-      </div>
+      <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+      <span class="font-medium">
+        探针数据已停滞 {{ formatSampleAge(host.sampleAgeSec) }}，上次更新 {{ formatClockOnly(host.lastSampleChangedAt) }}
+      </span>
     </div>
 
     <div

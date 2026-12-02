@@ -38,11 +38,19 @@ func TestPGStore_Integration(t *testing.T) {
 
 	hostID := "test-pg-" + NewID("h")
 	testPluginID := "test-pg-plugin-" + NewID("p")
+	testDomainName := "test-pg-" + strings.ToLower(NewID("d")) + ".example.com"
+	testAccountID := "test-pg-acc-" + NewID("a")
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanCancel()
 		if _, err := pool.Exec(cleanCtx, `DELETE FROM hosts WHERE id = $1`, hostID); err != nil {
 			t.Errorf("cleanup test host %s: %v", hostID, err)
+		}
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM registered_domains WHERE domain = $1`, testDomainName); err != nil {
+			t.Errorf("cleanup test domain %s: %v", testDomainName, err)
+		}
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM dns_provider_accounts WHERE id = $1`, testAccountID); err != nil {
+			t.Errorf("cleanup test dns_provider_accounts %s: %v", testAccountID, err)
 		}
 		if _, err := pool.Exec(cleanCtx, `DELETE FROM plugin_settings WHERE plugin_id = $1`, testPluginID); err != nil {
 			t.Errorf("cleanup test plugin_settings %s: %v", testPluginID, err)
@@ -270,5 +278,120 @@ func TestPGStore_Integration(t *testing.T) {
 	loadedSettings, err := store.GetPluginSettings(ctx, testPluginID)
 	if err != nil || loadedSettings.SecretsEnc["apiKey"] != "v1:pg-test-cipher" {
 		t.Fatalf("PG GetPluginSettings mismatch: %+v err=%v", loadedSettings, err)
+	}
+
+	// 7. P2 Stage 2 + Multi-Account DNS Providers: account CRUD (including note), domain ownership, rename propagation, and detach-on-delete in real PostgreSQL.
+	savedAcc, err := store.UpsertDNSProviderAccount(ctx, DNSProviderAccountRecord{
+		ID:            testAccountID,
+		Provider:      "cloudflare",
+		Name:          "PG Test CF Account",
+		Note:          "pg-test@example.com 初始备注",
+		Enabled:       true,
+		SecretsEnc:    map[string]string{"cloudflareApiToken": "v1:pg-test-cf"},
+		SecretsMasked: map[string]string{"cloudflareApiToken": "cf_t...1234"},
+	}, clock)
+	if err != nil || savedAcc.ID != testAccountID || savedAcc.Name != "PG Test CF Account" || savedAcc.Note != "pg-test@example.com 初始备注" {
+		t.Fatalf("PG UpsertDNSProviderAccount failed: %+v err=%v", savedAcc, err)
+	}
+	if err := store.UpdateDNSProviderAccountTestResult(ctx, testAccountID, clock, true, "1 zone"); err != nil {
+		t.Fatalf("PG UpdateDNSProviderAccountTestResult failed: %v", err)
+	}
+
+	autoRenew := true
+	dnssec := true
+	expAt := clock.Add(180 * 24 * time.Hour)
+	syncedDom, err := store.UpsertSyncedDomain(ctx, SyncedDomainUpsert{
+		Domain:              testDomainName,
+		Provider:            "cloudflare",
+		ProviderAccountID:   testAccountID,
+		ProviderAccountName: "PG Test CF Account",
+		ProviderZoneID:      "pg-zone-1",
+		Registrar:           "Cloudflare Registrar",
+		AutoRenew:           &autoRenew,
+		ExpiresAt:           &expAt,
+		Nameservers:         []string{"ns1.example.com"},
+		DNSSEC:              &dnssec,
+		Status:              "active",
+		SyncedAt:            clock,
+	}, clock)
+	if err != nil || syncedDom.Provider != "cloudflare" || syncedDom.ProviderZoneID != "pg-zone-1" || syncedDom.ProviderAccountID != testAccountID {
+		t.Fatalf("PG UpsertSyncedDomain failed: %+v err=%v", syncedDom, err)
+	}
+	proxied := true
+	if _, err := store.ReplaceDomainDNSRecords(ctx, syncedDom.ID, "cloudflare", []protocol.DNSRecord{
+		{
+			RegisteredDomainID: syncedDom.ID,
+			Provider:           "cloudflare",
+			ProviderRecordID:   "pg-rec-1",
+			FQDN:               "app." + testDomainName,
+			RR:                 "app",
+			Type:               "A",
+			Content:            "203.0.113.10",
+			TTL:                1,
+			Proxied:            &proxied,
+			Status:             "active",
+		},
+	}, clock); err != nil {
+		t.Fatalf("PG ReplaceDomainDNSRecords failed: %v", err)
+	}
+	recs, err := store.ListDomainDNSRecords(ctx, syncedDom.ID)
+	if err != nil || len(recs) != 1 || recs[0].FQDN != "app."+testDomainName {
+		t.Fatalf("PG ListDomainDNSRecords mismatch: %+v err=%v", recs, err)
+	}
+	reloadedDom, err := store.GetRegisteredDomain(ctx, syncedDom.ID, clock)
+	if err != nil || reloadedDom.RecordCount != 1 || reloadedDom.ProviderAccountName != "PG Test CF Account" {
+		t.Fatalf("PG GetRegisteredDomain expected recordCount=1 & accountName, got %+v err=%v", reloadedDom, err)
+	}
+
+	// Verify ListDNSProviderAccounts counts bound domains & preserves note, then rename + update/clear note.
+	listedAccs, domCounts, err := store.ListDNSProviderAccounts(ctx)
+	if err != nil || domCounts[testAccountID] != 1 {
+		t.Fatalf("PG ListDNSProviderAccounts expected domainCount=1 for %s, got %v err=%v", testAccountID, domCounts[testAccountID], err)
+	}
+	foundTestAccNote := ""
+	for _, a := range listedAccs {
+		if a.ID == testAccountID {
+			foundTestAccNote = a.Note
+		}
+	}
+	if foundTestAccNote != "pg-test@example.com 初始备注" {
+		t.Fatalf("PG ListDNSProviderAccounts note mismatch: got %q", foundTestAccNote)
+	}
+	updatedAcc, err := store.UpsertDNSProviderAccount(ctx, DNSProviderAccountRecord{
+		ID:            testAccountID,
+		Provider:      "cloudflare",
+		Name:          "PG Test CF Renamed",
+		Note:          "已更新备注",
+		Enabled:       true,
+		SecretsEnc:    map[string]string{"cloudflareApiToken": "v1:pg-test-cf"},
+		SecretsMasked: map[string]string{"cloudflareApiToken": "cf_t...1234"},
+	}, clock)
+	if err != nil || updatedAcc.Note != "已更新备注" {
+		t.Fatalf("PG rename+note UpsertDNSProviderAccount failed: %+v err=%v", updatedAcc, err)
+	}
+	clearedAcc, err := store.UpsertDNSProviderAccount(ctx, DNSProviderAccountRecord{
+		ID:            testAccountID,
+		Provider:      "cloudflare",
+		Name:          "PG Test CF Renamed",
+		Note:          "",
+		Enabled:       true,
+		SecretsEnc:    map[string]string{"cloudflareApiToken": "v1:pg-test-cf"},
+		SecretsMasked: map[string]string{"cloudflareApiToken": "cf_t...1234"},
+	}, clock)
+	if err != nil || clearedAcc.Note != "" {
+		t.Fatalf("PG clear note UpsertDNSProviderAccount failed: %+v err=%v", clearedAcc, err)
+	}
+	renamedDom, err := store.GetRegisteredDomain(ctx, syncedDom.ID, clock)
+	if err != nil || renamedDom.ProviderAccountName != "PG Test CF Renamed" {
+		t.Fatalf("PG rename propagation mismatch: %+v err=%v", renamedDom, err)
+	}
+
+	// DeleteDNSProviderAccount detaches domain and purges its records without deleting registered_domains!
+	if err := store.DeleteDNSProviderAccount(ctx, testAccountID, clock); err != nil {
+		t.Fatalf("PG DeleteDNSProviderAccount failed: %v", err)
+	}
+	detachedDom, err := store.GetRegisteredDomain(ctx, syncedDom.ID, clock)
+	if err != nil || detachedDom.Provider != "" || detachedDom.ProviderAccountID != "" || detachedDom.RecordCount != 0 {
+		t.Fatalf("PG detached domain mismatch: %+v err=%v", detachedDom, err)
 	}
 }

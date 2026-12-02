@@ -15,7 +15,7 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { Loader2 } from 'lucide-vue-next'
 import { buildInkDoubleRectPath } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 const looseleafButtonVariants = cva(
   'font-hand relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[var(--ll-radius)] font-medium whitespace-nowrap transition-[background-color,color,transform,box-shadow] duration-120 select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ll-marker)] disabled:pointer-events-none disabled:opacity-45 cursor-pointer',
@@ -111,6 +111,7 @@ const uid = useId()
 const primitiveRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 const box = ref({ width: 84, height: 30 })
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 const hasInkFrame = computed(
   () =>
@@ -139,30 +140,52 @@ function measure() {
   }
 }
 
-function bindObserver() {
-  observer?.disconnect()
-  observer = null
-  if (!hasInkFrame.value) return
+function scheduleMeasure() {
+  measure()
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    measure()
+  })
+}
+
+function handleThemeSettled() {
+  if (hasInkFrame.value) {
+    scheduleMeasure()
+  }
+}
+
+onMounted(() => {
   const el = resolveEl()
   if (!el) return
-  measure()
+  scheduleMeasure()
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measure)
     observer.observe(el)
   }
-}
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
+})
 
-onMounted(bindObserver)
 watch(hasInkFrame, async (active) => {
   if (active) {
     await nextTick()
+    scheduleMeasure()
   }
-  bindObserver()
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (typeof window !== 'undefined') {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 const strokeColor = computed(() => {

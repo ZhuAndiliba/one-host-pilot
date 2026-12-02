@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,10 +33,13 @@ type UFWCommandSpec struct {
 	PortStart int
 	PortEnd   int
 	IsRange   bool
-	Proto     string // "tcp", "udp", or "any"
-	PortSpec  string // e.g. "18091/tcp", "8000:8010/tcp", "8888"
+	Proto     string     // "tcp", "udp", or "any"
+	Direction string     // "in" or "out"
+	Source    string     // "" (Anywhere) or validated IP/CIDR
+	PortSpec  string     // e.g. "18091/tcp", "8000:8010/tcp", "8888"
 	Comment   string
-	Args      []string // direct argv passed to exec.CommandContext(ctx, "ufw", args...)
+	PreSteps  [][]string // optional prerequisite ufw argv invocations (e.g. pre-allowing SSH before enable)
+	Args      []string   // direct argv passed to exec.CommandContext(ctx, "ufw", args...)
 }
 
 // ParseUFWPortRange validates a single port ("18091") or range ("8000:8010") strictly within 1..65535.
@@ -71,6 +76,46 @@ func NormalizeUFWProto(raw string) (string, error) {
 	}
 }
 
+// NormalizeUFWDirection validates and normalizes direction to "in" or "out".
+func NormalizeUFWDirection(raw string) (string, error) {
+	d := strings.ToLower(strings.TrimSpace(raw))
+	switch d {
+	case "", "in":
+		return "in", nil
+	case "out":
+		return "out", nil
+	default:
+		return "", fmt.Errorf("%w: invalid UFW direction %q (allowed: in, out)", ErrInvalidTarget, raw)
+	}
+}
+
+// ValidateUFWSource validates an optional source IP or CIDR block.
+// Empty / "any" / "Anywhere" / "0.0.0.0/0" / "::/0" normalize to "" (meaning Anywhere).
+func ValidateUFWSource(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	lower := strings.ToLower(s)
+	switch lower {
+	case "any", "anywhere", "anywhere (v6)", "0.0.0.0/0", "::/0":
+		return "", nil
+	}
+	if strings.ContainsAny(s, " \t\r\n;'\"\\") {
+		return "", fmt.Errorf("%w: invalid UFW source %q", ErrInvalidTarget, raw)
+	}
+	if strings.Contains(s, "/") {
+		if _, _, err := net.ParseCIDR(s); err != nil {
+			return "", fmt.Errorf("%w: invalid UFW source CIDR %q", ErrInvalidTarget, raw)
+		}
+		return s, nil
+	}
+	if ip := net.ParseIP(s); ip == nil {
+		return "", fmt.Errorf("%w: invalid UFW source IP %q", ErrInvalidTarget, raw)
+	}
+	return s, nil
+}
+
 // ValidateUFWComment trims and validates an optional UFW rule comment (<=64 runes, no control chars or quotes).
 func ValidateUFWComment(raw string) (string, error) {
 	c := strings.TrimSpace(raw)
@@ -101,16 +146,68 @@ func CheckUFWSSHLockout(start, end int, protectedPorts []int) error {
 	return nil
 }
 
-// BuildUFWCommand validates parameters for ufw_allow, ufw_deny, or ufw_delete,
-// enforces SSH lockout protection on deny/delete, and constructs direct exec argv.
+func mergeProtectedSSHPorts(protectedPorts []int, params map[string]string) []int {
+	seen := map[int]struct{}{22: {}}
+	out := []int{22}
+	addPort := func(p int) {
+		if p >= 1 && p <= 65535 {
+			if _, ok := seen[p]; !ok {
+				seen[p] = struct{}{}
+				out = append(out, p)
+			}
+		}
+	}
+	for _, p := range protectedPorts {
+		addPort(p)
+	}
+	if raw := strings.TrimSpace(params["_protectedSshPorts"]); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if p, err := strconv.Atoi(strings.TrimSpace(part)); err == nil {
+				addPort(p)
+			}
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// BuildUFWCommand validates parameters for ufw_allow, ufw_deny, ufw_limit, ufw_delete,
+// ufw_reload, ufw_enable, or ufw_disable, enforces SSH lockout protection on deny/delete
+// and SSH pre-allow on enable, and constructs direct exec argv.
 func BuildUFWCommand(action string, params map[string]string, fallbackTarget string, protectedPorts []int) (UFWCommandSpec, error) {
 	norm := normalizeActionCode(action)
 	if params == nil {
 		params = map[string]string{}
 	}
+	effectiveProtected := mergeProtectedSSHPorts(protectedPorts, params)
 
 	switch norm {
-	case "ufw_allow", "ufw_deny":
+	case "ufw_reload":
+		return UFWCommandSpec{
+			Action: norm,
+			Args:   []string{"reload"},
+		}, nil
+
+	case "ufw_disable":
+		return UFWCommandSpec{
+			Action: norm,
+			Args:   []string{"disable"},
+		}, nil
+
+	case "ufw_enable":
+		// Safety guardrail: always pre-allow SSH ports (22 + custom host SSH port)
+		// before enabling UFW so enabling the firewall can NEVER lock out SSH.
+		preSteps := make([][]string, 0, len(effectiveProtected))
+		for _, p := range effectiveProtected {
+			preSteps = append(preSteps, []string{"allow", fmt.Sprintf("%d/tcp", p), "comment", "OH Pilot SSH guard"})
+		}
+		return UFWCommandSpec{
+			Action:   norm,
+			PreSteps: preSteps,
+			Args:     []string{"--force", "enable"},
+		}, nil
+
+	case "ufw_allow", "ufw_deny", "ufw_limit":
 		rawPort := strings.TrimSpace(params["port"])
 		start, end, isRange, err := ParseUFWPortRange(rawPort)
 		if err != nil {
@@ -123,13 +220,21 @@ func BuildUFWCommand(action string, params map[string]string, fallbackTarget str
 		if isRange && proto == "any" {
 			return UFWCommandSpec{}, fmt.Errorf("%w: UFW port ranges require explicit tcp or udp protocol", ErrInvalidTarget)
 		}
+		direction, err := NormalizeUFWDirection(params["direction"])
+		if err != nil {
+			return UFWCommandSpec{}, err
+		}
+		source, err := ValidateUFWSource(params["source"])
+		if err != nil {
+			return UFWCommandSpec{}, err
+		}
 		comment, err := ValidateUFWComment(params["comment"])
 		if err != nil {
 			return UFWCommandSpec{}, err
 		}
 
-		if norm == "ufw_deny" {
-			if err := CheckUFWSSHLockout(start, end, protectedPorts); err != nil {
+		if norm == "ufw_deny" && direction == "in" {
+			if err := CheckUFWSSHLockout(start, end, effectiveProtected); err != nil {
 				return UFWCommandSpec{}, err
 			}
 		}
@@ -139,11 +244,24 @@ func BuildUFWCommand(action string, params map[string]string, fallbackTarget str
 			portSpec = fmt.Sprintf("%s/%s", rawPort, proto)
 		}
 
-		sub := "allow"
-		if norm == "ufw_deny" {
-			sub = "deny"
+		sub := strings.TrimPrefix(norm, "ufw_") // allow | deny | limit
+		var args []string
+		if source == "" {
+			if direction == "out" {
+				args = []string{sub, "out", portSpec}
+			} else {
+				args = []string{sub, portSpec}
+			}
+		} else {
+			if direction == "out" {
+				args = []string{sub, "out", "from", source, "to", "any", "port", rawPort}
+			} else {
+				args = []string{sub, "from", source, "to", "any", "port", rawPort}
+			}
+			if proto == "tcp" || proto == "udp" {
+				args = append(args, "proto", proto)
+			}
 		}
-		args := []string{sub, portSpec}
 		if comment != "" {
 			args = append(args, "comment", comment)
 		}
@@ -153,6 +271,8 @@ func BuildUFWCommand(action string, params map[string]string, fallbackTarget str
 			PortEnd:   end,
 			IsRange:   isRange,
 			Proto:     proto,
+			Direction: direction,
+			Source:    source,
 			PortSpec:  portSpec,
 			Comment:   comment,
 			Args:      args,
@@ -197,17 +317,46 @@ func BuildUFWCommand(action string, params map[string]string, fallbackTarget str
 		}
 
 		ruleAction := strings.ToLower(strings.TrimSpace(params["ruleAction"]))
-		if ruleAction != "allow" && ruleAction != "deny" {
-			return UFWCommandSpec{}, fmt.Errorf("%w: invalid UFW ruleAction %q (expected allow or deny)", ErrInvalidTarget, params["ruleAction"])
+		if ruleAction != "allow" && ruleAction != "deny" && ruleAction != "limit" && ruleAction != "reject" {
+			return UFWCommandSpec{}, fmt.Errorf("%w: invalid UFW ruleAction %q (expected allow, deny, limit, or reject)", ErrInvalidTarget, params["ruleAction"])
 		}
 
-		if err := CheckUFWSSHLockout(start, end, protectedPorts); err != nil {
+		direction, err := NormalizeUFWDirection(params["direction"])
+		if err != nil {
 			return UFWCommandSpec{}, err
+		}
+		source, err := ValidateUFWSource(params["source"])
+		if err != nil {
+			return UFWCommandSpec{}, err
+		}
+
+		if direction == "in" && ruleAction != "deny" && ruleAction != "reject" {
+			if err := CheckUFWSSHLockout(start, end, effectiveProtected); err != nil {
+				return UFWCommandSpec{}, err
+			}
 		}
 
 		portSpec := portPart
 		if proto == "tcp" || proto == "udp" {
 			portSpec = fmt.Sprintf("%s/%s", portPart, proto)
+		}
+
+		var args []string
+		if source == "" {
+			if direction == "out" {
+				args = []string{"--force", "delete", ruleAction, "out", portSpec}
+			} else {
+				args = []string{"--force", "delete", ruleAction, portSpec}
+			}
+		} else {
+			if direction == "out" {
+				args = []string{"--force", "delete", ruleAction, "out", "from", source, "to", "any", "port", portPart}
+			} else {
+				args = []string{"--force", "delete", ruleAction, "from", source, "to", "any", "port", portPart}
+			}
+			if proto == "tcp" || proto == "udp" {
+				args = append(args, "proto", proto)
+			}
 		}
 
 		return UFWCommandSpec{
@@ -216,13 +365,25 @@ func BuildUFWCommand(action string, params map[string]string, fallbackTarget str
 			PortEnd:   end,
 			IsRange:   isRange,
 			Proto:     proto,
+			Direction: direction,
+			Source:    source,
 			PortSpec:  portSpec,
-			Args:      []string{"--force", "delete", ruleAction, portSpec},
+			Args:      args,
 		}, nil
 
 	default:
 		return UFWCommandSpec{}, fmt.Errorf("%w: %q", ErrUnsupportedAction, action)
 	}
+}
+
+func formatProtectedSSHPorts(ports []int) string {
+	parts := make([]string, 0, len(ports))
+	for _, p := range ports {
+		if p >= 1 && p <= 65535 {
+			parts = append(parts, strconv.Itoa(p))
+		}
+	}
+	return strings.Join(parts, ",")
 }
 
 func (s *Server) protectedSSHPortsForHost(ctx context.Context, hostID string, now time.Time) []int {
@@ -247,6 +408,7 @@ func (s *Server) protectedSSHPortsForHost(ctx context.Context, hostID string, no
 			}
 		}
 	}
+	sort.Ints(ports)
 	return ports
 }
 

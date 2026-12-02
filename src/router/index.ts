@@ -45,7 +45,7 @@ const routes: RouteRecordRaw[] = [
     name: 'plugins',
     component: PluginsView,
     meta: {
-      title: '插件与内核',
+      title: '插件与设置',
       navKey: 'plugins',
     },
   },

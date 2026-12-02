@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowUpRight, Info, Server, Terminal } from 'lucide-vue-next'
+import { ArrowUpRight, Server, Terminal } from 'lucide-vue-next'
 import { InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
 import { useOpsStore } from '@/stores/ops'
@@ -33,10 +33,10 @@ function goToHost(proc: UnmappedHostProcess) {
       ? 'docker'
       : proc.runtimeType === 'systemd'
         ? 'systemd'
-        : 'network'
+        : 'processes'
   router.push({
     path: `/hosts/${proc.hostId}`,
-    query: { tab },
+    query: proc.runtimeType === 'process' ? { tab, focus: `pid-${proc.pid}` } : { tab },
   })
 }
 </script>
@@ -47,19 +47,10 @@ function goToHost(proc: UnmappedHostProcess) {
 
     <InkCard seed="unmapped-processes-panel" density="subtle" padding="sm">
       <div class="flex flex-col gap-3">
-        <!-- 明确原则声明 -->
-        <div
-          class="ll-ink-shadow-sm flex flex-wrap items-start justify-between gap-2 rounded-[5px] border-[1.5px] border-dashed border-[var(--ll-border)] bg-paper-2/70 px-3 py-2"
-        >
-          <div class="flex items-start gap-2 text-xs leading-relaxed text-ink-2">
-            <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-marker" />
-            <div>
-              <span class="font-hand text-[13px] font-semibold text-ink">同名进程不会自动归为同一业务服务：</span>
-              不同主机上运行的同名进程（如 <code class="font-mono-num rounded bg-surface px-1 py-0.5 text-[11px] text-ink">node</code>、<code class="font-mono-num rounded bg-surface px-1 py-0.5 text-[11px] text-ink">worker</code>）往往属于完全不同的项目、目录或临时脚本，系统保持逐主机独立呈现，须人工显式绑定后才纳入业务服务。
-            </div>
-          </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+          <span>不同主机上的同名进程保持独立展示，不自动合并。</span>
           <Badge variant="outline" size="xs" mono>
-            共 {{ processes.length }} 个未归并进程
+            {{ processes.length }} 个进程
           </Badge>
         </div>
 

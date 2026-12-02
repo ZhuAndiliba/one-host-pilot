@@ -1,39 +1,55 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   AlertTriangle,
   ArrowUpRight,
-  CalendarClock,
+  Cloud,
+  CloudDownload,
   Globe,
   MessageSquareText,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
   Server,
-  ShieldAlert,
+  Settings2,
   ShieldCheck,
+  Trash2,
+  X,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider } from '@/components/looseleaf'
-import { Badge, Button } from '@/components/ui'
+import { Badge, Button, Input } from '@/components/ui'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
-import type { RegisteredDomain } from '@/types/domain'
+import type { DNSRecord, DNSRecordType, RegisteredDomain } from '@/types/domain'
 import {
+  cleanOwnerNote,
+  cleanRegistrarDisplay,
+  formatDnsTtl,
   formatHttpSummary,
+  formatObservedTime,
   formatTlsDaysLeft,
+  getDnsProviderBadgeClass,
+  getDnsProviderLabel,
+  getDnsRecordTypeClass,
+  getDomainDnsStatus,
   getEndpointHealthMeta,
   getRegisteredDomainMeta,
   hasKnownDomainExpiry,
+  isAliyunRegistrar,
   isDomainExpiringSoon,
   PENDING_REGISTRAR_HINT,
 } from './domainFormat'
 
 const props = defineProps<{
   domain: RegisteredDomain
-  outsideFilter?: boolean
 }>()
 
 const emit = defineEmits<{
   'select-endpoint': [endpointId: string]
+  'open-provider-config': []
 }>()
 
 const route = useRoute()
@@ -41,39 +57,275 @@ const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 const claudeStore = useClaudeStore()
 
+const RECORD_TYPES: readonly DNSRecordType[] = [
+  'A',
+  'AAAA',
+  'CNAME',
+  'TXT',
+  'MX',
+  'CAA',
+  'SRV',
+  'NS',
+]
+
+const FILTER_TYPE_OPTIONS = [
+  { value: 'all', label: '全部' },
+  { value: 'A', label: 'A' },
+  { value: 'AAAA', label: 'AAAA' },
+  { value: 'CNAME', label: 'CNAME' },
+  { value: 'TXT', label: 'TXT' },
+  { value: 'MX', label: 'MX' },
+  { value: 'other', label: '其他' },
+] as const
+
+type RecordFilterType = (typeof FILTER_TYPE_OPTIONS)[number]['value']
+
 const childEndpoints = computed(() => opsStore.getEndpointsByDomain(props.domain.id))
 const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
 const domainMeta = computed(() => getRegisteredDomainMeta(props.domain))
+const dnsStatus = computed(() => getDomainDnsStatus(props.domain))
 const hasExpiry = computed(() => hasKnownDomainExpiry(props.domain))
 const isExpiringUrgent = computed(() => isDomainExpiringSoon(props.domain))
+const providerLabel = computed(() => getDnsProviderLabel(props.domain.provider))
+const hasProvider = computed(
+  () => props.domain.provider === 'cloudflare' || props.domain.provider === 'aliyun',
+)
+const displayRegistrar = computed(() => cleanRegistrarDisplay(props.domain.registrar))
+const displayOwnerNote = computed(() => cleanOwnerNote(props.domain.ownerNote))
+
+const externalDnsNotice = computed(() => {
+  const vendor = dnsStatus.value.vendor
+  if (vendor) {
+    if (isAliyunRegistrar(props.domain.registrar) && vendor.key !== 'aliyun') {
+      return `DNS 不在阿里云，当前权威 NS 指向 ${vendor.label}`
+    }
+    return `当前权威 NS 指向 ${vendor.label}，尚未接入该 DNS 服务商`
+  }
+  return '尚未接入 DNS 服务商，请先配置 Cloudflare 或阿里云凭据'
+})
+
+const configButtonLabel = computed(() => {
+  const vendor = dnsStatus.value.vendor
+  if (vendor?.key === 'cloudflare') return '配置 Cloudflare'
+  if (vendor?.key === 'aliyun') return '配置阿里云'
+  return '配置域名商'
+})
+
+// Authoritative DNS records state
+const recordsResponse = computed(() => opsStore.getDomainRecordsResponse(props.domain.id))
+const records = computed<DNSRecord[]>(() => recordsResponse.value?.records ?? [])
+const recordsWarnings = computed<string[]>(() => recordsResponse.value?.warnings ?? [])
+const isLoadingRecords = computed(() => opsStore.isLoadingDomainRecords(props.domain.id))
+const recordsError = computed(() => opsStore.getDomainRecordsError(props.domain.id))
+
+const recordSearch = ref('')
+const recordTypeFilter = ref<RecordFilterType>('all')
+const isLiveRefreshing = ref(false)
+const isSyncingThisDomain = ref(false)
+
+const filteredRecords = computed<DNSRecord[]>(() => {
+  const kw = recordSearch.value.trim().toLowerCase()
+  const mainTypes = new Set(['A', 'AAAA', 'CNAME', 'TXT', 'MX'])
+  return records.value.filter((rec) => {
+    const upperType = rec.type.toUpperCase()
+    if (recordTypeFilter.value === 'other') {
+      if (mainTypes.has(upperType)) return false
+    } else if (recordTypeFilter.value !== 'all' && upperType !== recordTypeFilter.value) {
+      return false
+    }
+    if (kw) {
+      const hay = `${rec.rr} ${rec.fqdn} ${rec.type} ${rec.content} ${rec.remark ?? ''} ${rec.line ?? ''}`.toLowerCase()
+      if (!hay.includes(kw)) return false
+    }
+    return true
+  })
+})
+
+// Inline Add / Edit DNS Record Form
+const editorMode = ref<'create' | 'edit' | null>(null)
+const editingRecord = ref<DNSRecord | null>(null)
+const formRR = ref('@')
+const formType = ref<DNSRecordType>('A')
+const formContent = ref('')
+const formTtl = ref<number>(600)
+const formProxied = ref<boolean>(false)
+const formPriority = ref<string>('')
+const formLine = ref<string>('default')
+const formRemark = ref<string>('')
+const formError = ref<string | null>(null)
+
+const isCloudflare = computed(() => props.domain.provider === 'cloudflare')
+const isAliyun = computed(() => props.domain.provider === 'aliyun')
+const supportsProxy = computed(
+  () => isCloudflare.value && (formType.value === 'A' || formType.value === 'AAAA' || formType.value === 'CNAME'),
+)
+const supportsPriority = computed(() => formType.value === 'MX' || formType.value === 'SRV')
+
+const previewFqdn = computed(() => {
+  const rr = formRR.value.trim().replace(/\.$/, '')
+  if (!rr || rr === '@' || rr.toLowerCase() === props.domain.domain.toLowerCase()) {
+    return props.domain.domain
+  }
+  if (rr.toLowerCase().endsWith(`.${props.domain.domain.toLowerCase()}`)) {
+    return rr
+  }
+  return `${rr}.${props.domain.domain}`
+})
+
+function closeEditor() {
+  editorMode.value = null
+  editingRecord.value = null
+  formError.value = null
+}
+
+function openCreateForm() {
+  editorMode.value = 'create'
+  editingRecord.value = null
+  formRR.value = ''
+  formType.value = 'A'
+  formContent.value = ''
+  formTtl.value = isCloudflare.value ? 1 : 600
+  formProxied.value = false
+  formPriority.value = ''
+  formLine.value = 'default'
+  formRemark.value = ''
+  formError.value = null
+}
+
+function openEditForm(rec: DNSRecord) {
+  editorMode.value = 'edit'
+  editingRecord.value = rec
+  formRR.value = rec.rr || '@'
+  const upper = rec.type.toUpperCase() as DNSRecordType
+  formType.value = RECORD_TYPES.includes(upper) ? upper : 'A'
+  formContent.value = rec.content
+  formTtl.value = rec.ttl || (isCloudflare.value ? 1 : 600)
+  formProxied.value = Boolean(rec.proxied)
+  formPriority.value = rec.priority !== null && rec.priority !== undefined ? String(rec.priority) : ''
+  formLine.value = rec.line || 'default'
+  formRemark.value = rec.remark || ''
+  formError.value = null
+}
+
+function submitRecordForm() {
+  formError.value = null
+  const rr = formRR.value.trim() || '@'
+  const content = formContent.value.trim()
+  const ttlNum = Number(formTtl.value)
+
+  if (!content) {
+    formError.value = '请填写解析记录值。'
+    return
+  }
+  if (!Number.isFinite(ttlNum) || ttlNum < 1) {
+    formError.value = 'TTL 必须为大于等于 1 的整数。'
+    return
+  }
+
+  let priorityVal: number | null | undefined
+  if (supportsPriority.value) {
+    if (formPriority.value.trim() !== '') {
+      const parsedPrio = Number(formPriority.value)
+      if (!Number.isFinite(parsedPrio) || parsedPrio < 0) {
+        formError.value = '优先级必须为非负整数。'
+        return
+      }
+      priorityVal = Math.round(parsedPrio)
+    } else if (formType.value === 'MX') {
+      priorityVal = 10
+    }
+  }
+
+  const payload = {
+    rr,
+    type: formType.value,
+    content,
+    ttl: Math.round(ttlNum),
+    proxied: supportsProxy.value ? formProxied.value : undefined,
+    priority: priorityVal,
+    line: isAliyun.value ? formLine.value.trim() || 'default' : undefined,
+    remark: formRemark.value.trim() || undefined,
+  }
+
+  if (editorMode.value === 'edit' && editingRecord.value) {
+    opsStore.requestUpdateDnsRecord(props.domain, editingRecord.value, payload, () => {
+      closeEditor()
+    })
+  } else {
+    opsStore.requestCreateDnsRecord(props.domain, payload, () => {
+      closeEditor()
+    })
+  }
+}
+
+function handleDeleteRecord(rec: DNSRecord) {
+  opsStore.requestDeleteDnsRecord(props.domain, rec, () => {
+    if (editingRecord.value?.id === rec.id) {
+      closeEditor()
+    }
+  })
+}
+
+async function handleSyncThisDomain() {
+  if (isSyncingThisDomain.value) return
+  isSyncingThisDomain.value = true
+  try {
+    await opsStore.syncDomainsFromProviders({
+      domainId: props.domain.id,
+      accountId: props.domain.providerAccountId || undefined,
+      provider: hasProvider.value ? (props.domain.provider as 'cloudflare' | 'aliyun') : undefined,
+    })
+  } finally {
+    isSyncingThisDomain.value = false
+  }
+}
+
+async function handleLiveRefreshRecords() {
+  if (isLiveRefreshing.value) return
+  isLiveRefreshing.value = true
+  try {
+    await opsStore.fetchDomainRecords(props.domain.id, { live: true })
+  } finally {
+    isLiveRefreshing.value = false
+  }
+}
+
+function formatAliyunLine(line?: string): string {
+  if (!line || line === 'default') return '默认'
+  return line
+}
+
+watch(
+  () => [props.domain.id, props.domain.provider] as const,
+  ([newId, prov]) => {
+    recordSearch.value = ''
+    recordTypeFilter.value = 'all'
+    closeEditor()
+    if (newId && (prov === 'cloudflare' || prov === 'aliyun')) {
+      void opsStore.fetchDomainRecords(newId)
+    }
+  },
+  { immediate: true },
+)
 
 function openClaudeForDomain() {
   claudeStore.openWithScope({
     type: 'domain',
     targetId: props.domain.id,
-    label: `注册域：${props.domain.domain}`,
+    label: `域名：${props.domain.domain}`,
     sublabel: hasExpiry.value
-      ? `${props.domain.registrar || '未接入域名商'} · 剩余 ${props.domain.daysUntilExpiry} 天`
-      : `${props.domain.registrar || '待接入域名商插件'} · 下属 ${childEndpoints.value.length} 个入口`,
+      ? `${displayRegistrar.value || providerLabel.value || '域名'} · 剩 ${props.domain.daysUntilExpiry} 天`
+      : dnsStatus.value.badge,
     routePath: route.fullPath,
   })
 }
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
-    <!-- 不在左侧筛选结果内的提示 -->
-    <div
-      v-if="outsideFilter"
-      class="flex items-center gap-1.5 rounded-[5px] border border-dashed border-[var(--ll-border-strong)] bg-paper-2/70 px-2.5 py-1.5 text-[11px] text-ink-muted"
-    >
-      <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-status-warn" />
-      <span>当前注册域不在左侧筛选结果中（已保留你的筛选条件未重置）。</span>
-    </div>
-
-    <!-- 顶栏：注册域名 + 状态 + Claude -->
-    <div class="flex items-start justify-between gap-2">
-      <div class="min-w-0">
+  <div class="flex flex-col gap-3.5">
+    <!-- 顶栏 -->
+    <div class="flex flex-wrap items-start justify-between gap-2">
+      <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-1.5">
           <Globe class="h-4 w-4 shrink-0 text-marker" />
           <h2 class="font-mono-num truncate text-[15px] font-semibold text-ink">
@@ -81,189 +333,497 @@ function openClaudeForDomain() {
           </h2>
           <InkBadge :status="domainMeta.badgeStatus" :label="domainMeta.label" size="xs" />
         </div>
-        <p class="mt-1 text-xs text-ink-muted">
-          注册商：{{ domain.registrar || '待接入域名商插件' }} · 下属 {{ childEndpoints.length }} 个主机名入口
+        <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-muted">
+          <span
+            v-if="hasProvider && domain.providerAccountName"
+            class="rounded bg-muted/75 px-1.5 py-0.5 text-[11px] font-medium text-ink-2"
+          >
+            {{ domain.providerAccountName }}
+          </span>
+          <span v-if="displayRegistrar">{{ displayRegistrar }}</span>
+          <span v-if="displayRegistrar && domain.lastSyncedAt">·</span>
+          <span v-if="domain.lastSyncedAt" class="font-mono-num text-[11px]">
+            同步于 {{ formatObservedTime(domain.lastSyncedAt) }}
+          </span>
         </p>
       </div>
 
-      <Button
-        v-if="claudeEnabled"
-        variant="outline"
-        size="xs"
-        class="shrink-0"
-        @click="openClaudeForDomain"
-      >
-        <MessageSquareText class="h-3.5 w-3.5 text-marker" />
-        <span>Claude 排查</span>
-      </Button>
-    </div>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <Button
+          variant="outline"
+          size="xs"
+          :disabled="isSyncingThisDomain || opsStore.isSyncingDomains.value"
+          @click="handleSyncThisDomain"
+        >
+          <RefreshCw
+            v-if="isSyncingThisDomain || opsStore.isSyncingDomains.value"
+            class="h-3 w-3 animate-spin"
+          />
+          <CloudDownload v-else class="h-3 w-3" />
+          <span>{{ isSyncingThisDomain ? '同步中…' : '同步' }}</span>
+        </Button>
 
-    <!-- 临期与手动续费强提醒 -->
-    <div
-      v-if="isExpiringUrgent"
-      class="ll-ink-shadow-sm flex items-start gap-2 rounded-[5px] border-[1.5px] border-l-[3.5px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-2.5 py-2 text-xs leading-relaxed text-ink"
-    >
-      <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-danger" />
-      <div>
-        <span class="font-hand text-[13px] font-semibold text-status-danger">
-          域名即将于 <span class="font-mono-num">{{ domain.expiresAt }}</span> 到期（仅剩 <span class="font-mono-num">{{ domain.daysUntilExpiry }}</span> 天）
-        </span>
-        <span v-if="!domain.autoRenew">
-          ，且当前为<strong>手动续费</strong>，请尽快登录 {{ domain.registrar }} 完成续费以避免下属解析中断。
-        </span>
-        <span v-else>，已开启自动续费，建议核对绑卡与账单余额。</span>
+        <Button v-if="claudeEnabled" variant="outline" size="xs" @click="openClaudeForDomain">
+          <MessageSquareText class="h-3.5 w-3.5 text-marker" />
+          <span>排查</span>
+        </Button>
       </div>
     </div>
 
-    <!-- 注册生命周期信息卡 -->
-    <InkDivider :seed="`dom-div-meta-${domain.id}`" label="注册信息与续费周期" />
+    <!-- 同步告警 -->
+    <div
+      v-if="domain.syncError"
+      class="flex items-start gap-2 rounded-md border border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-2 text-xs text-ink"
+    >
+      <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warn" />
+      <span class="break-words text-ink-2">{{ domain.syncError }}</span>
+    </div>
 
-    <InkCard :seed="`dom-meta-card-${domain.id}`" :status="domainMeta.cardStatus" padding="sm">
+    <!-- 临期提醒 -->
+    <div
+      v-if="isExpiringUrgent"
+      class="flex items-start gap-2 rounded-md border border-[var(--ll-danger-border)] bg-status-danger-bg px-2.5 py-2 text-xs text-status-danger"
+    >
+      <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <span>
+        将于 <strong class="font-mono-num">{{ domain.expiresAt }}</strong> 到期（剩
+        <strong class="font-mono-num">{{ domain.daysUntilExpiry }}</strong> 天）{{
+          domain.autoRenew ? '，已开启自动续费' : '，当前为手动续费'
+        }}
+      </span>
+    </div>
+
+    <!-- 基础信息 -->
+    <InkCard :seed="`dom-meta-card-${domain.id}`" density="crisp" padding="sm">
       <div class="flex flex-col gap-2.5">
-        <div class="grid grid-cols-2 gap-2">
-          <div class="rounded-[4px] bg-paper-2/60 px-2.5 py-1.5">
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div class="rounded bg-paper-2/60 px-2.5 py-1.5">
             <div class="text-[10px] text-ink-muted">注册商</div>
-            <div class="mt-0.5 text-xs font-medium text-ink">
-              {{ domain.registrar || '未接入域名商插件' }}
+            <div class="mt-0.5 truncate text-xs font-medium text-ink" :title="displayRegistrar">
+              {{ displayRegistrar || '—' }}
             </div>
           </div>
 
-          <div class="rounded-[4px] bg-paper-2/60 px-2.5 py-1.5">
-            <div class="text-[10px] text-ink-muted">续费方式</div>
-            <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-              <template v-if="hasExpiry">
-                <Badge :variant="domain.autoRenew ? 'ok' : 'danger'" size="xs">
-                  {{ domain.autoRenew ? '自动续费' : '手动续费' }}
-                </Badge>
-                <Badge :variant="domain.dnssec ? 'outline' : 'secondary'" size="xs">
-                  <ShieldCheck v-if="domain.dnssec" class="h-3 w-3 text-status-ok" />
-                  DNSSEC {{ domain.dnssec ? '已启' : '未启' }}
-                </Badge>
-              </template>
-              <span v-else class="text-[11px] text-ink-muted">待同步</span>
-            </div>
-          </div>
-
-          <div class="rounded-[4px] bg-paper-2/60 px-2.5 py-1.5">
-            <div class="text-[10px] text-ink-muted">注册日期</div>
-            <div class="font-mono-num mt-0.5 text-xs font-medium text-ink">
-              {{ domain.registeredAt || '—' }}
-            </div>
-          </div>
-
-          <div class="rounded-[4px] bg-paper-2/60 px-2.5 py-1.5">
-            <div class="flex items-center gap-1 text-[10px] text-ink-muted">
-              <CalendarClock class="h-3 w-3" />
-              <span>到期时间</span>
-            </div>
-            <div v-if="hasExpiry" class="mt-0.5 flex items-baseline gap-1.5">
+          <div class="rounded bg-paper-2/60 px-2.5 py-1.5">
+            <div class="text-[10px] text-ink-muted">到期时间</div>
+            <div v-if="hasExpiry" class="mt-0.5 flex flex-wrap items-baseline gap-1">
               <span
                 class="font-mono-num text-xs font-semibold"
                 :class="isExpiringUrgent ? 'text-status-danger' : 'text-ink'"
               >
                 {{ domain.expiresAt }}
               </span>
-              <span
-                class="font-mono-num text-[11px]"
-                :class="isExpiringUrgent ? 'font-semibold text-status-danger' : 'text-ink-muted'"
-              >
-                (剩 {{ domain.daysUntilExpiry }} 天)
+              <span class="font-mono-num text-[10.5px] text-ink-muted">
+                ({{ domain.daysUntilExpiry }}天)
               </span>
             </div>
-            <div v-else class="mt-0.5 text-[11px] leading-snug text-ink-muted">
-              {{ PENDING_REGISTRAR_HINT }}
+            <div v-else class="mt-0.5 text-[11px] text-ink-muted">{{ PENDING_REGISTRAR_HINT }}</div>
+          </div>
+
+          <div class="rounded bg-paper-2/60 px-2.5 py-1.5">
+            <div class="text-[10px] text-ink-muted">注册日期</div>
+            <div class="font-mono-num mt-0.5 text-xs font-medium text-ink">
+              {{ domain.registeredAt || '—' }}
+            </div>
+          </div>
+
+          <div class="rounded bg-paper-2/60 px-2.5 py-1.5">
+            <div class="text-[10px] text-ink-muted">续费 / DNSSEC</div>
+            <div class="mt-0.5 flex flex-wrap items-center gap-1">
+              <Badge v-if="hasExpiry" :variant="domain.autoRenew ? 'ok' : 'danger'" size="xs">
+                {{ domain.autoRenew ? '自动' : '手动' }}
+              </Badge>
+              <Badge v-if="hasExpiry || hasProvider" :variant="domain.dnssec ? 'outline' : 'secondary'" size="xs">
+                <ShieldCheck v-if="domain.dnssec" class="h-3 w-3 text-status-ok" />
+                DNSSEC {{ domain.dnssec ? '开' : '关' }}
+              </Badge>
+              <span v-else class="text-[11px] text-ink-muted">—</span>
             </div>
           </div>
         </div>
 
-        <!-- 权威 NS 列表 -->
-        <div class="border-t border-ink-border-subtle pt-2">
-          <div class="mb-1 text-[11px] font-medium text-ink-muted">权威名称服务器 (NS)</div>
-          <div v-if="domain.nameservers.length > 0" class="flex flex-wrap gap-1.5">
-            <span
-              v-for="ns in domain.nameservers"
-              :key="ns"
-              class="font-mono-num inline-flex items-center gap-1 rounded-[4px] border border-ink-border-subtle bg-paper/80 px-2 py-0.5 text-[11px] text-ink-2"
-            >
-              <Server class="h-3 w-3 text-ink-faint" />
-              {{ ns }}
-            </span>
-          </div>
-          <p v-else class="text-[11px] text-ink-faint">待接入域名商插件后自动同步权威 NS 记录</p>
+        <!-- 真实权威 NS -->
+        <div v-if="domain.nameservers.length > 0" class="flex flex-wrap items-center gap-1.5 border-t border-ink-border-subtle pt-2">
+          <span class="text-[11px] text-ink-muted">NS</span>
+          <span
+            v-for="ns in domain.nameservers"
+            :key="ns"
+            class="font-mono-num inline-flex items-center gap-1 rounded border border-ink-border-subtle bg-paper/80 px-2 py-0.5 text-[11px] text-ink-2"
+          >
+            <Server class="h-3 w-3 text-ink-faint" />
+            {{ ns }}
+          </span>
         </div>
 
-        <p v-if="domain.ownerNote" class="border-t border-ink-border-subtle pt-2 text-xs leading-relaxed text-ink-2">
-          <span class="font-medium text-ink">备注：</span>{{ domain.ownerNote }}
+        <p v-if="displayOwnerNote" class="border-t border-ink-border-subtle pt-2 text-xs text-ink-2">
+          {{ displayOwnerNote }}
         </p>
       </div>
     </InkCard>
 
-    <!-- 下属主机名入口清单 -->
-    <InkDivider :seed="`dom-div-eps-${domain.id}`" :label="`下属主机名入口（${childEndpoints.length}）`" />
+    <!-- 情况 A：DNS 在外部 / 未接入当前服务商（简洁一行提示 + 配置入口，不显示死解析表） -->
+    <div
+      v-if="!hasProvider"
+      class="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-border bg-muted/35 px-3 py-2.5 text-xs"
+    >
+      <span class="font-medium text-ink-2">{{ externalDnsNotice }}</span>
+      <Button size="xs" variant="outline" @click="emit('open-provider-config')">
+        <Settings2 class="h-3 w-3" />
+        <span>{{ configButtonLabel }}</span>
+      </Button>
+    </div>
 
-    <p class="text-[11px] leading-relaxed text-ink-muted">
-      注册域负责管理注册商与续费周期，下属主机名入口独立追踪 DNS 单点观测、TLS 证书与 HTTP 可用性。点击任一项可切换至「主机名入口」页签查看详情。
-    </p>
+    <!-- 情况 B：已托管权威 DNS 解析记录表 -->
+    <template v-else>
+      <InkDivider :seed="`dom-div-dns-${domain.id}`" :label="`权威 DNS 解析记录（${records.length}）`" />
 
-    <div v-if="childEndpoints.length > 0" class="flex flex-col gap-2">
-      <InkCard
-        v-for="ep in childEndpoints"
-        :key="ep.id"
-        :seed="`dom-child-ep-${ep.id}`"
-        :status="getEndpointHealthMeta(ep.endpointHealth).cardStatus"
-        interactive
-        padding="xs"
-        role="button"
-        tabindex="0"
-        @click="emit('select-endpoint', ep.id)"
-        @keydown.enter.prevent="emit('select-endpoint', ep.id)"
-        @keydown.space.prevent="emit('select-endpoint', ep.id)"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="font-mono-num truncate text-xs font-semibold text-ink">{{ ep.fqdn }}</span>
-              <Badge variant="outline" size="xs" mono>{{ ep.recordType }}</Badge>
-              <InkBadge
-                :status="getEndpointHealthMeta(ep.endpointHealth).badgeStatus"
-                :label="getEndpointHealthMeta(ep.endpointHealth).label"
-                size="xs"
-              />
-            </div>
-            <div class="font-mono-num mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-muted">
-              <span>DNS {{ ep.dnsMatch ? '匹配' : '偏差' }}</span>
-              <span>·</span>
-              <span>TLS {{ formatTlsDaysLeft(ep.tlsDaysLeft) }}</span>
-              <span>·</span>
+      <InkCard :seed="`dom-dns-card-${domain.id}`" density="crisp" padding="sm">
+        <div class="flex flex-col gap-2.5">
+          <!-- 工具栏 -->
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
               <span
-                :class="
-                  ep.httpStatus === null
-                    ? 'text-ink-faint'
-                    : ep.httpStatus >= 500
-                      ? 'font-medium text-status-danger'
-                      : 'text-ink-2'
-                "
+                class="inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
+                :class="getDnsProviderBadgeClass(domain)"
               >
-                {{ formatHttpSummary(ep) }}
+                {{ providerLabel }} DNS
               </span>
+              <span class="font-mono-num">{{ records.length }} 条</span>
+              <span v-if="recordsResponse?.lastSyncedAt" class="font-mono-num text-ink-faint">
+                · {{ formatObservedTime(recordsResponse.lastSyncedAt) }}
+              </span>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="ghost"
+                :disabled="isLiveRefreshing || isLoadingRecords"
+                @click="handleLiveRefreshRecords"
+              >
+                <RefreshCw
+                  class="h-3 w-3"
+                  :class="isLiveRefreshing || isLoadingRecords ? 'animate-spin' : ''"
+                />
+                <span>{{ isLiveRefreshing ? '拉取中…' : '刷新' }}</span>
+              </Button>
+
+              <Button
+                size="xs"
+                variant="default"
+                @click="editorMode === 'create' ? closeEditor() : openCreateForm()"
+              >
+                <X v-if="editorMode === 'create'" class="h-3 w-3" />
+                <Plus v-else class="h-3 w-3" />
+                <span>{{ editorMode === 'create' ? '收起' : '新增记录' }}</span>
+              </Button>
             </div>
           </div>
 
-          <Button
-            variant="ghost"
-            size="xs"
-            class="shrink-0"
-            @click.stop="emit('select-endpoint', ep.id)"
+          <div
+            v-if="recordsError"
+            class="flex items-start gap-1.5 rounded border border-[var(--ll-danger-border)] bg-status-danger-bg px-2.5 py-1.5 text-[11px] text-status-danger"
           >
-            <span>切换查看</span>
-            <ArrowUpRight class="h-3 w-3" />
-          </Button>
+            <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{{ recordsError }}</span>
+          </div>
+
+          <div
+            v-if="recordsWarnings.length > 0"
+            class="flex items-start gap-1.5 rounded border border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-1.5 text-[11px] text-ink-2"
+          >
+            <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warn" />
+            <div class="space-y-0.5">
+              <p v-for="(w, idx) in recordsWarnings" :key="idx">{{ w }}</p>
+            </div>
+          </div>
+
+          <!-- 内联 新增/编辑 表单（严格走 KernelConfirmDialog） -->
+          <form
+            v-if="editorMode !== null"
+            class="space-y-2.5 rounded-md border border-border bg-muted/30 p-3 text-xs"
+            @submit.prevent="submitRecordForm"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-medium text-ink">
+                {{ editorMode === 'edit' ? '编辑解析记录' : '新增解析记录' }}
+              </span>
+              <button
+                type="button"
+                class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ink-muted hover:bg-muted hover:text-ink"
+                aria-label="关闭表单"
+                @click="closeEditor"
+              >
+                <X class="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <label class="block space-y-1 sm:col-span-2">
+                <span class="text-[11px] font-medium text-ink-muted">主机记录 (RR)</span>
+                <Input v-model="formRR" size="sm" mono placeholder="@、www 或 api" />
+                <span class="font-mono-num block truncate text-[10.5px] text-ink-faint">
+                  {{ previewFqdn }}
+                </span>
+              </label>
+
+              <label class="block space-y-1">
+                <span class="text-[11px] font-medium text-ink-muted">类型</span>
+                <select
+                  v-model="formType"
+                  aria-label="记录类型"
+                  class="h-8 w-full rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground focus:border-ring focus:outline-none"
+                >
+                  <option v-for="rt in RECORD_TYPES" :key="rt" :value="rt">{{ rt }}</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="block space-y-1">
+              <span class="text-[11px] font-medium text-ink-muted">记录值</span>
+              <Input v-model="formContent" size="sm" mono placeholder="IP 地址或目标域名" />
+            </label>
+
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <label class="block space-y-1">
+                <span class="text-[11px] font-medium text-ink-muted">TTL (秒)</span>
+                <Input v-model.number="formTtl" type="number" size="sm" mono :min="1" />
+                <span class="block text-[10px] text-ink-faint">
+                  {{ isCloudflare ? '1 = 自动' : '免费版 ≥ 600' }}
+                </span>
+              </label>
+
+              <label v-if="supportsPriority" class="block space-y-1">
+                <span class="text-[11px] font-medium text-ink-muted">优先级</span>
+                <Input v-model="formPriority" type="number" size="sm" mono placeholder="10" />
+              </label>
+
+              <label v-if="isAliyun" class="block space-y-1">
+                <span class="text-[11px] font-medium text-ink-muted">线路</span>
+                <Input v-model="formLine" size="sm" mono placeholder="default" />
+              </label>
+
+              <div
+                v-if="supportsProxy"
+                class="flex flex-col justify-center gap-1 rounded-md border border-border/80 bg-card px-2.5 py-1.5"
+              >
+                <label class="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-ink">
+                  <input
+                    v-model="formProxied"
+                    type="checkbox"
+                    class="h-3.5 w-3.5 rounded border-border accent-primary"
+                  />
+                  <span>Cloudflare 代理</span>
+                </label>
+                <span class="text-[10px] text-ink-faint">
+                  {{ formProxied ? '已代理' : '仅 DNS' }}
+                </span>
+              </div>
+            </div>
+
+            <label class="block space-y-1">
+              <span class="text-[11px] font-medium text-ink-muted">备注（可选）</span>
+              <Input v-model="formRemark" size="sm" placeholder="记录用途" />
+            </label>
+
+            <p v-if="formError" class="text-[11px] text-status-danger">{{ formError }}</p>
+
+            <div class="flex items-center justify-end gap-1.5 border-t border-border/80 pt-2">
+              <Button type="button" size="xs" variant="ghost" @click="closeEditor">取消</Button>
+              <Button type="submit" size="xs" variant="default">
+                {{ editorMode === 'edit' ? '保存修改' : '提交新增' }}
+              </Button>
+            </div>
+          </form>
+
+          <!-- 筛选（records > 5 时展示） -->
+          <div v-if="records.length > 5" class="flex flex-wrap items-center gap-2">
+            <div class="relative min-w-[160px] flex-1">
+              <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+              <Input
+                v-model="recordSearch"
+                size="sm"
+                placeholder="搜索主机记录或值…"
+                class="pl-8"
+              />
+            </div>
+            <div class="flex flex-wrap items-center gap-1">
+              <button
+                v-for="opt in FILTER_TYPE_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="cursor-pointer rounded border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors"
+                :class="
+                  recordTypeFilter === opt.value
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border/70 bg-muted/35 text-ink-muted hover:text-ink'
+                "
+                @click="recordTypeFilter = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 列表/表格 -->
+          <div
+            v-if="isLoadingRecords && records.length === 0"
+            class="flex items-center gap-2 py-4 text-xs text-ink-muted"
+          >
+            <RefreshCw class="h-3.5 w-3.5 animate-spin" />
+            <span>加载解析记录中…</span>
+          </div>
+
+          <div
+            v-else-if="records.length === 0"
+            class="rounded-md border border-dashed border-border py-4 text-center text-xs text-ink-muted"
+          >
+            暂无解析记录。
+          </div>
+
+          <div
+            v-else-if="filteredRecords.length === 0"
+            class="rounded-md border border-dashed border-border py-3 text-center text-xs text-ink-muted"
+          >
+            没有匹配的解析记录。
+          </div>
+
+          <div v-else class="overflow-x-auto rounded-md border border-border/80 bg-card">
+            <table class="w-full min-w-[540px] border-collapse text-left text-xs">
+              <thead>
+                <tr class="border-b border-border bg-muted/45 text-[11px] text-muted-foreground">
+                  <th class="px-2.5 py-1.5 font-medium">主机记录</th>
+                  <th class="px-2 py-1.5 font-medium">类型</th>
+                  <th class="px-2 py-1.5 font-medium">记录值</th>
+                  <th class="px-2 py-1.5 font-medium">TTL</th>
+                  <th class="px-2 py-1.5 font-medium">{{ isCloudflare ? '代理' : '线路' }}</th>
+                  <th class="px-2.5 py-1.5 text-right font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border/70">
+                <tr
+                  v-for="rec in filteredRecords"
+                  :key="rec.id"
+                  class="transition-colors hover:bg-muted/25"
+                >
+                  <td
+                    class="font-mono-num max-w-[140px] truncate px-2.5 py-1.5 font-semibold text-ink"
+                    :title="rec.fqdn"
+                  >
+                    {{ rec.rr || '@' }}
+                  </td>
+                  <td class="whitespace-nowrap px-2 py-1.5">
+                    <span
+                      class="font-mono-num inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-semibold leading-none"
+                      :class="getDnsRecordTypeClass(rec.type)"
+                    >
+                      {{ rec.type }}
+                    </span>
+                  </td>
+                  <td class="max-w-[200px] px-2 py-1.5">
+                    <div
+                      class="font-mono-num truncate text-[11.5px] text-ink-2"
+                      :title="rec.content"
+                    >
+                      {{ rec.content }}
+                    </div>
+                    <div
+                      v-if="rec.remark"
+                      class="truncate text-[10px] text-ink-faint"
+                      :title="rec.remark"
+                    >
+                      {{ rec.remark }}
+                    </div>
+                  </td>
+                  <td class="font-mono-num whitespace-nowrap px-2 py-1.5 text-[11px] text-ink-muted">
+                    {{ formatDnsTtl(rec.ttl, domain.provider) }}
+                  </td>
+                  <td class="whitespace-nowrap px-2 py-1.5">
+                    <Badge
+                      v-if="isCloudflare && rec.proxied !== null && rec.proxied !== undefined"
+                      :variant="rec.proxied ? 'warn' : 'secondary'"
+                      size="xs"
+                    >
+                      <Cloud v-if="rec.proxied" class="h-2.5 w-2.5" />
+                      <span>{{ rec.proxied ? '代理' : '仅 DNS' }}</span>
+                    </Badge>
+                    <span
+                      v-else-if="isAliyun"
+                      class="text-[11px] text-ink-muted"
+                    >
+                      {{ formatAliyunLine(rec.line) }}
+                    </span>
+                    <span v-else class="text-[11px] text-ink-faint">—</span>
+                  </td>
+                  <td class="whitespace-nowrap px-2.5 py-1.5 text-right">
+                    <div class="inline-flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        class="inline-flex h-6 cursor-pointer items-center gap-0.5 rounded px-1.5 text-[11px] text-ink-muted hover:bg-muted hover:text-ink"
+                        @click="openEditForm(rec)"
+                      >
+                        <Pencil class="h-3 w-3" />
+                        <span>编辑</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="inline-flex h-6 cursor-pointer items-center gap-0.5 rounded px-1.5 text-[11px] text-ink-muted hover:bg-status-danger-bg hover:text-status-danger"
+                        @click="handleDeleteRecord(rec)"
+                      >
+                        <Trash2 class="h-3 w-3" />
+                        <span>删除</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </InkCard>
-    </div>
+    </template>
 
-    <p v-else class="rounded-[5px] border border-dashed border-ink-border p-3 text-center text-xs text-ink-muted">
-      该注册域下暂无已纳管的主机名入口。
-    </p>
+    <!-- 关联站点 -->
+    <template v-if="childEndpoints.length > 0">
+      <InkDivider :seed="`dom-div-eps-${domain.id}`" :label="`关联站点（${childEndpoints.length}）`" />
+
+      <div class="flex flex-col gap-1.5">
+        <InkCard
+          v-for="ep in childEndpoints"
+          :key="ep.id"
+          :seed="`dom-child-ep-${ep.id}`"
+          :status="getEndpointHealthMeta(ep.endpointHealth).cardStatus"
+          interactive
+          padding="xs"
+          role="button"
+          tabindex="0"
+          @click="emit('select-endpoint', ep.id)"
+          @keydown.enter.prevent="emit('select-endpoint', ep.id)"
+          @keydown.space.prevent="emit('select-endpoint', ep.id)"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-mono-num truncate text-xs font-semibold text-ink">{{ ep.fqdn }}</span>
+                <Badge variant="outline" size="xs" mono>{{ ep.recordType }}</Badge>
+                <InkBadge
+                  :status="getEndpointHealthMeta(ep.endpointHealth).badgeStatus"
+                  :label="getEndpointHealthMeta(ep.endpointHealth).label"
+                  size="xs"
+                />
+              </div>
+              <div class="font-mono-num mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-ink-muted">
+                <span>DNS {{ ep.dnsMatch ? '匹配' : '偏差' }}</span>
+                <span>·</span>
+                <span>TLS {{ formatTlsDaysLeft(ep.tlsDaysLeft) }}</span>
+                <span>·</span>
+                <span>{{ formatHttpSummary(ep) }}</span>
+              </div>
+            </div>
+            <ArrowUpRight class="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+          </div>
+        </InkCard>
+      </div>
+    </template>
   </div>
 </template>

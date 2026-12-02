@@ -13,8 +13,10 @@ import { Badge, Button } from '@/components/ui'
 import { focusFrameClass } from '@/components/host/hostFormat'
 import {
   getInstanceStatusMeta,
+  getRuntimePillClass,
   getRuntimeProviderMeta,
   getShortImageLabel,
+  PORT_PILL_CLASS,
   type HostServiceCardModel,
 } from './serviceFormat'
 
@@ -83,7 +85,8 @@ const multiHostTitle = computed(() =>
 
           <div class="flex flex-wrap items-center gap-1">
             <span
-              class="font-mono-num inline-flex items-center gap-1 rounded border border-border/80 bg-muted/45 px-1.5 py-0.5 text-[10px] leading-none text-ink-muted"
+              class="font-mono-num inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none"
+              :class="getRuntimePillClass(card.runtimeCategory, Boolean(card.poolStats))"
             >
               <FolderKanban v-if="card.runtimeCategory === 'compose'" class="h-2.5 w-2.5 shrink-0" />
               <Boxes v-else-if="card.runtimeCategory === 'bt'" class="h-2.5 w-2.5 shrink-0" />
@@ -123,7 +126,7 @@ const multiHostTitle = computed(() =>
           <span
             v-for="p in card.ports.slice(0, 3)"
             :key="p"
-            class="font-mono-num rounded border border-border bg-secondary/75 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-ink"
+            :class="PORT_PILL_CLASS"
           >
             :{{ p }}
           </span>

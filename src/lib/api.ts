@@ -12,25 +12,39 @@ import type {
   BusinessService,
   CollectorState,
   ComposeFileResponse,
+  DeleteDNSProviderAccountRequest,
+  DeleteDNSRecordRequest,
   DeploymentInstance,
   DiscoverySyncResponse,
   DiskMount,
+  DNSProviderAccountDTO,
+  DNSProviderAccountMutationResponse,
+  DNSProviderAccountsPayload,
+  DNSRecord,
+  DNSRecordMutationResponse,
   DockerContainer,
   DockerInspectSummary,
   DockerLogsResponse,
+  DomainDNSRecordsResponse,
   FirewallRule,
   HostAnomaly,
   HostCredentialSummary,
   HostDetailBundle,
+  HostProcess,
+  HostProcessChild,
+  HostProcessDetail,
+  HostProcessListResponse,
   HostnameEndpoint,
   HostSSHConfig,
   KernelInfoResponse,
   ListeningPort,
+  NetworkLiveResponse,
   NginxSite,
   PluginCategory,
   PluginContributions,
   PluginId,
   PluginSettingsDTO,
+  ProbeEndpointResponse,
   ProbeSamplePoint,
   Project,
   RegisteredDomain,
@@ -44,11 +58,17 @@ import type {
   ServerNode,
   SshKey,
   SshPolicy,
+  SyncDomainsRequest,
+  SyncDomainsResponse,
   SystemdUnit,
+  TestDNSProvidersRequest,
+  TestDNSProvidersResponse,
   TestHostSSHRequest,
   TestHostSSHResponse,
   UpdateHostRequest,
   UpdatePluginSettingsRequest,
+  UpsertDNSProviderAccountRequest,
+  UpsertDNSRecordRequest,
   UpsertHostSSHConfigRequest,
 } from '@/types/domain'
 
@@ -347,6 +367,46 @@ function normalizeNginxSite(raw: NginxSite): NginxSite {
   }
 }
 
+function normalizeListeningPort(raw: ListeningPort): ListeningPort {
+  return {
+    ...raw,
+    pid: nullableNumber(raw.pid),
+    processName: raw.processName ?? '',
+    user: raw.user || undefined,
+    commandLine: raw.commandLine || undefined,
+    containerName: raw.containerName || undefined,
+    systemdUnit: raw.systemdUnit || undefined,
+  }
+}
+
+function normalizeHostProcess(raw: HostProcess): HostProcess {
+  return {
+    ...raw,
+    cpuPct: nullableNumber(raw.cpuPct),
+    memPct: nullableNumber(raw.memPct),
+    rssMb: nullableNumber(raw.rssMb),
+    vszMb: nullableNumber(raw.vszMb),
+    threads: typeof raw.threads === 'number' && Number.isFinite(raw.threads) ? raw.threads : 1,
+    elapsedSec:
+      typeof raw.elapsedSec === 'number' && Number.isFinite(raw.elapsedSec) ? raw.elapsedSec : 0,
+    commandLine: raw.commandLine ?? '',
+    listeningPorts: Array.isArray(raw.listeningPorts) ? raw.listeningPorts : [],
+    systemdUnit: raw.systemdUnit || undefined,
+    containerName: raw.containerName || undefined,
+    isKernelThread: Boolean(raw.isKernelThread),
+    protected: Boolean(raw.protected),
+    protectedReason: raw.protectedReason || undefined,
+  }
+}
+
+function normalizeHostProcessChild(raw: HostProcessChild): HostProcessChild {
+  return {
+    ...raw,
+    cpuPct: nullableNumber(raw.cpuPct),
+    rssMb: nullableNumber(raw.rssMb),
+  }
+}
+
 function normalizeHostDetail(raw: ApiHostDetailBundle): ApiHostDetailBundle {
   return {
     hostId: raw.hostId,
@@ -362,7 +422,7 @@ function normalizeHostDetail(raw: ApiHostDetailBundle): ApiHostDetailBundle {
       ? raw.dockerContainers.map(normalizeDockerContainer)
       : [],
     listeningPorts: Array.isArray(raw.listeningPorts)
-      ? (raw.listeningPorts as ListeningPort[])
+      ? raw.listeningPorts.map(normalizeListeningPort)
       : [],
     firewallRules: Array.isArray(raw.firewallRules)
       ? (raw.firewallRules as FirewallRule[])
@@ -370,6 +430,7 @@ function normalizeHostDetail(raw: ApiHostDetailBundle): ApiHostDetailBundle {
     nginxSites: Array.isArray(raw.nginxSites) ? raw.nginxSites.map(normalizeNginxSite) : [],
     sshKeys: Array.isArray(raw.sshKeys) ? (raw.sshKeys as SshKey[]) : [],
     sshPolicy: normalizeSshPolicy(raw.sshPolicy),
+    processes: Array.isArray(raw.processes) ? raw.processes.map(normalizeHostProcess) : undefined,
     collectorStatus: normalizeCollectorStatus(raw.collectorStatus),
     auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : undefined,
   }
@@ -403,6 +464,27 @@ function normalizeRegisteredDomain(raw: RegisteredDomain): RegisteredDomain {
   return {
     ...raw,
     nameservers: Array.isArray(raw.nameservers) ? raw.nameservers : [],
+    recordCount: typeof raw.recordCount === 'number' && Number.isFinite(raw.recordCount) ? raw.recordCount : undefined,
+  }
+}
+
+function normalizeDnsRecord(raw: DNSRecord): DNSRecord {
+  return {
+    ...raw,
+    ttl: typeof raw.ttl === 'number' && Number.isFinite(raw.ttl) ? raw.ttl : 600,
+    proxied: typeof raw.proxied === 'boolean' ? raw.proxied : null,
+    priority: nullableNumber(raw.priority),
+  }
+}
+
+function normalizeDnsProviderAccount(raw: DNSProviderAccountDTO): DNSProviderAccountDTO {
+  return {
+    ...raw,
+    enabled: raw.enabled !== false,
+    secretsMasked:
+      raw.secretsMasked && typeof raw.secretsMasked === 'object' ? raw.secretsMasked : {},
+    lastTestOk: typeof raw.lastTestOk === 'boolean' ? raw.lastTestOk : null,
+    domainCount: typeof raw.domainCount === 'number' && Number.isFinite(raw.domainCount) ? raw.domainCount : 0,
   }
 }
 
@@ -1001,6 +1083,265 @@ export const ohpApi = {
         data?.secretsMasked && typeof data.secretsMasked === 'object'
           ? data.secretsMasked
           : {},
+    }
+  },
+
+  async listDnsAccounts(): Promise<DNSProviderAccountDTO[]> {
+    const { data } = await requestJson<DNSProviderAccountsPayload>('/domains/accounts')
+    return Array.isArray(data?.accounts) ? data.accounts.map(normalizeDnsProviderAccount) : []
+  },
+
+  async createDnsAccount(
+    payload: UpsertDNSProviderAccountRequest,
+  ): Promise<DNSProviderAccountMutationResponse> {
+    const { data } = await requestJson<DNSProviderAccountMutationResponse>('/domains/accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 20_000,
+    })
+    return {
+      ...data,
+      account: data?.account ? normalizeDnsProviderAccount(data.account) : undefined,
+    }
+  },
+
+  async updateDnsAccount(
+    accountId: string,
+    payload: UpsertDNSProviderAccountRequest,
+  ): Promise<DNSProviderAccountMutationResponse> {
+    const encoded = encodeURIComponent(accountId)
+    const { data } = await requestJson<DNSProviderAccountMutationResponse>(
+      `/domains/accounts/${encoded}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ...data,
+      account: data?.account ? normalizeDnsProviderAccount(data.account) : undefined,
+    }
+  },
+
+  async deleteDnsAccount(
+    accountId: string,
+    payload: DeleteDNSProviderAccountRequest,
+  ): Promise<DNSProviderAccountMutationResponse> {
+    const encoded = encodeURIComponent(accountId)
+    const { data } = await requestJson<DNSProviderAccountMutationResponse>(
+      `/domains/accounts/${encoded}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return data
+  },
+
+  async testDnsAccount(
+    accountId: string,
+    payload?: TestDNSProvidersRequest,
+  ): Promise<TestDNSProvidersResponse> {
+    const encoded = encodeURIComponent(accountId)
+    const { data } = await requestJson<TestDNSProvidersResponse>(
+      `/domains/accounts/${encoded}/test`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {}),
+        timeoutMs: 25_000,
+      },
+    )
+    return {
+      ok: Boolean(data?.ok),
+      results: Array.isArray(data?.results) ? data.results : [],
+    }
+  },
+
+  async testDnsProviders(
+    payload?: TestDNSProvidersRequest,
+  ): Promise<TestDNSProvidersResponse> {
+    const { data } = await requestJson<TestDNSProvidersResponse>('/domains/providers/test', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+      timeoutMs: 25_000,
+    })
+    return {
+      ok: Boolean(data?.ok),
+      results: Array.isArray(data?.results) ? data.results : [],
+    }
+  },
+
+  async syncDomains(payload?: SyncDomainsRequest): Promise<SyncDomainsResponse> {
+    const { data } = await requestJson<SyncDomainsResponse>('/domains/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+      timeoutMs: 45_000,
+    })
+    return {
+      ok: Boolean(data?.ok),
+      providersSynced: Array.isArray(data?.providersSynced) ? data.providersSynced : [],
+      accountsSynced: typeof data?.accountsSynced === 'number' ? data.accountsSynced : undefined,
+      domainsSynced: typeof data?.domainsSynced === 'number' ? data.domainsSynced : 0,
+      recordsSynced: typeof data?.recordsSynced === 'number' ? data.recordsSynced : 0,
+      endpointsUpdated: typeof data?.endpointsUpdated === 'number' ? data.endpointsUpdated : 0,
+      warnings: Array.isArray(data?.warnings) ? data.warnings : [],
+      auditLog: data?.auditLog,
+    }
+  },
+
+  async listDomainRecords(
+    domainId: string,
+    opts?: { live?: boolean },
+  ): Promise<DomainDNSRecordsResponse> {
+    const encoded = encodeURIComponent(domainId)
+    const qs = opts?.live ? '?live=1' : ''
+    const { data } = await requestJson<DomainDNSRecordsResponse>(
+      `/domains/${encoded}/records${qs}`,
+      { timeoutMs: 25_000 },
+    )
+    return {
+      domainId: data?.domainId ?? domainId,
+      domain: data?.domain ?? '',
+      provider: data?.provider ?? '',
+      providerZoneId: data?.providerZoneId ?? '',
+      lastSyncedAt: data?.lastSyncedAt,
+      records: Array.isArray(data?.records) ? data.records.map(normalizeDnsRecord) : [],
+      warnings: Array.isArray(data?.warnings) ? data.warnings : [],
+    }
+  },
+
+  async createDnsRecord(
+    domainId: string,
+    payload: UpsertDNSRecordRequest,
+  ): Promise<DNSRecordMutationResponse> {
+    const encoded = encodeURIComponent(domainId)
+    const { data } = await requestJson<DNSRecordMutationResponse>(`/domains/${encoded}/records`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 20_000,
+    })
+    return {
+      ...data,
+      record: data?.record ? normalizeDnsRecord(data.record) : undefined,
+    }
+  },
+
+  async updateDnsRecord(
+    domainId: string,
+    recordId: string,
+    payload: UpsertDNSRecordRequest,
+  ): Promise<DNSRecordMutationResponse> {
+    const encodedDom = encodeURIComponent(domainId)
+    const encodedRec = encodeURIComponent(recordId)
+    const { data } = await requestJson<DNSRecordMutationResponse>(
+      `/domains/${encodedDom}/records/${encodedRec}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ...data,
+      record: data?.record ? normalizeDnsRecord(data.record) : undefined,
+    }
+  },
+
+  async deleteDnsRecord(
+    domainId: string,
+    recordId: string,
+    payload: DeleteDNSRecordRequest,
+  ): Promise<DNSRecordMutationResponse> {
+    const encodedDom = encodeURIComponent(domainId)
+    const encodedRec = encodeURIComponent(recordId)
+    const { data } = await requestJson<DNSRecordMutationResponse>(
+      `/domains/${encodedDom}/records/${encodedRec}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return data
+  },
+
+  async probeEndpoint(endpointId: string): Promise<ProbeEndpointResponse> {
+    const encoded = encodeURIComponent(endpointId)
+    const { data } = await requestJson<ProbeEndpointResponse>(
+      `/domains/endpoints/${encoded}/probe`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+        timeoutMs: 25_000,
+      },
+    )
+    return {
+      ok: Boolean(data?.ok),
+      endpoint: normalizeHostnameEndpoint(data.endpoint),
+      message: data?.message ?? '',
+    }
+  },
+
+  async getHostProcesses(hostId: string): Promise<HostProcessListResponse> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<HostProcessListResponse>(`/hosts/${encoded}/processes`, {
+      timeoutMs: 18_000,
+    })
+    return {
+      hostId: data?.hostId ?? hostId,
+      source: data?.source ?? 'live',
+      totalCount: data?.totalCount ?? 0,
+      runningCount: data?.runningCount ?? 0,
+      sleepingCount: data?.sleepingCount ?? 0,
+      zombieCount: data?.zombieCount ?? 0,
+      stoppedCount: data?.stoppedCount ?? 0,
+      processes: Array.isArray(data?.processes) ? data.processes.map(normalizeHostProcess) : [],
+      fetchedAt: data?.fetchedAt ?? '',
+      notice: data?.notice || undefined,
+    }
+  },
+
+  async inspectHostProcess(hostId: string, pid: number): Promise<HostProcessDetail> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<HostProcessDetail>(
+      `/hosts/${encoded}/processes/${encodeURIComponent(String(pid))}`,
+      { timeoutMs: 18_000 },
+    )
+    return {
+      hostId: data?.hostId ?? hostId,
+      process: normalizeHostProcess(data.process),
+      parentName: data?.parentName || undefined,
+      cwd: data?.cwd || undefined,
+      exe: data?.exe || undefined,
+      cgroup: data?.cgroup || undefined,
+      openFds: nullableNumber(data?.openFds),
+      envKeys: Array.isArray(data?.envKeys) ? data.envKeys : [],
+      children: Array.isArray(data?.children)
+        ? data.children.map(normalizeHostProcessChild)
+        : [],
+      fetchedAt: data?.fetchedAt ?? '',
+    }
+  },
+
+  async getHostLiveNetwork(hostId: string): Promise<NetworkLiveResponse> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<NetworkLiveResponse>(`/hosts/${encoded}/network/live`, {
+      timeoutMs: 15_000,
+    })
+    return {
+      hostId: data?.hostId ?? hostId,
+      listeningPorts: Array.isArray(data?.listeningPorts)
+        ? data.listeningPorts.map(normalizeListeningPort)
+        : [],
+      firewallRules: Array.isArray(data?.firewallRules) ? data.firewallRules : [],
+      firewallActive: Boolean(data?.firewallActive),
+      defaultIncoming: data?.defaultIncoming || undefined,
+      defaultOutgoing: data?.defaultOutgoing || undefined,
+      source: data?.source ?? 'live',
+      fetchedAt: data?.fetchedAt ?? '',
+      notice: data?.notice || undefined,
     }
   },
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Info, KeyRound, ShieldCheck } from 'lucide-vue-next'
+import { KeyRound, ShieldCheck } from 'lucide-vue-next'
 import type { CollectorState, ServerNode, SshKey, SshPolicy } from '@/types/domain'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
@@ -178,10 +178,7 @@ const isPolicyUnavailable = computed(
             </div>
           </div>
 
-          <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
-            <Info class="h-3.5 w-3.5 text-ink-faint" />
-            只读审计 · SSH 公钥变更待后续接入受控执行器
-          </span>
+          <Badge variant="secondary" size="xs">只读</Badge>
         </div>
       </template>
 

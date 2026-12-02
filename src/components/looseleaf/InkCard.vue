@@ -9,7 +9,7 @@ import {
   type InkSeed,
 } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 export type InkCardStatus =
   | 'none'
@@ -68,6 +68,7 @@ const rootRef = ref<HTMLElement | null>(null)
 const box = ref({ width: 320, height: 140 })
 
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 function measure(el: HTMLElement) {
   const rect = el.getBoundingClientRect()
@@ -78,27 +79,53 @@ function measure(el: HTMLElement) {
   }
 }
 
+function scheduleMeasure() {
+  if (rootRef.value) measure(rootRef.value)
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    if (rootRef.value) measure(rootRef.value)
+  })
+}
+
+function handleThemeSettled() {
+  if (isLooseleaf.value) {
+    scheduleMeasure()
+  }
+}
+
 onMounted(() => {
   if (!rootRef.value) return
-  measure(rootRef.value)
+  scheduleMeasure()
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(() => {
       if (rootRef.value) measure(rootRef.value)
     })
     observer.observe(rootRef.value)
   }
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 watch(isLooseleaf, async (active) => {
   if (active) {
     await nextTick()
-    if (rootRef.value) measure(rootRef.value)
+    scheduleMeasure()
   }
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (typeof window !== 'undefined') {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 const effectiveDensity = computed<InkDensity>(() =>
@@ -257,12 +284,16 @@ const statusInsetClass = computed(() => {
                 'bg-[color-mix(in_srgb,var(--ll-surface)_91%,var(--ll-marker)_9%)] shadow-[var(--ll-shadow-hover)]',
             ]
           : [
-              'rounded-[var(--radius)] border border-border bg-card text-card-foreground shadow-xs',
+              'overflow-hidden rounded-[var(--radius)] border border-border bg-card text-card-foreground shadow-[var(--ll-shadow)] transition-[border-color,box-shadow,transform,background-color] duration-150',
               stale && 'border-dashed border-[var(--ll-stale-border)]',
+              (status === 'danger' || status === 'error') &&
+                'border-[var(--ll-danger-border)]',
+              (status === 'warn' || status === 'degraded') &&
+                'border-[var(--ll-warn-border)]',
               interactive &&
-                'cursor-pointer hover:border-[var(--ll-border-strong)] hover:bg-accent/40 hover:shadow-sm',
+                'cursor-pointer hover:-translate-y-[1px] hover:border-[var(--ll-marker-border)] hover:shadow-[var(--ll-shadow-hover)]',
               selected &&
-                'border-ring/60 bg-accent/45 ring-1 ring-ring/20',
+                'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)]/35 ring-1 ring-[var(--ll-marker)]/25',
             ],
         props.class
       )
@@ -403,18 +434,28 @@ const statusInsetClass = computed(() => {
       </svg>
     </template>
 
-    <!-- shadcn Mode: Crisp 2.5px Straight Semantic Status Bar -->
+    <!-- Built-in Theme Mode: Crisp 3px Straight Semantic Status Bar + Subtle Alert Tint -->
     <template v-else>
+      <div
+        v-if="status === 'danger' || status === 'error'"
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-x-0 top-0 z-[0] h-10 bg-gradient-to-b from-status-danger-bg/65 to-transparent"
+      />
+      <div
+        v-else-if="status === 'warn' || status === 'degraded'"
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-x-0 top-0 z-[0] h-10 bg-gradient-to-b from-status-warn-bg/60 to-transparent"
+      />
       <span
         v-if="statusBarColor && statusPosition === 'left'"
         aria-hidden="true"
-        class="pointer-events-none absolute bottom-2 left-0 top-2 z-[1] w-[2.5px] rounded-r-full"
+        class="pointer-events-none absolute bottom-2 left-0 top-2 z-[1] w-[3px] rounded-r-full"
         :style="{ backgroundColor: statusBarColor }"
       />
       <span
         v-else-if="statusBarColor && statusPosition === 'top'"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-x-2 top-0 z-[1] h-[2.5px] rounded-b-full"
+        class="pointer-events-none absolute inset-x-2 top-0 z-[1] h-[3px] rounded-b-full"
         :style="{ backgroundColor: statusBarColor }"
       />
     </template>

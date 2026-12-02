@@ -12,7 +12,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  WifiOff,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import type { InkCardStatus } from '@/components/looseleaf'
@@ -542,57 +541,57 @@ function handleRefresh() {
                 label="断联"
                 size="xs"
               />
-
-              <span
-                v-if="srv.probeStatus === 'disconnected'"
-                class="inline-flex items-center gap-1 rounded-[3px] border-[1.5px] border-[var(--ll-danger-border)] bg-status-danger-bg px-1 py-[1px] text-[10px] font-semibold leading-none text-status-danger"
-                title="探针断联不代表故障已恢复，断联前未确认异常仍保留"
-              >
-                <WifiOff class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                断联≠恢复
-              </span>
             </div>
           </div>
         </template>
 
         <div class="space-y-2.5">
-          <!-- ③ 关键资源读数（受 monitoring 插件开关控制） -->
-          <div v-if="monitoringEnabled" class="grid grid-cols-2 gap-x-3 gap-y-2">
-            <MetricReading
-              label="CPU"
-              :value="srv.metrics.cpuPct"
-              unit="%"
-              :secondary="
-                srv.metrics.load1 !== null ? `Load ${srv.metrics.load1.toFixed(2)}` : null
-              "
-              :stale="isStaleSample(srv)"
-              stale-text="旧"
-              missing-text="缺测"
-            />
+          <!-- ③ 关键资源读数（大号粗体等宽读数 + 浅底子瓦片） -->
+          <div v-if="monitoringEnabled" class="grid grid-cols-2 gap-2">
+            <div class="rounded-md border border-border/70 bg-muted/35 p-2">
+              <MetricReading
+                label="CPU"
+                :value="srv.metrics.cpuPct"
+                unit="%"
+                emphasis
+                :secondary="
+                  srv.metrics.load1 !== null ? `Load ${srv.metrics.load1.toFixed(2)}` : null
+                "
+                :stale="isStaleSample(srv)"
+                stale-text="旧"
+                missing-text="缺测"
+              />
+            </div>
 
-            <MetricReading
-              label="内存"
-              :value="getMemPercent(srv)"
-              unit="%"
-              :secondary="getMemSecondary(srv)"
-              :stale="isStaleSample(srv)"
-              stale-text="旧"
-              missing-text="缺测"
-            />
+            <div class="rounded-md border border-border/70 bg-muted/35 p-2">
+              <MetricReading
+                label="内存"
+                :value="getMemPercent(srv)"
+                unit="%"
+                emphasis
+                :secondary="getMemSecondary(srv)"
+                :stale="isStaleSample(srv)"
+                stale-text="旧"
+                missing-text="缺测"
+              />
+            </div>
 
-            <MetricReading
-              label="磁盘峰值"
-              :value="srv.metrics.diskMaxPct"
-              unit="%"
-              :warn-at="80"
-              :danger-at="90"
-              :stale="isStaleSample(srv)"
-              stale-text="旧"
-              missing-text="缺测"
-            />
+            <div class="rounded-md border border-border/70 bg-muted/35 p-2">
+              <MetricReading
+                label="磁盘峰值"
+                :value="srv.metrics.diskMaxPct"
+                unit="%"
+                emphasis
+                :warn-at="80"
+                :danger-at="90"
+                :stale="isStaleSample(srv)"
+                stale-text="旧"
+                missing-text="缺测"
+              />
+            </div>
 
             <!-- 网络收发（区分下行/上行，null 独立显示缺测绝不为 0） -->
-            <div class="flex min-w-0 flex-col justify-between gap-1">
+            <div class="flex min-w-0 flex-col justify-between gap-1 rounded-md border border-border/70 bg-muted/35 p-2">
               <div class="flex items-center justify-between gap-1">
                 <span class="truncate text-[11px] text-ink-muted">网络收发</span>
                 <span
@@ -602,10 +601,10 @@ function handleRefresh() {
                   旧
                 </span>
               </div>
-              <div class="flex flex-col gap-0.5">
+              <div class="flex flex-col gap-1">
                 <div class="flex items-center justify-between gap-1 text-[11px]">
                   <span class="inline-flex items-center gap-0.5 text-ink-muted">
-                    <ArrowDown class="h-2.5 w-2.5" aria-hidden="true" />
+                    <ArrowDown class="h-2.5 w-2.5 text-sky-500" aria-hidden="true" />
                     收
                   </span>
                   <MetricReading
@@ -618,7 +617,7 @@ function handleRefresh() {
                 </div>
                 <div class="flex items-center justify-between gap-1 text-[11px]">
                   <span class="inline-flex items-center gap-0.5 text-ink-muted">
-                    <ArrowUp class="h-2.5 w-2.5" aria-hidden="true" />
+                    <ArrowUp class="h-2.5 w-2.5 text-emerald-500" aria-hidden="true" />
                     发
                   </span>
                   <MetricReading
@@ -651,8 +650,12 @@ function handleRefresh() {
                 class="font-mono-num inline-flex items-center gap-1.5 text-ink-muted"
                 :title="`最近采样：${formatFullLocalTime(srv.lastSampleAt)}`"
               >
-                <span class="h-1.5 w-1.5 rounded-full bg-status-ok" aria-hidden="true" />
-                <span>在线 · {{ formatAgeLabel(srv.sampleAgeSec) }}</span>
+                <span class="relative flex h-2 w-2" aria-hidden="true">
+                  <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+                  <span class="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                </span>
+                <span class="font-medium text-status-ok">在线</span>
+                <span>· {{ formatAgeLabel(srv.sampleAgeSec) }}</span>
               </span>
               <span
                 class="font-mono-num text-[10.5px] text-ink-faint"
@@ -708,10 +711,10 @@ function handleRefresh() {
                 ? 'rounded-[5px] border-[1.5px] border-l-[3.5px]'
                 : 'rounded-md border border-l-[3px]',
               getPrimaryAnomaly(srv)!.severity === 'critical'
-                ? 'border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg text-status-danger'
+                ? 'border-red-300 border-l-red-600 bg-red-50/90 text-red-700 dark:border-red-800/70 dark:border-l-red-500 dark:bg-red-950/50 dark:text-red-300'
                 : isLooseleaf
                   ? 'll-marker-highlight border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] text-ink'
-                  : 'border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] bg-status-warn-bg text-status-warn',
+                  : 'border-amber-300 border-l-amber-500 bg-amber-50/90 text-amber-800 dark:border-amber-800/70 dark:border-l-amber-500 dark:bg-amber-950/45 dark:text-amber-300',
             ]"
             @click.stop="openAnomaly(srv, getPrimaryAnomaly(srv)!)"
           >

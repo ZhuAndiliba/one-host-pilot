@@ -41,17 +41,11 @@ const statusText = computed(() => {
       class="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warn"
       aria-hidden="true"
     />
-    <div class="min-w-0 flex-1 space-y-1">
-      <div class="flex flex-wrap items-center gap-1.5">
-        <InkBadge status="missing" label="缺测" dashed size="xs" />
-        <span class="font-medium text-ink">
-          缺测 · {{ label }}采集{{ statusText }}
-          <template v-if="state?.reason">（{{ state.reason }}）</template>
-        </span>
-      </div>
-      <p class="text-[11px] leading-relaxed text-ink-muted">
-        只读探针当前未能读取该维度数据，面板按「缺测」原样展示，绝不将未采集到的资源误判为 0 个或不存在。
-      </p>
+    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <InkBadge status="missing" label="缺测" dashed size="xs" />
+      <span class="font-medium text-ink">
+        缺测 · {{ label }}采集{{ statusText }}<template v-if="state?.reason">（{{ state.reason }}）</template>
+      </span>
     </div>
   </div>
 </template>

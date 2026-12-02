@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { CheckCircle2, ScrollText, ShieldCheck, XCircle } from 'lucide-vue-next'
+import { CheckCircle2, ShieldCheck, XCircle } from 'lucide-vue-next'
 import type { AuditLogEntry, AuditResult, ServerNode } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
 import { InkBadge, InkCard } from '@/components/looseleaf'
@@ -51,6 +51,8 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
   switch (type) {
     case 'host':
       return '主机'
+    case 'process':
+      return '进程'
     case 'systemd':
       return 'systemd'
     case 'docker':
@@ -103,7 +105,7 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
           :variant="resultFilter === 'blocked' ? 'default' : 'outline'"
           @click="resultFilter = 'blocked'"
         >
-          内核拦截 ({{ blockedCount }})
+          已拦截 ({{ blockedCount }})
         </Button>
         <Button
           v-if="failedCount > 0"
@@ -114,11 +116,6 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
           失败 ({{ failedCount }})
         </Button>
       </div>
-
-      <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
-        <ScrollText class="h-3.5 w-3.5 text-marker" />
-        微内核实时审计流水（本机写操作、断联拦截与只读保护均在此即时留痕）
-      </span>
     </div>
 
     <InkCard :seed="`audit-list-${host.id}`" density="crisp" padding="none">
@@ -173,7 +170,7 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
                   size="xs"
                 >
                   <ShieldCheck class="h-3 w-3" />
-                  内核二次确认
+                  已确认
                 </Badge>
                 <Badge v-else variant="secondary" size="xs">
                   直接记录

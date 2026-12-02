@@ -25,6 +25,7 @@ const dialogTone = computed<'warn' | 'danger'>(() =>
 
 const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   host: '主机节点',
+  process: '系统进程',
   systemd: 'systemd 单元',
   docker: 'Docker 容器',
   firewall: '防火墙规则',
@@ -58,7 +59,7 @@ function handleCancel() {
     :confirm-loading="opsStore.isExecutingAction.value"
     :prevent-close="opsStore.isExecutingAction.value"
     cancel-text="取消"
-    audit-note="微内核安全护栏：该变更经二次确认后生效，结果（含拦截）强制写入全局与单机审计日志"
+    audit-note="确认后执行并记录操作日志"
     @confirm="handleConfirm"
     @cancel="handleCancel"
   >
@@ -114,15 +115,10 @@ function handleCancel() {
       <!-- Disconnected host interception warning -->
       <div
         v-if="isTargetDisconnected"
-        class="ll-ink-shadow-sm flex items-start gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-danger-border)] bg-status-danger-bg px-2.5 py-2 text-xs text-status-danger"
+        class="flex items-center gap-2 rounded-md border border-[var(--ll-danger-border)] bg-status-danger-bg px-2.5 py-2 text-xs text-status-danger"
       >
-        <WifiOff class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <div class="space-y-0.5 leading-relaxed">
-          <p class="font-hand text-[13px] font-semibold">目标节点当前探针断联（断联 ≠ 恢复）</p>
-          <p class="text-[11px] opacity-90">
-            确认后微内核会自动拦截此次变更下发，并在审计日志中记为 <code class="font-mono-num font-semibold">blocked</code>，不会误报执行成功。
-          </p>
-        </div>
+        <WifiOff class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>目标主机探针已断联，操作将被拦截。</span>
       </div>
 
       <!-- Command preview -->

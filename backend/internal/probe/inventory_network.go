@@ -21,13 +21,15 @@ import (
 const defaultUFWDir = "/etc/ufw"
 
 var (
-	ssUsersRe = regexp.MustCompile(`users:\(\("([^"]+)",pid=(\d+)`)
-	ufwLineRe = regexp.MustCompile(`^(\S+(?:\s+\(v6\))?)\s+(ALLOW|DENY|LIMIT|REJECT)(?:\s+(IN|OUT))?\s+(.+)$`)
+	ssUsersRe       = regexp.MustCompile(`"([^"]+)",pid=(\d+)`)
+	ufwLineRe       = regexp.MustCompile(`^(\S+(?:\s+\(v6\))?)\s+(ALLOW|DENY|LIMIT|REJECT)(?:\s+(IN|OUT))?\s+(.+)$`)
+	ufwDefaultInRe  = regexp.MustCompile(`(?i)(allow|deny|reject)\s+\(incoming\)`)
+	ufwDefaultOutRe = regexp.MustCompile(`(?i)(allow|deny|reject)\s+\(outgoing\)`)
 )
 
-// CollectNetworkInventory gathers read-only listening TCP sockets (`ss -tlnp`)
-// and UFW firewall rules (`ufw status` with read-only fallback to `/etc/ufw/*.rules`),
-// returning explicit CollectorState for both network and firewall.
+// CollectNetworkInventory gathers read-only listening TCP/UDP sockets (`ss -tulnp`
+// with fallback to `ss -tlnp`) and UFW firewall rules (`ufw status` with read-only
+// fallback to `/etc/ufw/*.rules`), returning explicit CollectorState for both.
 func CollectNetworkInventory(ctx context.Context, ufwDir string) (
 	[]protocol.ProbeListeningPort,
 	[]protocol.ProbeFirewallRule,
@@ -54,21 +56,27 @@ func collectListeningPorts(ctx context.Context, rules []protocol.ProbeFirewallRu
 	cctx, cancel := context.WithTimeout(ctx, inventoryCmdTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(cctx, bin, "-tlnp").Output()
+	out, err := exec.CommandContext(cctx, bin, "-tulnp").Output()
 	if err != nil {
-		status := protocol.CollectorStatusError
-		if isPermissionErr(err) {
-			status = protocol.CollectorStatusRestricted
-		}
-		return nil, protocol.CollectorState{
-			Status: status,
-			Reason: fmt.Sprintf("ss -tlnp failed: %v", err),
+		// Fallback to TCP-only `ss -tlnp` on restricted environments.
+		cctx2, cancel2 := context.WithTimeout(ctx, inventoryCmdTimeout)
+		defer cancel2()
+		out, err = exec.CommandContext(cctx2, bin, "-tlnp").Output()
+		if err != nil {
+			status := protocol.CollectorStatusError
+			if isPermissionErr(err) {
+				status = protocol.CollectorStatusRestricted
+			}
+			return nil, protocol.CollectorState{
+				Status: status,
+				Reason: fmt.Sprintf("ss -tulnp failed: %v", err),
+			}
 		}
 	}
 	return ParseSSTLNP(string(out), rules, ufwActive), protocol.CollectorState{Status: protocol.CollectorStatusOK}
 }
 
-// ParseSSTLNP parses output from `ss -tlnp`.
+// ParseSSTLNP parses output from either `ss -tlnp` (TCP only) or `ss -tulnp` (TCP + UDP).
 func ParseSSTLNP(raw string, rules []protocol.ProbeFirewallRule, ufwActive bool) []protocol.ProbeListeningPort {
 	seen := make(map[string]struct{})
 	var ports []protocol.ProbeListeningPort
@@ -76,26 +84,69 @@ func ParseSSTLNP(raw string, rules []protocol.ProbeFirewallRule, ufwActive bool)
 	scanner := bufio.NewScanner(strings.NewReader(raw))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "State") {
+		if line == "" || strings.HasPrefix(line, "State") || strings.HasPrefix(line, "Netid") {
 			continue
 		}
 		fields := strings.Fields(line)
 		if len(fields) < 5 {
 			continue
 		}
-		if fields[0] != "LISTEN" {
+
+		var (
+			netid    string
+			state    string
+			local    string
+			peer     string
+			procCols []string
+		)
+
+		switch fields[0] {
+		case "LISTEN":
+			// `ss -tlnp` format: State Recv-Q Send-Q Local Peer [Process]
+			netid = "tcp"
+			state = fields[0]
+			local = fields[3]
+			peer = fields[4]
+			if len(fields) >= 6 {
+				procCols = fields[5:]
+			}
+		case "tcp", "udp":
+			// `ss -tulnp` format: Netid State Recv-Q Send-Q Local Peer [Process]
+			if len(fields) < 6 {
+				continue
+			}
+			netid = fields[0]
+			state = fields[1]
+			local = fields[4]
+			peer = fields[5]
+			if len(fields) >= 7 {
+				procCols = fields[6:]
+			}
+		default:
 			continue
 		}
 
-		local := fields[3]
+		if netid == "tcp" && state != "LISTEN" {
+			continue
+		}
+		if netid == "udp" {
+			if state != "UNCONN" {
+				continue
+			}
+			// Keep only unbound/listening UDP sockets (peer wildcard).
+			if peer != "*:*" && peer != "0.0.0.0:*" && peer != "[::]:*" && peer != "::*" {
+				continue
+			}
+		}
+
 		addr, port, isV6, ok := parseSSLocalAddr(local)
 		if !ok || port <= 0 {
 			continue
 		}
 
-		proto := "tcp"
+		proto := netid
 		if isV6 {
-			proto = "tcp6"
+			proto = netid + "6"
 		}
 
 		dedupKey := proto + "|" + addr + "|" + strconv.Itoa(port)
@@ -106,18 +157,31 @@ func ParseSSTLNP(raw string, rules []protocol.ProbeFirewallRule, ufwActive bool)
 
 		procName := ""
 		var pidPtr *int
-		if len(fields) >= 6 {
-			procCol := strings.Join(fields[5:], " ")
-			if m := ssUsersRe.FindStringSubmatch(procCol); len(m) == 3 {
-				procName = m[1]
-				if pid, err := strconv.Atoi(m[2]); err == nil && pid > 0 {
+		if len(procCols) > 0 {
+			procCol := strings.Join(procCols, " ")
+			matches := ssUsersRe.FindAllStringSubmatch(procCol, -1)
+			for _, m := range matches {
+				if len(m) != 3 {
+					continue
+				}
+				name := m[1]
+				pid, err := strconv.Atoi(m[2])
+				if procName == "" {
+					procName = name
+					if err == nil && pid > 0 {
+						pidPtr = protocol.IntPtr(pid)
+					}
+					continue
+				}
+				// Prefer lowest PID when multiple worker processes share the same name (e.g., nginx master).
+				if name == procName && err == nil && pid > 0 && (pidPtr == nil || pid < *pidPtr) {
 					pidPtr = protocol.IntPtr(pid)
 				}
 			}
 		}
 
 		exposure := classifyExposure(addr)
-		fwAction := inferFirewallAction(port, exposure, rules, ufwActive)
+		fwAction := inferFirewallAction(port, proto, exposure, rules, ufwActive)
 
 		ports = append(ports, protocol.ProbeListeningPort{
 			Proto:          proto,
@@ -140,6 +204,95 @@ func ParseSSTLNP(raw string, rules []protocol.ProbeFirewallRule, ufwActive bool)
 		return ports[i].Proto < ports[j].Proto
 	})
 	return ports
+}
+
+// EnrichPortsWithInventory annotates listening ports with matched Docker container
+// names (from published port mappings) and systemd unit names (from MainPID).
+func EnrichPortsWithInventory(
+	ports []protocol.ProbeListeningPort,
+	containers []protocol.ProbeDockerContainer,
+	units []protocol.ProbeSystemdUnit,
+) {
+	if len(ports) == 0 {
+		return
+	}
+
+	// Build port -> container name index from Docker published ports (e.g. "0.0.0.0:8080->80/tcp").
+	dockerByProtoPort := make(map[string]string)
+	dockerByPort := make(map[int]string)
+	for _, c := range containers {
+		if c.State != "running" || c.Name == "" {
+			continue
+		}
+		for _, pStr := range c.Ports {
+			pubPort, proto, ok := parseDockerPublishedPort(pStr)
+			if !ok {
+				continue
+			}
+			key := proto + ":" + strconv.Itoa(pubPort)
+			if _, exists := dockerByProtoPort[key]; !exists {
+				dockerByProtoPort[key] = c.Name
+			}
+			if _, exists := dockerByPort[pubPort]; !exists {
+				dockerByPort[pubPort] = c.Name
+			}
+		}
+	}
+
+	// Build PID -> systemd unit name index.
+	unitByPID := make(map[int]string)
+	for _, u := range units {
+		if u.PID != nil && *u.PID > 0 && u.Name != "" {
+			unitByPID[*u.PID] = u.Name
+		}
+	}
+
+	for i := range ports {
+		baseProto := "tcp"
+		if strings.HasPrefix(ports[i].Proto, "udp") {
+			baseProto = "udp"
+		}
+		if ports[i].ContainerName == "" {
+			if cname, ok := dockerByProtoPort[baseProto+":"+strconv.Itoa(ports[i].Port)]; ok {
+				ports[i].ContainerName = cname
+			} else if cname, ok := dockerByPort[ports[i].Port]; ok {
+				ports[i].ContainerName = cname
+			}
+		}
+		if ports[i].ProcessName == "" && ports[i].ContainerName != "" {
+			ports[i].ProcessName = "docker-proxy"
+		}
+		if ports[i].SystemdUnit == "" && ports[i].PID != nil {
+			if uname, ok := unitByPID[*ports[i].PID]; ok {
+				ports[i].SystemdUnit = uname
+			}
+		}
+	}
+}
+
+func parseDockerPublishedPort(raw string) (port int, proto string, ok bool) {
+	arrow := strings.Index(raw, "->")
+	if arrow <= 0 {
+		return 0, "", false
+	}
+	left := strings.TrimSpace(raw[:arrow])
+	right := strings.TrimSpace(raw[arrow+2:])
+	proto = "tcp"
+	if slash := strings.IndexByte(right, '/'); slash >= 0 {
+		p := strings.ToLower(strings.TrimSpace(right[slash+1:]))
+		if p == "udp" || p == "tcp" {
+			proto = p
+		}
+	}
+	lastColon := strings.LastIndexByte(left, ':')
+	if lastColon < 0 {
+		return 0, "", false
+	}
+	p, err := strconv.Atoi(strings.TrimSpace(left[lastColon+1:]))
+	if err != nil || p <= 0 || p > 65535 {
+		return 0, "", false
+	}
+	return p, proto, true
 }
 
 func parseSSLocalAddr(local string) (addr string, port int, isV6 bool, ok bool) {
@@ -433,18 +586,51 @@ func ParseUFWStatus(raw string) ([]protocol.ProbeFirewallRule, bool) {
 	return rules, active
 }
 
-func inferFirewallAction(port int, exposure string, rules []protocol.ProbeFirewallRule, ufwActive bool) string {
+// CollectUFWFromFiles reads UFW configuration and rule files directly without invoking ufw.
+func CollectUFWFromFiles(ufwDir string) ([]protocol.ProbeFirewallRule, bool, protocol.CollectorState) {
+	if strings.TrimSpace(ufwDir) == "" {
+		ufwDir = defaultUFWDir
+	}
+	return collectUFWFromFiles(ufwDir)
+}
+
+// ParseUFWStatusVerbose parses `ufw status verbose` (or `ufw status`) output into rules,
+// active state, and optional default incoming/outgoing policy strings.
+func ParseUFWStatusVerbose(raw string) (rules []protocol.ProbeFirewallRule, active bool, defaultIn string, defaultOut string) {
+	rules, active = ParseUFWStatus(raw)
+	scanner := bufio.NewScanner(strings.NewReader(raw))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "Default:") {
+			continue
+		}
+		if m := ufwDefaultInRe.FindStringSubmatch(line); len(m) == 2 {
+			defaultIn = strings.ToLower(m[1])
+		}
+		if m := ufwDefaultOutRe.FindStringSubmatch(line); len(m) == 2 {
+			defaultOut = strings.ToLower(m[1])
+		}
+		break
+	}
+	return rules, active, defaultIn, defaultOut
+}
+
+func inferFirewallAction(port int, proto string, exposure string, rules []protocol.ProbeFirewallRule, ufwActive bool) string {
 	if exposure == "loopback" {
 		return "allow"
 	}
 	if !ufwActive || len(rules) == 0 {
 		return "allow"
 	}
+	baseProto := "tcp"
+	if strings.HasPrefix(strings.ToLower(proto), "udp") {
+		baseProto = "udp"
+	}
 	for _, r := range rules {
 		if r.Direction != "in" || !r.Enabled {
 			continue
 		}
-		if ufwPortMatches(r.PortProto, port) {
+		if ufwPortMatchesProto(r.PortProto, port, baseProto) {
 			return r.Action
 		}
 	}
@@ -452,12 +638,16 @@ func inferFirewallAction(port int, exposure string, rules []protocol.ProbeFirewa
 }
 
 func ufwPortMatches(portProto string, port int) bool {
+	return ufwPortMatchesProto(portProto, port, "tcp")
+}
+
+func ufwPortMatchesProto(portProto string, port int, wantProto string) bool {
 	// Strip " (v6)" and "/tcp" or "/udp"
 	s := strings.TrimSpace(strings.TrimSuffix(portProto, "(v6)"))
 	s = strings.TrimSpace(s)
 	if slash := strings.IndexByte(s, '/'); slash >= 0 {
-		proto := strings.ToLower(s[slash+1:])
-		if proto == "udp" {
+		ruleProto := strings.ToLower(s[slash+1:])
+		if ruleProto != "" && ruleProto != "any" && wantProto != "" && ruleProto != wantProto {
 			return false
 		}
 		s = s[:slash]

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type HTMLAttributes } from 'vue'
 import { buildInkHatchPath, buildInkRectPath } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 export type MetricReadingTone = 'auto' | 'normal' | 'ok' | 'warn' | 'danger' | 'muted'
 
@@ -33,6 +33,8 @@ export interface MetricReadingProps {
   tone?: MetricReadingTone
   /** Visual layout density */
   layout?: 'stacked' | 'row' | 'inline'
+  /** Enlarged high-contrast hero numeric reading */
+  emphasis?: boolean
   align?: 'left' | 'right'
   title?: string
   class?: HTMLAttributes['class']
@@ -44,6 +46,7 @@ const props = withDefaults(defineProps<MetricReadingProps>(), {
   dangerAt: 90,
   tone: 'auto',
   layout: 'stacked',
+  emphasis: false,
   align: 'left',
   stale: false,
   showBar: undefined,
@@ -54,6 +57,7 @@ const uid = useId()
 const barRef = ref<HTMLElement | null>(null)
 const barWidth = ref(120)
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 function measureBar() {
   if (!barRef.value) return
@@ -63,18 +67,39 @@ function measureBar() {
   }
 }
 
+function scheduleMeasureBar() {
+  measureBar()
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    measureBar()
+  })
+}
+
+function handleThemeSettled() {
+  if (isLooseleaf.value) {
+    scheduleMeasureBar()
+  }
+}
+
 function attachObserver() {
   observer?.disconnect()
   observer = null
   if (!barRef.value) return
-  measureBar()
+  scheduleMeasureBar()
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measureBar)
     observer.observe(barRef.value)
   }
 }
 
-onMounted(attachObserver)
+onMounted(() => {
+  attachObserver()
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
+})
 watch(barRef, attachObserver)
 watch(isLooseleaf, async (active) => {
   if (active) {
@@ -85,6 +110,13 @@ watch(isLooseleaf, async (active) => {
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (typeof window !== 'undefined') {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 const isMissing = computed(() => {
@@ -397,7 +429,8 @@ const computedTitle = computed(() => {
       <span
         :class="
           cn(
-            'font-mono-num shrink-0 text-xs font-medium leading-none tracking-tight',
+            'font-mono-num shrink-0 leading-none tracking-tight',
+            emphasis ? 'text-[18px] font-bold' : 'text-xs font-semibold',
             isMissing && 'border-b border-dashed border-[var(--ll-ink-faint)] pb-[1px]',
             valueColorClass
           )
@@ -418,7 +451,8 @@ const computedTitle = computed(() => {
               stale && !isMissing ? 'll-stale-hatch' : '',
             ]
           : [
-              'relative h-1.5 w-full overflow-hidden rounded-full',
+              'relative w-full overflow-hidden rounded-full',
+              emphasis ? 'h-2' : 'h-1.5',
               isMissing ? 'border border-dashed border-border bg-muted/40' : 'bg-secondary',
             ]
       "

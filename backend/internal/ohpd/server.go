@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"one-host-pilot/backend/internal/protocol"
@@ -19,17 +20,22 @@ const maxRequestBodyBytes = 4 << 20 // 4 MiB
 
 // Server is the ohpd HTTP control-plane handler and freshness sweeper coordinator.
 type Server struct {
-	cfg          Config
-	store        Store
-	executor     Executor
-	sshExec      *SSHExecutor
-	btFwCache    *btFirewallRemarkCache
-	loginLimiter *loginRateLimiter
-	dnsLookup    DNSLookupFunc
-	now          func() time.Time
-	handler      http.Handler
-	probeHandler http.Handler
-	logger       *log.Logger
+	cfg                Config
+	store              Store
+	executor           Executor
+	sshExec            *SSHExecutor
+	btFwCache          *btFirewallRemarkCache
+	portProcCache      *portProcessCache
+	loginLimiter       *loginRateLimiter
+	dnsLookup          DNSLookupFunc
+	nsLookup           NSLookupFunc
+	dnsProviderFactory DNSProviderFactory
+	endpointProber     EndpointProber
+	dnsMigrateMu       sync.Mutex
+	now                func() time.Time
+	handler            http.Handler
+	probeHandler       http.Handler
+	logger             *log.Logger
 }
 
 // NewServer constructs an ohpd Server wired with all microkernel REST routes,
@@ -76,16 +82,20 @@ func NewServer(cfg Config, store Store) *Server {
 	sshExec := NewSSHExecutor(cfg, store)
 
 	s := &Server{
-		cfg:          cfg,
-		store:        store,
-		executor:     NewRouterExecutor(cfg.LocalHostID, localExec, sshExec),
-		sshExec:      sshExec,
-		btFwCache:    newBtFirewallRemarkCache(),
-		loginLimiter: newLoginRateLimiter(loginRateLimitMaxFailures, loginRateLimitWindow),
-		dnsLookup:    defaultDNSLookup,
-		now:          time.Now,
-		logger:       log.Default(),
+		cfg:                cfg,
+		store:              store,
+		executor:           NewRouterExecutor(cfg.LocalHostID, localExec, sshExec),
+		sshExec:            sshExec,
+		btFwCache:          newBtFirewallRemarkCache(),
+		portProcCache:      newPortProcessCache(),
+		loginLimiter:       newLoginRateLimiter(loginRateLimitMaxFailures, loginRateLimitWindow),
+		dnsLookup:          defaultDNSLookup,
+		nsLookup:           defaultNSLookup,
+		dnsProviderFactory: defaultDNSProviderFactory,
+		now:                time.Now,
+		logger:             log.Default(),
 	}
+	s.endpointProber = s.defaultEndpointProber
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install/probe.sh", s.handleInstallProbeScript)
@@ -101,6 +111,9 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("GET /api/v1/hosts/{id}", s.handleGetHost)
 	mux.HandleFunc("PATCH /api/v1/hosts/{id}", s.handlePatchHost)
 	mux.HandleFunc("GET /api/v1/hosts/{id}/detail", s.handleGetHostDetail)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/processes", s.handleListHostProcesses)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/processes/{pid}", s.handleInspectHostProcess)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/network/live", s.handleGetLiveNetwork)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/discover", s.handleDiscoverHost)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/actions", s.handleHostAction)
 	mux.HandleFunc("GET /api/v1/hosts/{id}/systemd/{unit}/file", s.handleGetSystemdUnitFile)
@@ -130,6 +143,18 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("GET /api/v1/audit", s.handleListAudit)
 	mux.HandleFunc("GET /api/v1/services", s.handleListServices)
 	mux.HandleFunc("GET /api/v1/domains", s.handleListDomains)
+	mux.HandleFunc("GET /api/v1/domains/accounts", s.handleListDNSProviderAccounts)
+	mux.HandleFunc("POST /api/v1/domains/accounts", s.handleCreateDNSProviderAccount)
+	mux.HandleFunc("PUT /api/v1/domains/accounts/{id}", s.handleUpdateDNSProviderAccount)
+	mux.HandleFunc("DELETE /api/v1/domains/accounts/{id}", s.handleDeleteDNSProviderAccount)
+	mux.HandleFunc("POST /api/v1/domains/accounts/{id}/test", s.handleTestDNSProviderAccount)
+	mux.HandleFunc("POST /api/v1/domains/providers/test", s.handleTestDNSProviders)
+	mux.HandleFunc("POST /api/v1/domains/sync", s.handleSyncDomains)
+	mux.HandleFunc("GET /api/v1/domains/{id}/records", s.handleListDomainRecords)
+	mux.HandleFunc("POST /api/v1/domains/{id}/records", s.handleCreateDomainRecord)
+	mux.HandleFunc("PUT /api/v1/domains/{id}/records/{recordId}", s.handleUpdateDomainRecord)
+	mux.HandleFunc("DELETE /api/v1/domains/{id}/records/{recordId}", s.handleDeleteDomainRecord)
+	mux.HandleFunc("POST /api/v1/domains/endpoints/{id}/probe", s.handleProbeEndpoint)
 
 	// Lightweight probe-only mux for optional split-port exposure (OHP_PROBE_LISTEN_ADDR).
 	probeMux := http.NewServeMux()
@@ -176,6 +201,27 @@ func (s *Server) SetSSHRunner(runner SSHRunner) {
 func (s *Server) SetDNSLookup(fn DNSLookupFunc) {
 	if fn != nil {
 		s.dnsLookup = fn
+	}
+}
+
+// SetNSLookup overrides the public NS delegation resolver (used in unit tests).
+func (s *Server) SetNSLookup(fn NSLookupFunc) {
+	if fn != nil {
+		s.nsLookup = fn
+	}
+}
+
+// SetDNSProviderFactory overrides the Cloudflare/Aliyun provider client builder (used in unit tests).
+func (s *Server) SetDNSProviderFactory(fn DNSProviderFactory) {
+	if fn != nil {
+		s.dnsProviderFactory = fn
+	}
+}
+
+// SetEndpointProber overrides the single-point DNS/TLS/HTTP endpoint prober (used in unit tests).
+func (s *Server) SetEndpointProber(fn EndpointProber) {
+	if fn != nil {
+		s.endpointProber = fn
 	}
 }
 
@@ -425,6 +471,7 @@ func (s *Server) handleGetHostDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.enrichFirewallRemarksFromBt(r.Context(), hostID, bundle)
+	s.enrichListeningPortsProcessInfo(r.Context(), hostID, bundle)
 	writeJSON(w, http.StatusOK, bundle)
 }
 
@@ -552,6 +599,16 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 	// UFW Pre-Flight Validation & Host-Aware SSH Lockout Protection (port 22 + host configured SSH port).
 	if strings.HasPrefix(normAction, "ufw_") {
 		protectedPorts := s.protectedSSHPortsForHost(r.Context(), host.ID, now)
+		paramsCopy := make(map[string]string, len(req.Params)+1)
+		for k, v := range req.Params {
+			if k == "_protectedSshPorts" {
+				continue
+			}
+			paramsCopy[k] = v
+		}
+		paramsCopy["_protectedSshPorts"] = formatProtectedSSHPorts(protectedPorts)
+		req.Params = paramsCopy
+
 		fallbackTarget := strings.TrimSpace(req.TargetObjectID)
 		if fallbackTarget == "" {
 			fallbackTarget = strings.TrimSpace(req.TargetLabel)
@@ -596,6 +653,9 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 		} else if errors.Is(execErr, ErrActionRefused) {
 			statusCode = http.StatusConflict
 			auditResult = protocol.AuditResultBlocked
+		} else if errors.Is(execErr, ErrProcessNotFound) {
+			statusCode = http.StatusNotFound
+			auditResult = protocol.AuditResultFailed
 		}
 
 		msg := fmt.Sprintf("操作「%s」执行未通过：%v", action, execErr)
@@ -628,6 +688,13 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 			AuditLog:   auditEntry,
 		})
 		return
+	}
+
+	if strings.HasPrefix(normAction, "ufw_") {
+		s.btFwCache.invalidate(host.ID)
+		s.portProcCache.invalidate(host.ID)
+	} else if strings.HasPrefix(normAction, "process_") {
+		s.portProcCache.invalidate(host.ID)
 	}
 
 	detail := fmt.Sprintf("已在节点 %s 完成操作「%s」（目标：%s/%s）。", host.ID, action, targetType, targetLabel)

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type HTMLAttributes } from 'vue'
 import { cva, type VariantProps } from 'class-variance-authority'
-import { buildInkMarkerSweepPath, buildInkPillPath } from '@/lib/ink'
+import { buildInkPillFillPath, buildInkPillPath } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 const looseleafBadgeVariants = cva(
-  'relative inline-flex shrink-0 items-center gap-1 rounded-[5px] font-medium leading-none whitespace-nowrap select-none',
+  'relative inline-flex shrink-0 items-center justify-center gap-1 rounded-[5px] font-medium leading-none whitespace-nowrap select-none',
   {
     variants: {
       variant: {
@@ -20,8 +20,8 @@ const looseleafBadgeVariants = cva(
         muted: 'text-status-muted',
       },
       size: {
-        xs: 'h-[19px] px-2 text-[11px]',
-        sm: 'h-[22px] px-2.5 text-xs',
+        xs: 'min-h-[20px] px-2 py-0.5 text-[11px]',
+        sm: 'min-h-[23px] px-2.5 py-0.5 text-xs',
       },
     },
     defaultVariants: {
@@ -32,7 +32,7 @@ const looseleafBadgeVariants = cva(
 )
 
 const shadcnBadgeVariants = cva(
-  'relative inline-flex shrink-0 items-center gap-1 rounded-md border font-medium leading-none whitespace-nowrap select-none',
+  'relative inline-flex shrink-0 items-center justify-center gap-1 rounded-md border font-medium leading-none whitespace-nowrap select-none',
   {
     variants: {
       variant: {
@@ -75,39 +75,66 @@ const props = withDefaults(defineProps<BadgeProps>(), {
 const { isLooseleaf } = useThemeStore()
 const uid = useId()
 const hostRef = ref<HTMLElement | null>(null)
-const box = ref({ width: 52, height: 19 })
+const box = ref({ width: 0, height: 0 })
+const hasMeasured = ref(false)
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 function measure(el: HTMLElement) {
   const rect = el.getBoundingClientRect()
-  const w = Math.max(22, Math.round(rect.width))
-  const h = Math.max(16, Math.round(rect.height))
+  if (rect.width < 10 || rect.height < 10) return
+  const w = Math.max(14, Math.round(rect.width))
+  const h = Math.max(14, Math.round(rect.height))
+  hasMeasured.value = true
   if (w !== box.value.width || h !== box.value.height) {
     box.value = { width: w, height: h }
   }
 }
 
+function scheduleMeasure() {
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    if (hostRef.value) measure(hostRef.value)
+  })
+}
+
+function handleThemeSettled() {
+  if (hostRef.value) measure(hostRef.value)
+}
+
 onMounted(() => {
-  if (!hostRef.value) return
-  measure(hostRef.value)
-  if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(() => {
-      if (hostRef.value) measure(hostRef.value)
-    })
-    observer.observe(hostRef.value)
+  if (hostRef.value) {
+    measure(hostRef.value)
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (hostRef.value) measure(hostRef.value)
+      })
+      observer.observe(hostRef.value)
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
   }
 })
 
-watch(isLooseleaf, async (active) => {
-  if (active) {
-    await nextTick()
-    if (hostRef.value) measure(hostRef.value)
-  }
+watch(isLooseleaf, async () => {
+  await nextTick()
+  if (hostRef.value) measure(hostRef.value)
+  scheduleMeasure()
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (rafId !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(rafId)
+    rafId = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 const palette = computed(() => {
@@ -131,28 +158,28 @@ const palette = computed(() => {
   }
 })
 
+const showInkSvg = computed(() => isLooseleaf.value && hasMeasured.value)
+
 const pillPath = computed(() =>
-  isLooseleaf.value
+  showInkSvg.value
     ? buildInkPillPath({
         width: box.value.width,
         height: box.value.height,
         seed: `badge:${props.variant}:${uid}`,
-        inset: 1.4,
-        jitter: 0.8,
+        inset: 1.35,
+        jitter: 0.5,
       })
     : ''
 )
 
-const sweepPath = computed(() =>
-  isLooseleaf.value
-    ? buildInkMarkerSweepPath({
+const fillPath = computed(() =>
+  showInkSvg.value
+    ? buildInkPillFillPath({
         width: box.value.width,
         height: box.value.height,
-        seed: `badge:${props.variant}:${uid}:fill`,
-        paddingX: 1.8,
-        paddingY: 2,
-        slant: 2,
-        jitter: 0.65,
+        seed: `badge:${props.variant}:${uid}`,
+        inset: 1.35,
+        jitter: 0.5,
       })
     : ''
 )
@@ -161,10 +188,21 @@ const sweepPath = computed(() =>
 <template>
   <span
     ref="hostRef"
+    :style="
+      isLooseleaf && !hasMeasured
+        ? {
+            backgroundColor: palette.bg,
+            borderColor: palette.stroke,
+          }
+        : undefined
+    "
     :class="
       cn(
         isLooseleaf
-          ? looseleafBadgeVariants({ variant, size })
+          ? [
+              looseleafBadgeVariants({ variant, size }),
+              !hasMeasured && ['border', palette.dashed && 'border-dashed'],
+            ]
           : shadcnBadgeVariants({ variant, size }),
         mono && 'font-mono-num',
         props.class
@@ -172,24 +210,25 @@ const sweepPath = computed(() =>
     "
   >
     <svg
-      v-if="isLooseleaf"
+      v-if="showInkSvg"
       aria-hidden="true"
       class="ll-ink-svg"
       :viewBox="`0 0 ${box.width} ${box.height}`"
       preserveAspectRatio="none"
     >
-      <path :d="sweepPath" :fill="palette.bg" />
+      <path :d="fillPath" :fill="palette.bg" />
       <path
         :d="pillPath"
         fill="none"
         :stroke="palette.stroke"
-        stroke-width="1.3"
+        stroke-width="1.25"
+        vector-effect="non-scaling-stroke"
         :stroke-dasharray="palette.dashed ? '3.5 2.5' : undefined"
         stroke-linecap="round"
         stroke-linejoin="round"
       />
     </svg>
-    <span class="relative z-[1] inline-flex items-center gap-1">
+    <span class="relative z-[1] inline-flex items-center gap-1 leading-none">
       <slot />
     </span>
   </span>

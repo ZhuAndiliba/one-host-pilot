@@ -404,9 +404,6 @@ function goBtPanelTab() {
             <h2 class="font-hand text-[14.5px] font-semibold text-ink">基础信息</h2>
             <Badge variant="secondary" size="xs" mono>{{ host.id }}</Badge>
           </div>
-          <span class="text-[11px] text-ink-muted">
-            修改将持久化到控制面并写入操作审计
-          </span>
         </div>
       </template>
 
@@ -460,7 +457,7 @@ function goBtPanelTab() {
           <InkBadge status="ok" label="本机直连（无需 SSH）" size="xs" />
         </div>
         <span class="text-xs text-ink-muted">
-          当前主机为主控机自身，Docker、systemd 与防火墙控制均直连本机执行，无需配置 SSH 公钥。
+          主控本机直连执行，无需配置 SSH。
         </span>
       </div>
     </InkCard>
@@ -481,7 +478,7 @@ function goBtPanelTab() {
               />
             </div>
             <span class="text-[11px] text-ink-muted">
-              仅下发主控公钥（.pub），私钥严格留在主控机 0600 权限目录
+              仅下发主控公钥
             </span>
           </div>
         </template>
@@ -619,7 +616,7 @@ function goBtPanelTab() {
               </h2>
             </div>
             <span class="text-[11px] text-ink-muted">
-              自动签发凭据并经 SSH 远程下发 ohp-probe（0 监听端口），约 10–15 秒亮绿灯上线
+              通过 SSH 安装探针，约 15 秒上线
             </span>
           </div>
         </template>

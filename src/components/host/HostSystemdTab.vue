@@ -144,6 +144,13 @@ function requestSystemd(unit: SystemdUnit, verb: 'reload' | 'restart' | 'start' 
   opsStore.requestSystemdAction(props.host.id, unit.name, verb)
 }
 
+function goProcess(pid: number) {
+  router.push({
+    path: `/hosts/${props.host.id}`,
+    query: { tab: 'processes', focus: `pid-${pid}` },
+  })
+}
+
 function goService(serviceId: string) {
   router.push({ path: '/services', query: { service: serviceId } })
 }
@@ -303,9 +310,15 @@ function linkedServiceName(serviceId: string | undefined): string {
                 <!-- 内存 / PID -->
                 <td class="whitespace-nowrap py-1.5 px-2 font-mono-num text-[11px] text-ink-2">
                   <span>{{ formatUnitMemory(unit) }}</span>
-                  <span v-if="unit.pid" class="ml-1.5 text-ink-faint">
+                  <button
+                    v-if="unit.pid"
+                    type="button"
+                    class="ml-1.5 cursor-pointer text-ink-faint underline decoration-dotted hover:text-marker"
+                    :title="`在「进程」页签查看 PID ${unit.pid}`"
+                    @click.stop="goProcess(unit.pid)"
+                  >
                     #{{ unit.pid }}
-                  </span>
+                  </button>
                 </td>
 
                 <!-- 本地化起始时间 -->

@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowUpRight,
+  BookOpen,
   Compass,
   Globe,
   History,
@@ -14,6 +15,7 @@ import {
   ShieldBan,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-vue-next'
 import { InkBadge, InkDivider } from '@/components/looseleaf'
 import { Badge, Button, Sheet } from '@/components/ui'
@@ -31,10 +33,23 @@ const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 const { isLooseleaf } = useThemeStore()
 
+const ARCH_NOTE_STORAGE_KEY = 'ohp_claude_arch_note_open_v1'
 const isPluginEnabled = computed(() => pluginStore.isEnabled('claude'))
 const showHistory = ref(false)
+const showArchNote = ref(
+  typeof window !== 'undefined'
+    ? window.localStorage.getItem(ARCH_NOTE_STORAGE_KEY) !== '0'
+    : true,
+)
 const draft = ref('')
 const messagesEl = ref<HTMLElement | null>(null)
+
+function toggleArchNote(next?: boolean) {
+  showArchNote.value = typeof next === 'boolean' ? next : !showArchNote.value
+  if (typeof window !== 'undefined') {
+    window.localStorage.setItem(ARCH_NOTE_STORAGE_KEY, showArchNote.value ? '1' : '0')
+  }
+}
 
 const SCOPE_TYPE_LABELS: Record<ChatScopeType, string> = {
   global: '全局',
@@ -330,33 +345,39 @@ function handleKeydown(event: KeyboardEvent) {
             <Sparkles class="h-3 w-3" />
           </span>
           <h2 class="font-hand text-[16px] font-semibold leading-none text-ink">
-            Claude 只读排查
+            Claude 排查
           </h2>
-          <InkBadge status="accent" label="仅只读辅助" size="xs" />
+          <InkBadge status="accent" label="只读" size="xs" />
         </div>
-        <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-snug text-ink-muted">
-          <span class="inline-flex items-center gap-1">
-            <Lock class="h-3 w-3 shrink-0" aria-hidden="true" />
-            主控只读排查 · 本地规则演示，待接入 Claude 实例
-          </span>
-          <span>·</span>
-          <span>禁止直接执行运维命令</span>
+        <p class="flex items-center gap-1 text-[11px] text-ink-muted">
+          <Lock class="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>当前上下文：{{ shortScopeTag(activeScope) }}</span>
         </p>
       </div>
     </template>
 
     <template #headerExtra>
-      <Button
-        v-if="isPluginEnabled"
-        variant="outline"
-        size="xs"
-        :class="showHistory ? 'border-[var(--ll-marker)] text-[var(--ll-marker)]' : ''"
-        @click="showHistory = !showHistory"
-      >
-        <History class="h-3 w-3" />
-        <span>历史</span>
-        <span class="font-mono-num text-[10px]">({{ claudeStore.sortedSessions.value.length }})</span>
-      </Button>
+      <div v-if="isPluginEnabled" class="flex items-center gap-1.5">
+        <Button
+          variant="outline"
+          size="xs"
+          :class="showArchNote ? 'border-[var(--ll-marker)] text-[var(--ll-marker)]' : ''"
+          @click="toggleArchNote()"
+        >
+          <BookOpen class="h-3 w-3" />
+          <span>笔记</span>
+        </Button>
+        <Button
+          variant="outline"
+          size="xs"
+          :class="showHistory ? 'border-[var(--ll-marker)] text-[var(--ll-marker)]' : ''"
+          @click="showHistory = !showHistory"
+        >
+          <History class="h-3 w-3" />
+          <span>历史</span>
+          <span class="font-mono-num text-[10px]">({{ claudeStore.sortedSessions.value.length }})</span>
+        </Button>
+      </div>
     </template>
 
     <!-- Plugin disabled fallback -->
@@ -411,23 +432,13 @@ function handleKeydown(event: KeyboardEvent) {
           </Button>
         </div>
 
-        <!-- Anti-cross-contamination mismatch banner -->
         <div
           v-if="isScopeMismatched"
-          :class="
-            isLooseleaf
-              ? 'll-ink-shadow-sm mt-2 flex flex-col gap-2 rounded-[5px] border-[1.5px] border-dashed border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-2 text-[11px] text-status-warn sm:flex-row sm:items-center sm:justify-between'
-              : 'mt-2 flex flex-col gap-2 rounded-md border border-dashed border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-2 text-[11px] text-status-warn sm:flex-row sm:items-center sm:justify-between'
-          "
+          class="mt-2 flex flex-col gap-2 rounded-md border border-dashed border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-2 text-[11px] text-status-warn sm:flex-row sm:items-center sm:justify-between"
         >
-          <div class="min-w-0 leading-relaxed">
-            <span class="font-hand text-xs font-semibold">防串台锁定：</span>
-            当前会话仍严格绑定于原范围
-            <code class="font-mono-num mx-0.5 rounded border border-border bg-card/85 px-1 py-[1px] text-ink">
-              {{ shortScopeTag(activeScope) }}
-            </code>
-            （你当前正浏览「{{ shortScopeTag(currentPageScope) }}」），绝不会改写旧会话上下文。
-          </div>
+          <span class="min-w-0">
+            会话上下文为 <code class="font-mono-num rounded border border-border bg-card/85 px-1 text-ink">{{ shortScopeTag(activeScope) }}</code>，当前页为「{{ shortScopeTag(currentPageScope) }}」
+          </span>
           <div class="flex shrink-0 items-center gap-1.5">
             <Button
               v-if="activeScope.routePath"
@@ -437,7 +448,7 @@ function handleKeydown(event: KeyboardEvent) {
               @click="handleJumpToOriginalScope"
             >
               <ArrowUpRight class="h-3 w-3" />
-              跳转至原范围
+              回到原页
             </Button>
             <Button
               variant="default"
@@ -447,6 +458,59 @@ function handleKeydown(event: KeyboardEvent) {
               新建当前页会话
             </Button>
           </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Architecture Note -->
+      <div
+        v-if="showArchNote"
+        :class="
+          isLooseleaf
+            ? 'shrink-0 border-b-[1.5px] border-[var(--ll-border)] bg-paper/95 px-4 py-2.5'
+            : 'shrink-0 border-b border-border bg-muted/25 px-4 py-2.5'
+        "
+      >
+        <div class="mb-1.5 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <BookOpen class="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+            <span class="font-hand text-xs font-semibold text-ink">
+              接入笔记 · 最佳组合建议
+            </span>
+          </div>
+          <button
+            type="button"
+            class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ink-muted transition-colors hover:bg-accent hover:text-ink"
+            title="收起笔记"
+            aria-label="收起笔记"
+            @click="toggleArchNote(false)"
+          >
+            <X class="h-3 w-3" />
+          </button>
+        </div>
+
+        <div
+          :class="
+            isLooseleaf
+              ? 'space-y-1.5 rounded-[5px] border border-dashed border-[var(--ll-border)] bg-surface px-2.5 py-2 text-[11px] leading-relaxed text-ink-2'
+              : 'space-y-1.5 rounded-md border border-border bg-card px-2.5 py-2 text-[11px] leading-relaxed text-ink-2'
+          "
+        >
+          <p class="font-medium text-ink">
+            方案 1 为主 + 方案 2 做按需开关（都跑在 Docker Compose 控制面里）：
+          </p>
+          <ul class="list-disc space-y-1 pl-4">
+            <li>
+              日常 90% 的调试和修复（查日志、查状态、重启/更新 Docker、改 systemd/Nginx/Compose）全部走
+              <code class="font-mono-num rounded border border-border bg-secondary px-1 py-[1px] text-[10px] text-ink">ohpd MCP</code>
+              工具层——既给足权限自动跑，又有自动备份、回滚和完整审计；
+            </li>
+            <li>
+              遇到特别刁钻的问题，再由你在面板里临时给某台机器开启受控调试命令权限（记入审计），查完随时关闸。
+            </li>
+          </ul>
+          <p class="text-ink-muted">
+            这样既实现了「高集成 + 真权限调试」，又不会因为给 AI 开权限就把服务器交出去裸奔。
+          </p>
         </div>
       </div>
 
@@ -461,10 +525,10 @@ function handleKeydown(event: KeyboardEvent) {
       >
         <div class="mb-2 flex items-center justify-between gap-2">
           <span class="font-hand text-xs font-semibold text-ink">
-            本地排查会话历史（点击恢复并严格保持原会话范围）
+            历史会话
           </span>
           <span class="font-mono-num text-[10px] text-ink-muted">
-            localStorage · 共 {{ claudeStore.sortedSessions.value.length }} 条
+            {{ claudeStore.sortedSessions.value.length }} 条
           </span>
         </div>
 

@@ -19,7 +19,7 @@ import {
   buildInkUnderlinePath,
 } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 export interface TabsTriggerProps {
   value: string | number
@@ -41,6 +41,7 @@ const uid = useId()
 const triggerRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 const box = ref({ width: 76, height: 30 })
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 function resolveEl(): HTMLElement | null {
   const raw = triggerRef.value
@@ -61,26 +62,52 @@ function measure() {
   }
 }
 
+function scheduleMeasure() {
+  measure()
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    measure()
+  })
+}
+
+function handleThemeSettled() {
+  if (isLooseleaf.value) {
+    scheduleMeasure()
+  }
+}
+
 onMounted(() => {
   const el = resolveEl()
   if (!el) return
-  measure()
+  scheduleMeasure()
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measure)
     observer.observe(el)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
   }
 })
 
 watch(isLooseleaf, async (active) => {
   if (active) {
     await nextTick()
-    measure()
+    scheduleMeasure()
   }
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (typeof window !== 'undefined') {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 const seed = computed(() => `tab:${props.value}:${uid}`)
@@ -143,7 +170,7 @@ const activePillPath = computed(() =>
             ]
           : [
               'group/tab relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap font-medium text-muted-foreground transition-all duration-150 select-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50',
-              'group-data-[variant=underline]/tabs-list:-mb-px group-data-[variant=underline]/tabs-list:border-b-2 group-data-[variant=underline]/tabs-list:border-transparent group-data-[variant=underline]/tabs-list:px-3 group-data-[variant=underline]/tabs-list:py-2 group-data-[variant=underline]/tabs-list:text-[13px] group-data-[variant=underline]/tabs-list:data-[state=active]:border-primary group-data-[variant=underline]/tabs-list:data-[state=active]:font-semibold group-data-[variant=underline]/tabs-list:data-[state=active]:text-foreground',
+              'group-data-[variant=underline]/tabs-list:-mb-px group-data-[variant=underline]/tabs-list:border-b-2 group-data-[variant=underline]/tabs-list:border-transparent group-data-[variant=underline]/tabs-list:px-3 group-data-[variant=underline]/tabs-list:py-2 group-data-[variant=underline]/tabs-list:text-[13px] group-data-[variant=underline]/tabs-list:data-[state=active]:border-[var(--ll-marker)] group-data-[variant=underline]/tabs-list:data-[state=active]:font-semibold group-data-[variant=underline]/tabs-list:data-[state=active]:text-[var(--ll-marker)]',
               'group-data-[variant=pill]/tabs-list:rounded-md group-data-[variant=pill]/tabs-list:px-2.5 group-data-[variant=pill]/tabs-list:py-1 group-data-[variant=pill]/tabs-list:text-xs group-data-[variant=pill]/tabs-list:data-[state=active]:bg-card group-data-[variant=pill]/tabs-list:data-[state=active]:font-medium group-data-[variant=pill]/tabs-list:data-[state=active]:text-foreground group-data-[variant=pill]/tabs-list:data-[state=active]:shadow-xs',
             ],
         props.class

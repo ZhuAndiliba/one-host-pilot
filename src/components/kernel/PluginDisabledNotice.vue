@@ -94,17 +94,14 @@ function goPlugins() {
             {{ notice.title }}
           </h2>
         </div>
-        <InkBadge status="muted" label="入口已撤除 · 数据保留" />
+        <InkBadge status="muted" label="已停用" />
       </div>
     </template>
 
-    <div class="space-y-2.5 text-xs leading-relaxed text-ink-2">
-      <p>{{ notice.description }}</p>
+    <div class="space-y-2 text-xs leading-relaxed text-ink-2">
+      <p>插件已停用，历史数据已保留，真实服务不受影响。</p>
       <p v-if="contextNote" class="text-ink-muted">
         {{ contextNote }}
-      </p>
-      <p class="rounded-[4px] border border-ink-border-subtle bg-paper-2/70 px-2.5 py-1.5 text-[11px] text-ink-muted">
-        说明：停用内置插件不会删除历史配置、观测记录或本地会话，也不会停止宿主机上对应的真实服务与探针进程。
       </p>
     </div>
 
@@ -117,7 +114,7 @@ function goPlugins() {
           @click="handleEnable"
         >
           <RotateCw class="h-3.5 w-3.5" />
-          立即重新启用「{{ notice.pluginName }}」
+          启用「{{ notice.pluginName }}」
         </Button>
         <Button
           v-if="showPluginsLink"
@@ -126,7 +123,7 @@ function goPlugins() {
           @click="goPlugins"
         >
           <Puzzle class="h-3.5 w-3.5" />
-          前往插件与内核管理
+          插件与设置
         </Button>
       </div>
     </template>

@@ -120,6 +120,47 @@ func (f *fakeExecutor) WriteComposeFile(_ context.Context, _ string, project str
 	}, nil
 }
 
+func (f *fakeExecutor) ListHostProcesses(_ context.Context, hostID string) (protocol.HostProcessListResponse, error) {
+	return protocol.HostProcessListResponse{
+		HostID:    hostID,
+		Source:    "live",
+		Processes: []protocol.HostProcess{},
+		FetchedAt: "2026-12-01T08:00:00Z",
+	}, nil
+}
+
+func (f *fakeExecutor) InspectHostProcess(_ context.Context, hostID string, pid int) (protocol.HostProcessDetail, error) {
+	return protocol.HostProcessDetail{
+		HostID: hostID,
+		Process: protocol.HostProcess{
+			PID:            pid,
+			PPID:           1,
+			User:           "root",
+			Name:           "fake-proc",
+			State:          "Ssl",
+			ListeningPorts: []string{},
+		},
+		EnvKeys:   []string{"APP_ENV"},
+		Children:  []protocol.HostProcessChild{},
+		FetchedAt: "2026-12-01T08:00:00Z",
+	}, nil
+}
+
+func (f *fakeExecutor) ListListeningPortProcesses(_ context.Context, _ string) ([]protocol.ProbeListeningPort, error) {
+	return nil, nil
+}
+
+func (f *fakeExecutor) ReadLiveNetworkState(_ context.Context, hostID string) (protocol.NetworkLiveResponse, error) {
+	return protocol.NetworkLiveResponse{
+		HostID:         hostID,
+		ListeningPorts: []protocol.ListeningPort{},
+		FirewallRules:  []protocol.FirewallRule{},
+		FirewallActive: true,
+		Source:         "live",
+		FetchedAt:      "2026-12-01T08:00:00Z",
+	}, nil
+}
+
 func newTestServer(t *testing.T, stale, disconnect time.Duration) (*Server, *MemStore, *time.Time) {
 	t.Helper()
 	store := NewMemStore()

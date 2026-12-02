@@ -14,7 +14,7 @@ import {
 import { TabsList } from 'reka-ui'
 import { buildInkLinePath, buildInkRectPath } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 export interface TabsListProps {
   /** 'underline' = notebook/docs index tab bar (default); 'pill' = compact segmented strip */
@@ -38,6 +38,7 @@ const uid = useId()
 const listRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 const box = ref({ width: 320, height: 36 })
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 function resolveEl(): HTMLElement | null {
   const raw = listRef.value
@@ -58,26 +59,52 @@ function measure() {
   }
 }
 
+function scheduleMeasure() {
+  measure()
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    measure()
+  })
+}
+
+function handleThemeSettled() {
+  if (isLooseleaf.value) {
+    scheduleMeasure()
+  }
+}
+
 onMounted(() => {
   const el = resolveEl()
   if (!el) return
-  measure()
+  scheduleMeasure()
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measure)
     observer.observe(el)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
   }
 })
 
 watch(isLooseleaf, async (active) => {
   if (active) {
     await nextTick()
-    measure()
+    scheduleMeasure()
   }
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (typeof window !== 'undefined') {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 const underlineBasePath = computed(() =>

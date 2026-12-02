@@ -142,8 +142,8 @@ func TestPhase8_DiscoveryEngine_ConsolidatesPoolTriLinksAndHonestExpiry(t *testi
 		if d.ExpiresAt != "" {
 			t.Fatalf("expected honest empty expiresAt on discovered domain %s, got %q", d.Domain, d.ExpiresAt)
 		}
-		if !strings.Contains(d.Registrar, "待接入") {
-			t.Fatalf("expected pending registrar note on %s, got %q", d.Domain, d.Registrar)
+		if d.Registrar != "" || d.OwnerNote != "" {
+			t.Fatalf("expected clean empty registrar & ownerNote before provider sync on %s, got registrar=%q ownerNote=%q", d.Domain, d.Registrar, d.OwnerNote)
 		}
 	}
 	epByFQDN := make(map[string]protocol.HostnameEndpoint)

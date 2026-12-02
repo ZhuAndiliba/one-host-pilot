@@ -3,6 +3,7 @@ import {
   computed,
   nextTick,
   onBeforeUnmount,
+  onMounted,
   ref,
   useId,
   watch,
@@ -24,7 +25,7 @@ import Button from './Button.vue'
 import Input from './Input.vue'
 import { buildInkDoubleRectPath, buildInkHighlightPath } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 export type DialogTone = 'default' | 'warn' | 'danger'
 export type DialogSize = 'sm' | 'md' | 'lg'
@@ -74,6 +75,7 @@ const typedKeyword = ref('')
 const contentRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 const box = ref({ width: 460, height: 280 })
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 function resolveContentEl(): HTMLElement | null {
   const raw = contentRef.value
@@ -94,17 +96,39 @@ function measureContent() {
   }
 }
 
+function scheduleMeasureContent() {
+  measureContent()
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    measureContent()
+  })
+}
+
+function handleThemeSettled() {
+  if (isLooseleaf.value) {
+    scheduleMeasureContent()
+  }
+}
+
 function bindObserver() {
   observer?.disconnect()
   observer = null
   const el = resolveContentEl()
   if (!el) return
-  measureContent()
+  scheduleMeasureContent()
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measureContent)
     observer.observe(el)
   }
 }
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
+})
 
 watch(
   [contentRef, () => props.open, isLooseleaf],
@@ -118,6 +142,13 @@ watch(
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (typeof window !== 'undefined') {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 watch(

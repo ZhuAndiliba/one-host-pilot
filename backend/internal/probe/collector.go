@@ -199,8 +199,10 @@ func (c *Collector) collectInventory(ctx context.Context) *protocol.ProbeInvento
 	inv.SystemdUnits, statuses["systemd"] = CollectSystemdUnits(ctx)
 	inv.DockerContainers, statuses["docker"] = CollectDockerContainers(ctx, c.DockerSocketPath)
 	inv.ListeningPorts, inv.FirewallRules, statuses["network"], statuses["firewall"] = CollectNetworkInventory(ctx, c.UFWDir)
+	EnrichPortsWithInventory(inv.ListeningPorts, inv.DockerContainers, inv.SystemdUnits)
 	inv.NginxSites, statuses["nginx"] = CollectNginxSites(c.NginxDirs)
 	inv.SSHPolicy, inv.SSHKeys, statuses["ssh"] = CollectSSHInventory(ctx)
+	inv.Processes, statuses["processes"] = CollectProcesses(ctx)
 
 	return inv
 }

@@ -304,7 +304,7 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 	if err != nil {
 		return IngestReportResult{}, err
 	}
-	var systemdJSON, dockerJSON, portsJSON, fwJSON, nginxJSON, sshKeysJSON, sshPolicyJSON, collectorStatusJSON *string
+	var systemdJSON, dockerJSON, portsJSON, fwJSON, nginxJSON, sshKeysJSON, sshPolicyJSON, collectorStatusJSON, processesJSON *string
 	if params.Report.Inventory != nil {
 		inv := params.Report.Inventory
 		if systemdJSON, err = marshalOptionalJSON(inv.SystemdUnits != nil, inv.SystemdUnits); err != nil {
@@ -331,6 +331,9 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 		if collectorStatusJSON, err = marshalOptionalJSON(inv.CollectorStatuses != nil, inv.CollectorStatuses); err != nil {
 			return IngestReportResult{}, err
 		}
+		if processesJSON, err = marshalOptionalJSON(inv.Processes != nil, inv.Processes); err != nil {
+			return IngestReportResult{}, err
+		}
 	}
 
 	_, err = tx.Exec(ctx, `
@@ -338,7 +341,7 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 			host_id, collected_at, updated_at, payload_digest,
 			disks_json, systemd_units_json, docker_containers_json,
 			listening_ports_json, firewall_rules_json, nginx_sites_json,
-			ssh_keys_json, ssh_policy_json, collector_status_json
+			ssh_keys_json, ssh_policy_json, collector_status_json, processes_json
 		) VALUES (
 			$1, $2, $3, $4,
 			COALESCE($5::jsonb, '[]'::jsonb),
@@ -349,7 +352,8 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 			COALESCE($10::jsonb, '[]'::jsonb),
 			COALESCE($11::jsonb, '[]'::jsonb),
 			COALESCE($12::jsonb, '{}'::jsonb),
-			COALESCE($13::jsonb, '{}'::jsonb)
+			COALESCE($13::jsonb, '{}'::jsonb),
+			COALESCE($14::jsonb, '[]'::jsonb)
 		)
 		ON CONFLICT (host_id) DO UPDATE SET
 			collected_at = EXCLUDED.collected_at,
@@ -363,12 +367,13 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 			nginx_sites_json = CASE WHEN $10::jsonb IS NOT NULL THEN $10::jsonb ELSE host_inventory_snapshots.nginx_sites_json END,
 			ssh_keys_json = CASE WHEN $11::jsonb IS NOT NULL THEN $11::jsonb ELSE host_inventory_snapshots.ssh_keys_json END,
 			ssh_policy_json = CASE WHEN $12::jsonb IS NOT NULL THEN $12::jsonb ELSE host_inventory_snapshots.ssh_policy_json END,
-			collector_status_json = CASE WHEN $13::jsonb IS NOT NULL THEN $13::jsonb ELSE host_inventory_snapshots.collector_status_json END
+			collector_status_json = CASE WHEN $13::jsonb IS NOT NULL THEN $13::jsonb ELSE host_inventory_snapshots.collector_status_json END,
+			processes_json = CASE WHEN $14::jsonb IS NOT NULL THEN $14::jsonb ELSE host_inventory_snapshots.processes_json END
 	`,
 		params.HostID, collectedAt, now, params.Digest,
 		disksJSON, systemdJSON, dockerJSON,
 		portsJSON, fwJSON, nginxJSON,
-		sshKeysJSON, sshPolicyJSON, collectorStatusJSON,
+		sshKeysJSON, sshPolicyJSON, collectorStatusJSON, processesJSON,
 	)
 	if err != nil {
 		return IngestReportResult{}, fmt.Errorf("upsert inventory snapshot: %w", err)
@@ -831,18 +836,19 @@ func (s *PGStore) GetHostDetail(ctx context.Context, hostID string, now time.Tim
 	var (
 		disksRaw, systemdRaw, dockerRaw, portsRaw                  []byte
 		fwRaw, nginxRaw, sshKeysRaw, sshPolicyRaw, collectorStRaw []byte
+		processesRaw                                               []byte
 	)
 	err = s.pool.QueryRow(ctx, `
 		SELECT
 			disks_json, systemd_units_json, docker_containers_json,
 			listening_ports_json, firewall_rules_json, nginx_sites_json,
-			ssh_keys_json, ssh_policy_json, collector_status_json
+			ssh_keys_json, ssh_policy_json, collector_status_json, processes_json
 		FROM host_inventory_snapshots
 		WHERE host_id = $1
 	`, hostID).Scan(
 		&disksRaw, &systemdRaw, &dockerRaw,
 		&portsRaw, &fwRaw, &nginxRaw,
-		&sshKeysRaw, &sshPolicyRaw, &collectorStRaw,
+		&sshKeysRaw, &sshPolicyRaw, &collectorStRaw, &processesRaw,
 	)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("query inventory snapshot: %w", err)
@@ -883,6 +889,10 @@ func (s *PGStore) GetHostDetail(ctx context.Context, hostID string, now time.Tim
 		var collectorStatuses map[string]protocol.CollectorState
 		if len(collectorStRaw) > 0 && json.Unmarshal(collectorStRaw, &collectorStatuses) == nil && len(collectorStatuses) > 0 {
 			bundle.CollectorStatuses = collectorStatuses
+		}
+		var procs []protocol.ProbeProcess
+		if len(processesRaw) > 0 && json.Unmarshal(processesRaw, &procs) == nil && len(procs) > 0 {
+			bundle.Processes = ConvertProbeProcesses(procs)
 		}
 	}
 
@@ -1444,10 +1454,13 @@ func (s *PGStore) ListDomains(ctx context.Context, now time.Time) (protocol.Doma
 	}
 
 	domRows, err := s.pool.Query(ctx, `
-		SELECT id, domain, registrar, auto_renew, registered_at, expires_at,
-		       nameservers_json, dnssec, status, owner_note
-		FROM registered_domains
-		ORDER BY domain ASC
+		SELECT d.id, d.domain, d.registrar, d.auto_renew, d.registered_at, d.expires_at,
+		       d.nameservers_json, d.dnssec, d.status, d.owner_note,
+		       d.provider, d.provider_zone_id, d.provider_account_id, d.provider_account_name,
+		       d.last_synced_at, d.sync_error,
+		       (SELECT COUNT(*) FROM domain_dns_records r WHERE r.registered_domain_id = d.id) AS record_count
+		FROM registered_domains d
+		ORDER BY d.domain ASC
 	`)
 	if err != nil {
 		return payload, fmt.Errorf("list registered domains: %w", err)
@@ -1459,16 +1472,20 @@ func (s *PGStore) ListDomains(ctx context.Context, now time.Time) (protocol.Doma
 			d            protocol.RegisteredDomain
 			registeredAt *time.Time
 			expiresAt    *time.Time
+			lastSyncedAt *time.Time
 			nsRaw        []byte
 		)
 		if err := domRows.Scan(
 			&d.ID, &d.Domain, &d.Registrar, &d.AutoRenew, &registeredAt, &expiresAt,
 			&nsRaw, &d.DNSSEC, &d.Status, &d.OwnerNote,
+			&d.Provider, &d.ProviderZoneID, &d.ProviderAccountID, &d.ProviderAccountName,
+			&lastSyncedAt, &d.SyncError, &d.RecordCount,
 		); err != nil {
 			return payload, fmt.Errorf("scan registered domain: %w", err)
 		}
 		d.RegisteredAt = formatTimestamp(registeredAt)
 		d.ExpiresAt = formatTimestamp(expiresAt)
+		d.LastSyncedAt = formatTimestamp(lastSyncedAt)
 		if expiresAt != nil {
 			d.DaysUntilExpiry = int(math.Floor(expiresAt.Sub(now).Hours() / 24.0))
 		}
@@ -1763,6 +1780,8 @@ func (s *PGStore) ApplyDiscoveryPlan(ctx context.Context, hostID string, plan Di
 				nameservers_json, dnssec, status, owner_note, source, created_at, updated_at
 			) VALUES ($1, $2, $3, $4, NULL, NULL, $5::jsonb, $6, $7, $8, 'discovered', $9, $9)
 			ON CONFLICT (domain) DO UPDATE SET
+				registrar = CASE WHEN registered_domains.registrar LIKE '待接入（%' THEN '' ELSE registered_domains.registrar END,
+				owner_note = CASE WHEN registered_domains.owner_note LIKE '由主宿主机 Nginx 站点自动发现%' THEN '' ELSE registered_domains.owner_note END,
 				updated_at = EXCLUDED.updated_at
 			RETURNING id
 		`, dom.ID, dom.Domain, dom.Registrar, dom.AutoRenew, string(nsJSON), dom.DNSSEC, status, dom.OwnerNote, ts).Scan(&actualID)
@@ -2360,4 +2379,698 @@ func (s *PGStore) UpsertPluginSettings(ctx context.Context, rec PluginSettingsRe
 	}
 
 	return s.GetPluginSettings(ctx, rec.PluginID)
+}
+
+// ============================================================================
+// Authoritative DNS Provider Domains, Records & Endpoint Probes
+// ============================================================================
+
+func (s *PGStore) GetRegisteredDomain(ctx context.Context, domainID string, now time.Time) (*protocol.RegisteredDomain, error) {
+	var (
+		d            protocol.RegisteredDomain
+		registeredAt *time.Time
+		expiresAt    *time.Time
+		lastSyncedAt *time.Time
+		nsRaw        []byte
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT d.id, d.domain, d.registrar, d.auto_renew, d.registered_at, d.expires_at,
+		       d.nameservers_json, d.dnssec, d.status, d.owner_note,
+		       d.provider, d.provider_zone_id, d.provider_account_id, d.provider_account_name,
+		       d.last_synced_at, d.sync_error,
+		       (SELECT COUNT(*) FROM domain_dns_records r WHERE r.registered_domain_id = d.id) AS record_count
+		FROM registered_domains d
+		WHERE d.id = $1
+	`, domainID).Scan(
+		&d.ID, &d.Domain, &d.Registrar, &d.AutoRenew, &registeredAt, &expiresAt,
+		&nsRaw, &d.DNSSEC, &d.Status, &d.OwnerNote,
+		&d.Provider, &d.ProviderZoneID, &d.ProviderAccountID, &d.ProviderAccountName,
+		&lastSyncedAt, &d.SyncError, &d.RecordCount,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get registered domain %s: %w", domainID, err)
+	}
+	d.RegisteredAt = formatTimestamp(registeredAt)
+	d.ExpiresAt = formatTimestamp(expiresAt)
+	d.LastSyncedAt = formatTimestamp(lastSyncedAt)
+	if expiresAt != nil {
+		d.DaysUntilExpiry = int(math.Floor(expiresAt.Sub(now).Hours() / 24.0))
+	}
+	d.Nameservers = []string{}
+	if len(nsRaw) > 0 {
+		_ = json.Unmarshal(nsRaw, &d.Nameservers)
+		if d.Nameservers == nil {
+			d.Nameservers = []string{}
+		}
+	}
+	return &d, nil
+}
+
+func (s *PGStore) UpsertSyncedDomain(ctx context.Context, in SyncedDomainUpsert, now time.Time) (*protocol.RegisteredDomain, error) {
+	domain := strings.ToLower(strings.TrimSpace(in.Domain))
+	if domain == "" {
+		return nil, fmt.Errorf("domain is required")
+	}
+	domID := "dom-" + slugify(domain)
+	ts := in.SyncedAt.UTC()
+	if ts.IsZero() {
+		ts = now.UTC()
+	}
+
+	nsJSON := "[]"
+	if len(in.Nameservers) > 0 {
+		if b, err := json.Marshal(in.Nameservers); err == nil {
+			nsJSON = string(b)
+		}
+	}
+
+	autoRenewInsert := false
+	if in.AutoRenew != nil {
+		autoRenewInsert = *in.AutoRenew
+	}
+	dnssecInsert := false
+	if in.DNSSEC != nil {
+		dnssecInsert = *in.DNSSEC
+	}
+	status := strings.TrimSpace(in.Status)
+	if status == "" {
+		status = "active"
+	}
+
+	var actualID string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO registered_domains (
+			id, domain, registrar, auto_renew, registered_at, expires_at,
+			nameservers_json, dnssec, status, owner_note, source,
+			provider, provider_zone_id, provider_account_id, provider_account_name,
+			last_synced_at, sync_error,
+			created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6,
+			$7::jsonb, $8, $9, '', 'discovered',
+			$10, $11, $17, $18,
+			$12, $13,
+			$12, $12
+		)
+		ON CONFLICT (domain) DO UPDATE SET
+			provider = CASE
+				WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider
+				WHEN $16 <> '' AND registered_domains.provider = $16
+				     AND ($19 = '' OR registered_domains.provider_account_id = '' OR registered_domains.provider_account_id = $19)
+					THEN ''
+				ELSE registered_domains.provider
+			END,
+			provider_zone_id = CASE
+				WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider_zone_id
+				WHEN $16 <> '' AND registered_domains.provider = $16
+				     AND ($19 = '' OR registered_domains.provider_account_id = '' OR registered_domains.provider_account_id = $19)
+					THEN ''
+				ELSE registered_domains.provider_zone_id
+			END,
+			provider_account_id = CASE
+				WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider_account_id
+				WHEN $16 <> '' AND registered_domains.provider = $16
+				     AND ($19 = '' OR registered_domains.provider_account_id = '' OR registered_domains.provider_account_id = $19)
+					THEN ''
+				ELSE registered_domains.provider_account_id
+			END,
+			provider_account_name = CASE
+				WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider_account_name
+				WHEN $16 <> '' AND registered_domains.provider = $16
+				     AND ($19 = '' OR registered_domains.provider_account_id = '' OR registered_domains.provider_account_id = $19)
+					THEN ''
+				ELSE registered_domains.provider_account_name
+			END,
+			registrar = CASE
+				WHEN EXCLUDED.registrar IN ('', 'Cloudflare DNS', '阿里云 DNS')
+				     AND registered_domains.registrar NOT IN ('', 'Cloudflare DNS', '阿里云 DNS')
+				     AND registered_domains.registrar NOT LIKE '待接入（%'
+					THEN registered_domains.registrar
+				WHEN EXCLUDED.registrar <> '' THEN EXCLUDED.registrar
+				WHEN registered_domains.registrar LIKE '待接入（%' THEN ''
+				ELSE registered_domains.registrar
+			END,
+			owner_note = CASE
+				WHEN registered_domains.owner_note LIKE '由主宿主机 Nginx 站点自动发现%' THEN ''
+				ELSE registered_domains.owner_note
+			END,
+			auto_renew = COALESCE($14::boolean, registered_domains.auto_renew),
+			registered_at = COALESCE(EXCLUDED.registered_at, registered_domains.registered_at),
+			expires_at = COALESCE(EXCLUDED.expires_at, registered_domains.expires_at),
+			nameservers_json = CASE WHEN EXCLUDED.nameservers_json <> '[]'::jsonb THEN EXCLUDED.nameservers_json ELSE registered_domains.nameservers_json END,
+			dnssec = COALESCE($15::boolean, registered_domains.dnssec),
+			status = EXCLUDED.status,
+			last_synced_at = EXCLUDED.last_synced_at,
+			sync_error = EXCLUDED.sync_error,
+			updated_at = EXCLUDED.updated_at
+		RETURNING id
+	`,
+		domID, domain, strings.TrimSpace(in.Registrar), autoRenewInsert, in.RegisteredAt, in.ExpiresAt,
+		nsJSON, dnssecInsert, status,
+		strings.TrimSpace(in.Provider), strings.TrimSpace(in.ProviderZoneID), ts, strings.TrimSpace(in.SyncError),
+		in.AutoRenew, in.DNSSEC, strings.TrimSpace(in.ClearProvider),
+		strings.TrimSpace(in.ProviderAccountID), strings.TrimSpace(in.ProviderAccountName), strings.TrimSpace(in.ClearAccountID),
+	).Scan(&actualID)
+	if err != nil {
+		return nil, fmt.Errorf("upsert synced domain %s: %w", domain, err)
+	}
+
+	return s.GetRegisteredDomain(ctx, actualID, now)
+}
+
+func (s *PGStore) ReplaceDomainDNSRecords(
+	ctx context.Context,
+	domainID, provider string,
+	records []protocol.DNSRecord,
+	syncedAt time.Time,
+) (int, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("begin replace dns records tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ts := syncedAt.UTC()
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM domain_dns_records
+		WHERE registered_domain_id = $1 AND provider = $2
+	`, domainID, provider); err != nil {
+		return 0, fmt.Errorf("clear old dns records for %s: %w", domainID, err)
+	}
+
+	for _, rec := range records {
+		id := strings.TrimSpace(rec.ID)
+		if id == "" {
+			id = fmt.Sprintf("dnsrec-%s-%s", provider, slugify(rec.ProviderRecordID))
+		}
+		rr := strings.TrimSpace(rec.RR)
+		if rr == "" {
+			rr = "@"
+		}
+		st := strings.TrimSpace(rec.Status)
+		if st == "" {
+			st = "active"
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO domain_dns_records (
+				id, registered_domain_id, provider, provider_record_id,
+				fqdn, rr, record_type, content, ttl, proxied, priority,
+				line, status, remark, synced_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			ON CONFLICT (registered_domain_id, provider, provider_record_id) DO UPDATE SET
+				fqdn = EXCLUDED.fqdn,
+				rr = EXCLUDED.rr,
+				record_type = EXCLUDED.record_type,
+				content = EXCLUDED.content,
+				ttl = EXCLUDED.ttl,
+				proxied = EXCLUDED.proxied,
+				priority = EXCLUDED.priority,
+				line = EXCLUDED.line,
+				status = EXCLUDED.status,
+				remark = EXCLUDED.remark,
+				synced_at = EXCLUDED.synced_at
+		`,
+			id, domainID, provider, rec.ProviderRecordID,
+			strings.ToLower(strings.TrimSpace(rec.FQDN)), rr, strings.ToUpper(strings.TrimSpace(rec.Type)),
+			strings.TrimSpace(rec.Content), rec.TTL, rec.Proxied, rec.Priority,
+			strings.TrimSpace(rec.Line), st, strings.TrimSpace(rec.Remark), ts,
+		)
+		if err != nil {
+			return 0, fmt.Errorf("insert dns record %s: %w", rec.FQDN, err)
+		}
+	}
+
+	// Authoritative endpoint alignment: update existing hostname_endpoints belonging
+	// to this domain when an authoritative A/AAAA/CNAME record matches ep.FQDN.
+	authMap := buildAuthoritativeEndpointMap(records)
+	endpointsUpdated := 0
+	if len(authMap) > 0 {
+		epRows, err := tx.Query(ctx, `
+			SELECT id, fqdn, record_type, expected_value
+			FROM hostname_endpoints
+			WHERE registered_domain_id = $1
+		`, domainID)
+		if err != nil {
+			return 0, fmt.Errorf("query endpoints for alignment %s: %w", domainID, err)
+		}
+		type epPatch struct {
+			id      string
+			recType string
+			val     string
+		}
+		var patches []epPatch
+		for epRows.Next() {
+			var id, fqdn, curType, curVal string
+			if err := epRows.Scan(&id, &fqdn, &curType, &curVal); err == nil {
+				key := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
+				if auth, ok := authMap[key]; ok {
+					if curType != auth.recType || curVal != auth.value {
+						patches = append(patches, epPatch{id: id, recType: auth.recType, val: auth.value})
+					}
+				}
+			}
+		}
+		epRows.Close()
+
+		for _, p := range patches {
+			if _, err := tx.Exec(ctx, `
+				UPDATE hostname_endpoints
+				SET record_type = $2, expected_value = $3, updated_at = $4
+				WHERE id = $1
+			`, p.id, p.recType, p.val, ts); err != nil {
+				return 0, fmt.Errorf("align hostname endpoint %s: %w", p.id, err)
+			}
+			endpointsUpdated++
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit replace dns records: %w", err)
+	}
+	return endpointsUpdated, nil
+}
+
+func (s *PGStore) ListDomainDNSRecords(ctx context.Context, domainID string) ([]protocol.DNSRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, registered_domain_id, provider, provider_record_id,
+		       fqdn, rr, record_type, content, ttl, proxied, priority,
+		       line, status, remark, synced_at
+		FROM domain_dns_records
+		WHERE registered_domain_id = $1
+		ORDER BY record_type ASC, fqdn ASC, id ASC
+	`, domainID)
+	if err != nil {
+		return nil, fmt.Errorf("list dns records for %s: %w", domainID, err)
+	}
+	defer rows.Close()
+
+	out := []protocol.DNSRecord{}
+	for rows.Next() {
+		var (
+			rec      protocol.DNSRecord
+			syncedAt time.Time
+		)
+		if err := rows.Scan(
+			&rec.ID, &rec.RegisteredDomainID, &rec.Provider, &rec.ProviderRecordID,
+			&rec.FQDN, &rec.RR, &rec.Type, &rec.Content, &rec.TTL, &rec.Proxied, &rec.Priority,
+			&rec.Line, &rec.Status, &rec.Remark, &syncedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan dns record: %w", err)
+		}
+		rec.SyncedAt = syncedAt.UTC().Format(time.RFC3339)
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PGStore) GetDomainDNSRecord(ctx context.Context, domainID, recordID string) (*protocol.DNSRecord, error) {
+	var (
+		rec      protocol.DNSRecord
+		syncedAt time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, registered_domain_id, provider, provider_record_id,
+		       fqdn, rr, record_type, content, ttl, proxied, priority,
+		       line, status, remark, synced_at
+		FROM domain_dns_records
+		WHERE registered_domain_id = $1 AND (id = $2 OR provider_record_id = $2)
+		LIMIT 1
+	`, domainID, recordID).Scan(
+		&rec.ID, &rec.RegisteredDomainID, &rec.Provider, &rec.ProviderRecordID,
+		&rec.FQDN, &rec.RR, &rec.Type, &rec.Content, &rec.TTL, &rec.Proxied, &rec.Priority,
+		&rec.Line, &rec.Status, &rec.Remark, &syncedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get dns record %s/%s: %w", domainID, recordID, err)
+	}
+	rec.SyncedAt = syncedAt.UTC().Format(time.RFC3339)
+	return &rec, nil
+}
+
+func (s *PGStore) UpsertDomainDNSRecord(ctx context.Context, rec protocol.DNSRecord, syncedAt time.Time) (*protocol.DNSRecord, error) {
+	id := strings.TrimSpace(rec.ID)
+	if id == "" {
+		id = fmt.Sprintf("dnsrec-%s-%s", rec.Provider, slugify(rec.ProviderRecordID))
+	}
+	rr := strings.TrimSpace(rec.RR)
+	if rr == "" {
+		rr = "@"
+	}
+	st := strings.TrimSpace(rec.Status)
+	if st == "" {
+		st = "active"
+	}
+	ts := syncedAt.UTC()
+	var savedID string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO domain_dns_records (
+			id, registered_domain_id, provider, provider_record_id,
+			fqdn, rr, record_type, content, ttl, proxied, priority,
+			line, status, remark, synced_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		ON CONFLICT (registered_domain_id, provider, provider_record_id) DO UPDATE SET
+			fqdn = EXCLUDED.fqdn,
+			rr = EXCLUDED.rr,
+			record_type = EXCLUDED.record_type,
+			content = EXCLUDED.content,
+			ttl = EXCLUDED.ttl,
+			proxied = EXCLUDED.proxied,
+			priority = EXCLUDED.priority,
+			line = EXCLUDED.line,
+			status = EXCLUDED.status,
+			remark = EXCLUDED.remark,
+			synced_at = EXCLUDED.synced_at
+		RETURNING id
+	`,
+		id, rec.RegisteredDomainID, rec.Provider, rec.ProviderRecordID,
+		strings.ToLower(strings.TrimSpace(rec.FQDN)), rr, strings.ToUpper(strings.TrimSpace(rec.Type)),
+		strings.TrimSpace(rec.Content), rec.TTL, rec.Proxied, rec.Priority,
+		strings.TrimSpace(rec.Line), st, strings.TrimSpace(rec.Remark), ts,
+	).Scan(&savedID)
+	if err != nil {
+		return nil, fmt.Errorf("upsert dns record %s: %w", rec.FQDN, err)
+	}
+	return s.GetDomainDNSRecord(ctx, rec.RegisteredDomainID, savedID)
+}
+
+func (s *PGStore) DeleteDomainDNSRecord(ctx context.Context, domainID, recordID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM domain_dns_records
+		WHERE registered_domain_id = $1 AND (id = $2 OR provider_record_id = $2)
+	`, domainID, recordID)
+	if err != nil {
+		return fmt.Errorf("delete dns record %s/%s: %w", domainID, recordID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PGStore) GetHostnameEndpoint(ctx context.Context, endpointID string, now time.Time) (*protocol.HostnameEndpoint, error) {
+	var (
+		ep           protocol.HostnameEndpoint
+		observedAt   *time.Time
+		tlsExpiresAt *time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+			e.id, e.fqdn, e.registered_domain_id, e.record_type, e.expected_value,
+			e.single_point_disclaimer, e.diagnostic_note,
+			COALESCE(e.linked_service_id, ''),
+			COALESCE(e.linked_host_id, ''),
+			COALESCE(e.linked_nginx_site_id, ''),
+			o.observed_value, COALESCE(o.dns_match, FALSE),
+			COALESCE(o.observed_from, ''), o.observed_at,
+			COALESCE(o.tls_status, 'none'), COALESCE(o.tls_issuer, ''),
+			o.tls_expires_at, o.tls_days_left, o.http_status, o.http_latency_ms,
+			COALESCE(o.endpoint_health, 'unknown')
+		FROM hostname_endpoints e
+		LEFT JOIN LATERAL (
+			SELECT observed_value, dns_match, observed_from, observed_at,
+			       tls_status, tls_issuer, tls_expires_at, tls_days_left,
+			       http_status, http_latency_ms, endpoint_health
+			FROM endpoint_observations obs
+			WHERE obs.endpoint_id = e.id
+			ORDER BY obs.observed_at DESC, obs.id DESC
+			LIMIT 1
+		) o ON TRUE
+		WHERE e.id = $1
+	`, endpointID).Scan(
+		&ep.ID, &ep.FQDN, &ep.RegisteredDomainID, &ep.RecordType, &ep.ExpectedValue,
+		&ep.SinglePointDisclaimer, &ep.DiagnosticNote,
+		&ep.LinkedServiceID, &ep.LinkedHostID, &ep.LinkedNginxSiteID,
+		&ep.ObservedValue, &ep.DNSMatch,
+		&ep.ObservedFrom, &observedAt,
+		&ep.TLSStatus, &ep.TLSIssuer,
+		&tlsExpiresAt, &ep.TLSDaysLeft, &ep.HTTPStatus, &ep.HTTPLatencyMs,
+		&ep.EndpointHealth,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get hostname endpoint %s: %w", endpointID, err)
+	}
+	ep.ObservedAt = formatTimestamp(observedAt)
+	if tlsExpiresAt != nil {
+		s := tlsExpiresAt.UTC().Format(time.RFC3339)
+		ep.TLSExpiresAt = &s
+	}
+	return &ep, nil
+}
+
+func (s *PGStore) RecordEndpointObservation(ctx context.Context, obs EndpointProbeObservation, now time.Time) (*protocol.HostnameEndpoint, error) {
+	tlsStatus := strings.TrimSpace(obs.TLSStatus)
+	if tlsStatus == "" {
+		tlsStatus = "none"
+	}
+	health := strings.TrimSpace(obs.EndpointHealth)
+	if health == "" {
+		health = "unknown"
+	}
+	obsAt := obs.ObservedAt.UTC()
+	if obsAt.IsZero() {
+		obsAt = now.UTC()
+	}
+
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO endpoint_observations (
+			endpoint_id, observed_value, dns_match, observed_from, observed_at,
+			tls_status, tls_issuer, tls_expires_at, tls_days_left,
+			http_status, http_latency_ms, endpoint_health
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	`,
+		obs.EndpointID, obs.ObservedValue, obs.DNSMatch, obs.ObservedFrom, obsAt,
+		tlsStatus, obs.TLSIssuer, obs.TLSExpiresAt, obs.TLSDaysLeft,
+		obs.HTTPStatus, obs.HTTPLatencyMs, health,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert endpoint observation %s: %w", obs.EndpointID, err)
+	}
+	return s.GetHostnameEndpoint(ctx, obs.EndpointID, now)
+}
+
+// ============================================================================
+// Multi-Account DNS Provider Accounts (dns_provider_accounts)
+// ============================================================================
+
+func (s *PGStore) ListDNSProviderAccounts(ctx context.Context) ([]DNSProviderAccountRecord, map[string]int, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.id, a.provider, a.name, a.note, a.enabled,
+		       a.secrets_enc_json, a.secrets_masked_json,
+		       a.last_tested_at, a.last_test_ok, a.last_test_message,
+		       a.created_at, a.updated_at,
+		       (SELECT COUNT(*) FROM registered_domains d WHERE d.provider_account_id = a.id) AS domain_count
+		FROM dns_provider_accounts a
+		ORDER BY a.provider ASC, a.created_at ASC, a.id ASC
+	`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list dns provider accounts: %w", err)
+	}
+	defer rows.Close()
+
+	accounts := []DNSProviderAccountRecord{}
+	counts := make(map[string]int)
+	for rows.Next() {
+		var (
+			rec       DNSProviderAccountRecord
+			encRaw    []byte
+			maskedRaw []byte
+			domCount  int
+		)
+		if err := rows.Scan(
+			&rec.ID, &rec.Provider, &rec.Name, &rec.Note, &rec.Enabled,
+			&encRaw, &maskedRaw,
+			&rec.LastTestedAt, &rec.LastTestOK, &rec.LastTestMessage,
+			&rec.CreatedAt, &rec.UpdatedAt,
+			&domCount,
+		); err != nil {
+			return nil, nil, fmt.Errorf("scan dns provider account: %w", err)
+		}
+		rec.SecretsEnc = map[string]string{}
+		rec.SecretsMasked = map[string]string{}
+		if len(encRaw) > 0 {
+			_ = json.Unmarshal(encRaw, &rec.SecretsEnc)
+		}
+		if len(maskedRaw) > 0 {
+			_ = json.Unmarshal(maskedRaw, &rec.SecretsMasked)
+		}
+		accounts = append(accounts, rec)
+		counts[rec.ID] = domCount
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return accounts, counts, nil
+}
+
+func (s *PGStore) GetDNSProviderAccount(ctx context.Context, id string) (*DNSProviderAccountRecord, error) {
+	var (
+		rec       DNSProviderAccountRecord
+		encRaw    []byte
+		maskedRaw []byte
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, provider, name, note, enabled,
+		       secrets_enc_json, secrets_masked_json,
+		       last_tested_at, last_test_ok, last_test_message,
+		       created_at, updated_at
+		FROM dns_provider_accounts
+		WHERE id = $1
+	`, id).Scan(
+		&rec.ID, &rec.Provider, &rec.Name, &rec.Note, &rec.Enabled,
+		&encRaw, &maskedRaw,
+		&rec.LastTestedAt, &rec.LastTestOK, &rec.LastTestMessage,
+		&rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get dns provider account %s: %w", id, err)
+	}
+	rec.SecretsEnc = map[string]string{}
+	rec.SecretsMasked = map[string]string{}
+	if len(encRaw) > 0 {
+		_ = json.Unmarshal(encRaw, &rec.SecretsEnc)
+	}
+	if len(maskedRaw) > 0 {
+		_ = json.Unmarshal(maskedRaw, &rec.SecretsMasked)
+	}
+	return &rec, nil
+}
+
+func (s *PGStore) UpsertDNSProviderAccount(ctx context.Context, rec DNSProviderAccountRecord, now time.Time) (*DNSProviderAccountRecord, error) {
+	if rec.SecretsEnc == nil {
+		rec.SecretsEnc = map[string]string{}
+	}
+	if rec.SecretsMasked == nil {
+		rec.SecretsMasked = map[string]string{}
+	}
+	encBytes, err := json.Marshal(rec.SecretsEnc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal account secrets_enc_json: %w", err)
+	}
+	maskedBytes, err := json.Marshal(rec.SecretsMasked)
+	if err != nil {
+		return nil, fmt.Errorf("marshal account secrets_masked_json: %w", err)
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin upsert dns account tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ts := now.UTC()
+	_, err = tx.Exec(ctx, `
+		INSERT INTO dns_provider_accounts (
+			id, provider, name, note, enabled,
+			secrets_enc_json, secrets_masked_json,
+			created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $8)
+		ON CONFLICT (id) DO UPDATE SET
+			name = EXCLUDED.name,
+			note = EXCLUDED.note,
+			enabled = EXCLUDED.enabled,
+			secrets_enc_json = EXCLUDED.secrets_enc_json,
+			secrets_masked_json = EXCLUDED.secrets_masked_json,
+			updated_at = EXCLUDED.updated_at
+	`, rec.ID, strings.TrimSpace(rec.Provider), strings.TrimSpace(rec.Name), strings.TrimSpace(rec.Note), rec.Enabled, string(encBytes), string(maskedBytes), ts)
+	if err != nil {
+		return nil, fmt.Errorf("upsert dns provider account %s: %w", rec.ID, err)
+	}
+
+	// Propagate account rename to bound registered_domains.
+	if _, err := tx.Exec(ctx, `
+		UPDATE registered_domains
+		SET provider_account_name = $2, updated_at = $3
+		WHERE provider_account_id = $1
+	`, rec.ID, strings.TrimSpace(rec.Name), ts); err != nil {
+		return nil, fmt.Errorf("propagate account rename %s: %w", rec.ID, err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit upsert dns account: %w", err)
+	}
+	return s.GetDNSProviderAccount(ctx, rec.ID)
+}
+
+func (s *PGStore) UpdateDNSProviderAccountTestResult(ctx context.Context, id string, testedAt time.Time, ok bool, message string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE dns_provider_accounts
+		SET last_tested_at = $2, last_test_ok = $3, last_test_message = $4, updated_at = $2
+		WHERE id = $1
+	`, id, testedAt.UTC(), ok, strings.TrimSpace(message))
+	if err != nil {
+		return fmt.Errorf("update dns account test result %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *PGStore) DeleteDNSProviderAccount(ctx context.Context, id string, now time.Time) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin delete dns account tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var provider string
+	if err := tx.QueryRow(ctx, `SELECT provider FROM dns_provider_accounts WHERE id = $1`, id).Scan(&provider); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("lookup dns account %s: %w", id, err)
+	}
+
+	// Delete DNS records belonging to detached domains' provider without deleting registered_domains.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM domain_dns_records r
+		USING registered_domains d
+		WHERE r.registered_domain_id = d.id
+		  AND d.provider_account_id = $1
+		  AND r.provider = $2
+	`, id, provider); err != nil {
+		return fmt.Errorf("clear records for deleted account %s: %w", id, err)
+	}
+
+	ts := now.UTC()
+	if _, err := tx.Exec(ctx, `
+		UPDATE registered_domains
+		SET provider = '', provider_zone_id = '', provider_account_id = '', provider_account_name = '', updated_at = $2
+		WHERE provider_account_id = $1
+	`, id, ts); err != nil {
+		return fmt.Errorf("detach domains for deleted account %s: %w", id, err)
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM dns_provider_accounts WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("delete dns account %s: %w", id, err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit delete dns account: %w", err)
+	}
+	return nil
+}
+
+func (s *PGStore) BackfillLegacyDomainAccount(ctx context.Context, provider, accountID, accountName string, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE registered_domains
+		SET provider_account_id = $2, provider_account_name = $3, updated_at = $4
+		WHERE provider = $1 AND provider_account_id = ''
+	`, strings.TrimSpace(provider), strings.TrimSpace(accountID), strings.TrimSpace(accountName), now.UTC())
+	if err != nil {
+		return fmt.Errorf("backfill legacy domain account %s: %w", accountID, err)
+	}
+	return nil
 }

@@ -147,6 +147,28 @@ export function getHostRuntimeCategory(instances: DeploymentInstance[]): Service
   return 'standalone_pool'
 }
 
+export const PORT_PILL_CLASS =
+  'font-mono-num rounded border border-sky-200/90 bg-sky-50 px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/55 dark:text-sky-300'
+
+export function getRuntimePillClass(
+  category: ServiceRuntimeCategory,
+  hasPool = false,
+): string {
+  switch (category) {
+    case 'compose':
+      return 'border-blue-200/90 bg-blue-50 text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/55 dark:text-blue-300'
+    case 'bt':
+      return 'border-violet-200/90 bg-violet-50 text-violet-700 dark:border-violet-800/70 dark:bg-violet-950/55 dark:text-violet-300'
+    case 'systemd':
+      return 'border-amber-200/90 bg-amber-50 text-amber-700 dark:border-amber-800/70 dark:bg-amber-950/55 dark:text-amber-300'
+    default:
+      if (hasPool) {
+        return 'border-cyan-200/90 bg-cyan-50 text-cyan-700 dark:border-cyan-800/70 dark:bg-cyan-950/55 dark:text-cyan-300'
+      }
+      return 'border-indigo-200/90 bg-indigo-50 text-indigo-700 dark:border-indigo-800/70 dark:bg-indigo-950/55 dark:text-indigo-300'
+  }
+}
+
 export function getHostRuntimePill(instances: DeploymentInstance[]): string {
   const total = instances.length
   const running = instances.filter((i) => i.status === 'running').length

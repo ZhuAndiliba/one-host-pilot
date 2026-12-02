@@ -13,11 +13,22 @@ import type {
   BusinessService,
   DeploymentInstance,
   DiscoverySyncResponse,
+  DNSProviderAccountDTO,
+  DNSProviderAccountMutationResponse,
+  DNSProviderKind,
+  DNSRecord,
+  DNSRecordMutationResponse,
+  DomainDNSRecordsResponse,
   FirewallRule,
   HostDetailBundle,
+  HostProcess,
+  HostProcessDetail,
+  HostProcessListResponse,
   HostnameEndpoint,
+  NetworkLiveResponse,
   NginxSite,
   PendingKernelAction,
+  ProbeEndpointResponse,
   Project,
   RegisteredDomain,
   RegisterHostRequest,
@@ -25,10 +36,16 @@ import type {
   RotateCredentialResponse,
   ServerNode,
   SshKey,
+  SyncDomainsRequest,
+  SyncDomainsResponse,
+  TestDNSProvidersRequest,
+  TestDNSProvidersResponse,
   TestHostSSHRequest,
   UnmappedHostProcess,
   UpdateHostRequest,
   UpdatePluginSettingsRequest,
+  UpsertDNSProviderAccountRequest,
+  UpsertDNSRecordRequest,
   UpsertHostSSHConfigRequest,
 } from '@/types/domain'
 
@@ -45,6 +62,8 @@ const services = ref<BusinessService[]>([])
 const unmappedHostProcesses = ref<UnmappedHostProcess[]>([])
 const registeredDomains = ref<RegisteredDomain[]>([])
 const hostnameEndpoints = ref<HostnameEndpoint[]>([])
+const dnsAccounts = ref<DNSProviderAccountDTO[]>([])
+const isLoadingDnsAccounts = ref<boolean>(false)
 const auditLogs = ref<AuditLogEntry[]>([])
 
 const pendingAction = ref<PendingKernelAction | null>(null)
@@ -56,11 +75,15 @@ const hasInitialized = ref<boolean>(false)
 const isLoading = ref<boolean>(false)
 const isRefreshing = ref<boolean>(false)
 const isDiscovering = ref<boolean>(false)
+const isSyncingDomains = ref<boolean>(false)
 const lastSyncedAt = ref<string | null>(null)
 const apiError = ref<string | null>(null)
 const loadingHostDetailIds = ref<Record<string, boolean>>({})
 const hostDetailErrors = ref<Record<string, string | null>>({})
 const activeHostDetailId = ref<string | null>(null)
+const domainRecordsByDomain = ref<Record<string, DomainDNSRecordsResponse>>({})
+const loadingDomainRecords = ref<Record<string, boolean>>({})
+const domainRecordsError = ref<Record<string, string | null>>({})
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let visibilityListenerAttached = false
@@ -217,11 +240,24 @@ async function refreshServices(): Promise<boolean> {
   }
 }
 
+async function refreshDnsAccounts(): Promise<boolean> {
+  isLoadingDnsAccounts.value = true
+  try {
+    dnsAccounts.value = await ohpApi.listDnsAccounts()
+    return true
+  } catch {
+    return false
+  } finally {
+    isLoadingDnsAccounts.value = false
+  }
+}
+
 async function refreshDomains(): Promise<boolean> {
   try {
     const payload = await ohpApi.listDomains()
     registeredDomains.value = payload.domains
     hostnameEndpoints.value = payload.endpoints
+    void refreshDnsAccounts()
     return true
   } catch {
     return false
@@ -268,6 +304,7 @@ async function refreshAll(options?: { silent?: boolean; hostId?: string }): Prom
     if (domainsRes.status === 'fulfilled') {
       registeredDomains.value = domainsRes.value.domains
       hostnameEndpoints.value = domainsRes.value.endpoints
+      void refreshDnsAccounts()
     } else if (!firstError) {
       firstError = domainsRes.reason instanceof Error ? domainsRes.reason.message : '域名资产拉取失败'
     }
@@ -641,7 +678,9 @@ function requestUfwAddRule(
   payload: {
     port: string
     proto: 'tcp' | 'udp' | 'any'
-    ruleAction: 'allow' | 'deny'
+    ruleAction: 'allow' | 'deny' | 'limit'
+    direction?: 'in' | 'out'
+    source?: string
     comment?: string
     onSuccess?: () => void
   },
@@ -651,34 +690,57 @@ function requestUfwAddRule(
 
   const port = payload.port.trim()
   const proto = payload.proto
+  const direction = payload.direction === 'out' ? 'out' : 'in'
+  const source = (payload.source ?? '').trim()
+  const isSpecificSource =
+    source !== '' &&
+    !['any', 'anywhere', 'anywhere (v6)', '0.0.0.0/0', '::/0'].includes(source.toLowerCase())
   const comment = (payload.comment ?? '').trim()
-  const isAllow = payload.ruleAction === 'allow'
-  const actionCode = isAllow ? 'ufw_allow' : 'ufw_deny'
+  const actionCode =
+    payload.ruleAction === 'allow'
+      ? 'ufw_allow'
+      : payload.ruleAction === 'limit'
+        ? 'ufw_limit'
+        : 'ufw_deny'
   const portSpec = proto === 'any' ? port : `${port}/${proto}`
-  const verbLabel = isAllow ? '放行' : '拒绝'
+  const verbLabel =
+    payload.ruleAction === 'allow' ? '放行' : payload.ruleAction === 'limit' ? '限速' : '拒绝'
+  const dirPrefix = direction === 'out' ? '出站 ' : ''
+  const srcSuffix = isSpecificSource ? ` · 来源 ${source}` : ''
   const targetLabel = comment ? `${portSpec} (${comment})` : portSpec
 
   const actionParams: Record<string, string> = {
     port,
     proto,
+    direction,
+  }
+  if (isSpecificSource) {
+    actionParams.source = source
   }
   if (comment) {
     actionParams.comment = comment
   }
 
+  let cmdPreview: string
+  if (isSpecificSource) {
+    cmdPreview = `ufw ${payload.ruleAction}${direction === 'out' ? ' out' : ''} from ${source} to any port ${port}${proto === 'any' ? '' : ` proto ${proto}`}${comment ? ` comment '${comment}'` : ''}`
+  } else {
+    cmdPreview = `ufw ${payload.ruleAction}${direction === 'out' ? ' out' : ''} ${portSpec}${comment ? ` comment '${comment}'` : ''}`
+  }
+
   requestConfirm({
-    title: `${verbLabel} UFW 端口 ${portSpec}`,
-    description: `在 ${host.name} (${host.id}) 上通过原生 UFW 添加${verbLabel}规则 ${portSpec}${comment ? `（备注：${comment}）` : ''}。`,
-    riskLevel: isAllow ? 'medium' : 'high',
+    title: `${verbLabel} UFW ${dirPrefix}端口 ${portSpec}`,
+    description: `在 ${host.name} (${host.id}) 上通过原生 UFW 添加${dirPrefix}${verbLabel}规则 ${portSpec}${srcSuffix}${comment ? `（备注：${comment}）` : ''}。`,
+    riskLevel: payload.ruleAction === 'deny' ? 'high' : 'medium',
     hostId,
     targetType: 'firewall',
     targetObjectId: portSpec,
     targetLabel,
     actionCode,
     confirmButtonText: `确认${verbLabel}端口`,
-    commandPreview: `ufw ${payload.ruleAction} ${portSpec}${comment ? ` comment '${comment}'` : ''}`,
+    commandPreview: cmdPreview,
     impactSummary:
-      '操作经 ohpd 内核闸门执行并写入审计日志（SSH 管理端口受防锁死保护）。规则变更后探针将在下一次 15 秒心跳同步最新规则表。',
+      '操作经 ohpd 内核闸门执行并写入审计日志（SSH 管理端口受防锁死保护）。规则变更后将立即同步最新状态。',
     execute: async () => {
       const ok = await executeHostAction({
         hostId,
@@ -705,12 +767,32 @@ function requestUfwDeleteRule(
   if (!host) return
 
   const cleanPortProto = rule.portProto.replace(/\s*\(v6\)\s*$/i, '').trim()
-  const ruleAction = rule.action === 'deny' ? 'deny' : 'allow'
+  const ruleAction =
+    rule.action === 'deny' ? 'deny' : rule.action === 'limit' ? 'limit' : 'allow'
+  const direction = rule.direction === 'out' ? 'out' : 'in'
+  const rawSource = (rule.source ?? '').trim()
+  const isSpecificSource =
+    rawSource !== '' &&
+    !['any', 'anywhere', 'anywhere (v6)', '0.0.0.0/0', '::/0'].includes(rawSource.toLowerCase())
   const targetLabel = rule.comment ? `${cleanPortProto} (${rule.comment})` : cleanPortProto
+
+  const actionParams: Record<string, string> = {
+    portProto: cleanPortProto,
+    ruleAction,
+    direction,
+  }
+  if (isSpecificSource) {
+    actionParams.source = rawSource
+  }
+
+  const [portOnly, protoOnly] = cleanPortProto.split('/')
+  const cmdPreview = isSpecificSource
+    ? `ufw --force delete ${ruleAction}${direction === 'out' ? ' out' : ''} from ${rawSource} to any port ${portOnly}${protoOnly ? ` proto ${protoOnly}` : ''}`
+    : `ufw --force delete ${ruleAction}${direction === 'out' ? ' out' : ''} ${cleanPortProto}`
 
   requestConfirm({
     title: `删除 UFW 规则 ${ruleAction} ${cleanPortProto}`,
-    description: `在 ${host.name} (${host.id}) 上删除原生 UFW 防火墙规则：${ruleAction} ${cleanPortProto}${rule.comment ? `（备注：${rule.comment}）` : ''}。`,
+    description: `在 ${host.name} (${host.id}) 上删除原生 UFW 防火墙规则：${direction.toUpperCase()} ${ruleAction} ${cleanPortProto}${isSpecificSource ? ` · 来源 ${rawSource}` : ''}${rule.comment ? `（备注：${rule.comment}）` : ''}。`,
     riskLevel: 'high',
     hostId,
     targetType: 'firewall',
@@ -718,9 +800,9 @@ function requestUfwDeleteRule(
     targetLabel,
     actionCode: 'ufw_delete',
     confirmButtonText: '确认删除规则',
-    commandPreview: `ufw --force delete ${ruleAction} ${cleanPortProto}`,
+    commandPreview: cmdPreview,
     impactSummary:
-      '删除放行规则可能导致对应端口的公网访问立即中断（SSH 管理端口受防锁死保护）。变更后探针将在下一次 15 秒心跳同步最新规则表。',
+      '删除放行或限速规则可能导致对应端口的访问立即中断（SSH 管理端口受防锁死保护）。变更后将立即同步规则表。',
     execute: async () => {
       const ok = await executeHostAction({
         hostId,
@@ -729,9 +811,186 @@ function requestUfwDeleteRule(
         targetLabel,
         actionCode: 'ufw_delete',
         actionLabel: `删除 UFW 规则 ${cleanPortProto}`,
+        params: actionParams,
+      })
+      if (ok) {
+        onSuccess?.()
+      }
+    },
+  })
+}
+
+function requestUfwServiceAction(
+  hostId: string,
+  verb: 'reload' | 'enable' | 'disable',
+  onSuccess?: () => void,
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  const sshPort = hostDetailById(hostId)?.sshPolicy?.port
+  const sshNote =
+    typeof sshPort === 'number' && sshPort > 0 && sshPort !== 22
+      ? `22/tcp 与 ${sshPort}/tcp`
+      : '22/tcp'
+
+  const metaMap: Record<
+    'reload' | 'enable' | 'disable',
+    {
+      title: string
+      description: string
+      risk: 'medium' | 'high'
+      buttonText: string
+      cmd: string
+      impact: string
+      actionLabel: string
+    }
+  > = {
+    reload: {
+      title: `重载 ${host.name} UFW 防火墙规则`,
+      description: `在 ${host.name} (${host.id}) 上重新加载 UFW 规则集，使最新配置生效。`,
+      risk: 'medium',
+      buttonText: '确认重载 UFW',
+      cmd: 'ufw reload',
+      impact: '重载会平滑刷新防火墙规则表，不会清除现有已保存规则，操作将写入审计日志。',
+      actionLabel: '重载 UFW 防火墙',
+    },
+    enable: {
+      title: `安全启用 ${host.name} UFW 防火墙`,
+      description: `在 ${host.name} (${host.id}) 上启用原生 UFW 防火墙。启用前内核将自动放行 SSH 管理端口（${sshNote}），防止服务器失联。`,
+      risk: 'high',
+      buttonText: '安全启用 UFW',
+      cmd: `ufw allow ${sshNote.replace(' 与 ', ' && ufw allow ')} && ufw --force enable`,
+      impact:
+        '启用后未在 UFW 放行列表中的入站端口将被拦截，请确认业务端口已添加到放行规则中（SSH 端口将由内核自动预放行）。',
+      actionLabel: '安全启用 UFW 防火墙',
+    },
+    disable: {
+      title: `停用 ${host.name} UFW 防火墙`,
+      description: `在 ${host.name} (${host.id}) 上停用原生 UFW 防火墙（所有未受其他防火墙拦截的监听端口将直接暴露）。`,
+      risk: 'high',
+      buttonText: '确认停用 UFW',
+      cmd: 'ufw disable',
+      impact: '停用防火墙将撤销全部 UFW 入站限制规则，仅保留云厂商安全组或外部防火墙保护。',
+      actionLabel: '停用 UFW 防火墙',
+    },
+  }
+
+  const meta = metaMap[verb]
+  const actionCode = `ufw_${verb}`
+
+  requestConfirm({
+    title: meta.title,
+    description: meta.description,
+    riskLevel: meta.risk,
+    hostId,
+    targetType: 'firewall',
+    targetObjectId: 'ufw',
+    targetLabel: `UFW (${host.id})`,
+    actionCode,
+    confirmButtonText: meta.buttonText,
+    commandPreview: meta.cmd,
+    impactSummary: meta.impact,
+    execute: async () => {
+      const ok = await executeHostAction({
+        hostId,
+        targetType: 'firewall',
+        targetObjectId: 'ufw',
+        targetLabel: `UFW (${host.id})`,
+        actionCode,
+        actionLabel: meta.actionLabel,
+      })
+      if (ok) {
+        onSuccess?.()
+      }
+    },
+  })
+}
+
+async function getHostProcesses(hostId: string): Promise<HostProcessListResponse> {
+  return ohpApi.getHostProcesses(hostId)
+}
+
+async function inspectHostProcess(hostId: string, pid: number): Promise<HostProcessDetail> {
+  return ohpApi.inspectHostProcess(hostId, pid)
+}
+
+async function getHostLiveNetwork(hostId: string): Promise<NetworkLiveResponse> {
+  return ohpApi.getHostLiveNetwork(hostId)
+}
+
+function requestProcessSignal(
+  hostId: string,
+  proc: HostProcess,
+  signal: 'hup' | 'term' | 'kill',
+  onSuccess?: () => void,
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  const metaMap: Record<
+    'hup' | 'term' | 'kill',
+    {
+      sig: string
+      label: string
+      risk: 'medium' | 'high'
+      impact: string
+      buttonText: string
+    }
+  > = {
+    hup: {
+      sig: 'SIGHUP',
+      label: '发送重载信号 (SIGHUP)',
+      risk: 'medium',
+      buttonText: '确认发送 SIGHUP',
+      impact:
+        '向目标进程发送 SIGHUP 信号（常用于 nginx / sshd 等守护进程平滑重载配置；部分未捕获 SIGHUP 的普通进程可能会退出）。执行前内核会二次核对 PID 与进程名一致。',
+    },
+    term: {
+      sig: 'SIGTERM',
+      label: '优雅终止进程 (SIGTERM)',
+      risk: 'high',
+      buttonText: '确认优雅终止',
+      impact:
+        '发送 SIGTERM (15) 信号，允许进程清理连接与落盘数据后正常退出。若该进程由 systemd 或 Docker 托管，可能会被自动拉起。执行前内核会校验进程名防止 PID 复用误杀。',
+    },
+    kill: {
+      sig: 'SIGKILL',
+      label: '强制结束进程 (SIGKILL)',
+      risk: 'high',
+      buttonText: '确认强制结束',
+      impact:
+        '发送 SIGKILL (9) 信号立即由内核强行销毁进程，进程无法执行清理逻辑，可能导致未落盘数据丢失或连接中断。仅建议用于无响应或僵死进程。',
+    },
+  }
+
+  const meta = metaMap[signal]
+  const actionCode = `process_${signal}`
+  const targetLabel = `${proc.name} (PID ${proc.pid})`
+
+  requestConfirm({
+    title: `${meta.label} · ${targetLabel}`,
+    description: `将在 ${host.name} (${host.id}) 上对用户 ${proc.user} 的进程 ${proc.name} (PID ${proc.pid}) 执行 ${meta.sig}。`,
+    riskLevel: meta.risk,
+    hostId,
+    targetType: 'process',
+    targetObjectId: String(proc.pid),
+    targetLabel,
+    actionCode,
+    confirmButtonText: meta.buttonText,
+    commandPreview: `kill -s ${signal.toUpperCase()} ${proc.pid}  # ${proc.name}`,
+    impactSummary: meta.impact,
+    execute: async () => {
+      const ok = await executeHostAction({
+        hostId,
+        targetType: 'process',
+        targetObjectId: String(proc.pid),
+        targetLabel,
+        actionCode,
+        actionLabel: `${meta.label} ${targetLabel}`,
         params: {
-          portProto: cleanPortProto,
-          ruleAction,
+          pid: String(proc.pid),
+          processName: proc.name,
         },
       })
       if (ok) {
@@ -1736,7 +1995,365 @@ async function savePluginSettings(
 }
 
 /* ============================================================================
- * 辅助交互（兼容服务备注、单点刷新与异常本地已阅标记）
+ * 域名商（Cloudflare / 阿里云）同步、权威 DNS 解析记录 CRUD 与单点探活
+ * ========================================================================== */
+
+function buildRecordFqdn(rr: string, rootDomain: string): string {
+  const cleanRR = rr.trim().replace(/\.$/, '')
+  const cleanRoot = rootDomain.trim().replace(/\.$/, '')
+  if (!cleanRR || cleanRR === '@' || cleanRR.toLowerCase() === cleanRoot.toLowerCase()) {
+    return cleanRoot
+  }
+  if (cleanRR.toLowerCase().endsWith(`.${cleanRoot.toLowerCase()}`)) {
+    return cleanRR
+  }
+  return `${cleanRR}.${cleanRoot}`
+}
+
+function formatProviderName(provider?: DNSProviderKind | string): string {
+  if (provider === 'cloudflare') return 'Cloudflare'
+  if (provider === 'aliyun') return '阿里云'
+  return provider || '域名商'
+}
+
+async function createDnsAccount(
+  payload: Omit<UpsertDNSProviderAccountRequest, 'actor'>,
+): Promise<DNSProviderAccountMutationResponse> {
+  const resp = await ohpApi.createDnsAccount({
+    ...payload,
+    actor: DEFAULT_ACTOR,
+  })
+  if (resp.auditLog) {
+    upsertAuditLogLocal(resp.auditLog)
+  }
+  await refreshDnsAccounts()
+  void refreshAuditLogs()
+  setFeedback('success', resp.message || `已添加账号「${payload.name}」`)
+  return resp
+}
+
+async function updateDnsAccount(
+  accountId: string,
+  payload: Omit<UpsertDNSProviderAccountRequest, 'actor'>,
+): Promise<DNSProviderAccountMutationResponse> {
+  const resp = await ohpApi.updateDnsAccount(accountId, {
+    ...payload,
+    actor: DEFAULT_ACTOR,
+  })
+  if (resp.auditLog) {
+    upsertAuditLogLocal(resp.auditLog)
+  }
+  await Promise.all([refreshDnsAccounts(), refreshDomains()])
+  void refreshAuditLogs()
+  setFeedback('success', resp.message || `已更新账号「${payload.name}」`)
+  return resp
+}
+
+async function testDnsAccount(
+  accountId: string,
+  payload?: TestDNSProvidersRequest,
+): Promise<TestDNSProvidersResponse> {
+  const resp = await ohpApi.testDnsAccount(accountId, payload)
+  void refreshDnsAccounts()
+  return resp
+}
+
+function requestDeleteDnsAccount(
+  acct: DNSProviderAccountDTO,
+  onDone?: (resp: DNSProviderAccountMutationResponse) => void,
+): void {
+  const providerLabel = formatProviderName(acct.provider)
+  requestConfirm({
+    title: `删除域名商账号 · ${acct.name}`,
+    description: `将移除 ${providerLabel} 账号「${acct.name}」及其加密凭据。`,
+    riskLevel: 'high',
+    hostId: 'global',
+    targetType: 'domain',
+    targetObjectId: acct.id,
+    targetLabel: `${acct.name} (${providerLabel})`,
+    actionCode: 'dns_account_delete',
+    confirmButtonText: '确认删除账号',
+    commandPreview: `DELETE /api/v1/domains/accounts/${acct.id} (${providerLabel}: ${acct.name})`,
+    impactSummary:
+      acct.domainCount > 0
+        ? `该账号当前关联 ${acct.domainCount} 个生效域名。删除后将解除绑定并清除缓存的权威解析记录，已录入的注册域本身会被保留，不影响真实公网解析。`
+        : '删除后仅移除该账号的加密凭据，不影响真实公网解析。',
+    execute: async () => {
+      try {
+        const resp = await ohpApi.deleteDnsAccount(acct.id, {
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+        await Promise.all([refreshDnsAccounts(), refreshDomains()])
+        void refreshAuditLogs()
+        setFeedback('success', resp.message || `已删除域名商账号「${acct.name}」`)
+        onDone?.(resp)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '删除域名商账号失败'
+        setFeedback('error', `删除账号失败：${msg}`)
+      }
+    },
+  })
+}
+
+async function testDnsProviders(
+  payload?: TestDNSProvidersRequest,
+): Promise<TestDNSProvidersResponse> {
+  return ohpApi.testDnsProviders(payload)
+}
+
+async function syncDomainsFromProviders(
+  opts?: Omit<SyncDomainsRequest, 'actor'>,
+): Promise<{
+  ok: boolean
+  resp?: SyncDomainsResponse
+  error?: string
+  needsConfig?: boolean
+}> {
+  if (isSyncingDomains.value) {
+    return { ok: false, error: '域名商同步正在进行中' }
+  }
+  isSyncingDomains.value = true
+  try {
+    const resp = await ohpApi.syncDomains({
+      provider: opts?.provider,
+      accountId: opts?.accountId,
+      domainId: opts?.domainId,
+      actor: DEFAULT_ACTOR,
+    })
+    if (resp.auditLog) {
+      upsertAuditLogLocal(resp.auditLog)
+    }
+    await Promise.all([refreshDomains(), refreshDnsAccounts()])
+    void refreshAuditLogs()
+    if (opts?.domainId) {
+      void fetchDomainRecords(opts.domainId, { silent: true })
+    }
+    const providersText =
+      resp.providersSynced.length > 0
+        ? resp.providersSynced.map((p) => formatProviderName(p)).join(' + ')
+        : '域名商'
+    const accountText =
+      typeof resp.accountsSynced === 'number' && resp.accountsSynced > 0
+        ? `${resp.accountsSynced} 个账号 · `
+        : ''
+    const summary = `已同步 ${providersText}（${accountText}${resp.domainsSynced} 域名 · ${resp.recordsSynced} 条解析 · 更新 ${resp.endpointsUpdated} 站点）`
+    const warningDetail = resp.warnings.length > 0 ? resp.warnings.join('\n') : undefined
+    setFeedback(resp.warnings.length > 0 ? 'warn' : 'success', summary, warningDetail)
+    return { ok: true, resp }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '同步域名商失败'
+    const needsConfig =
+      (err instanceof ApiError && err.status === 400 && /凭据|配置|未配置|账号/.test(msg)) ||
+      /尚未配置/.test(msg)
+    setFeedback('error', `同步域名商失败：${msg}`)
+    return { ok: false, error: msg, needsConfig }
+  } finally {
+    isSyncingDomains.value = false
+  }
+}
+
+async function fetchDomainRecords(
+  domainId: string,
+  opts?: { live?: boolean; silent?: boolean },
+): Promise<DomainDNSRecordsResponse | undefined> {
+  if (!domainId) return undefined
+  const silent = Boolean(opts?.silent)
+  if (!silent) {
+    loadingDomainRecords.value = { ...loadingDomainRecords.value, [domainId]: true }
+  }
+  try {
+    const res = await ohpApi.listDomainRecords(domainId, { live: opts?.live })
+    domainRecordsByDomain.value = {
+      ...domainRecordsByDomain.value,
+      [domainId]: res,
+    }
+    domainRecordsError.value = { ...domainRecordsError.value, [domainId]: null }
+    if (opts?.live) {
+      void refreshDomains()
+    }
+    return res
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '读取权威 DNS 解析记录失败'
+    domainRecordsError.value = { ...domainRecordsError.value, [domainId]: msg }
+    return undefined
+  } finally {
+    if (!silent) {
+      const next = { ...loadingDomainRecords.value }
+      delete next[domainId]
+      loadingDomainRecords.value = next
+    }
+  }
+}
+
+function getDomainRecordsResponse(domainId: string): DomainDNSRecordsResponse | undefined {
+  return domainRecordsByDomain.value[domainId]
+}
+
+function isLoadingDomainRecords(domainId: string): boolean {
+  return Boolean(loadingDomainRecords.value[domainId])
+}
+
+function getDomainRecordsError(domainId: string): string | null {
+  return domainRecordsError.value[domainId] ?? null
+}
+
+function requestCreateDnsRecord(
+  domain: RegisteredDomain,
+  input: Omit<UpsertDNSRecordRequest, 'actor' | 'viaConfirmation'>,
+  onDone?: (resp: DNSRecordMutationResponse) => void,
+): void {
+  const cleanRR = input.rr.trim() || '@'
+  const cleanType = input.type.trim().toUpperCase()
+  const cleanContent = input.content.trim()
+  const fqdn = buildRecordFqdn(cleanRR, domain.domain)
+  const providerLabel = formatProviderName(domain.provider)
+  const ttlText = domain.provider === 'cloudflare' && input.ttl === 1 ? '自动 (1)' : `${input.ttl}s`
+  const extraParts: string[] = [`TTL=${ttlText}`]
+  if (domain.provider === 'cloudflare' && typeof input.proxied === 'boolean') {
+    extraParts.push(input.proxied ? '代理开启 (Proxied)' : '仅 DNS (DNS Only)')
+  }
+  if (input.priority !== undefined && input.priority !== null) {
+    extraParts.push(`优先级=${input.priority}`)
+  }
+  if (domain.provider === 'aliyun' && input.line?.trim()) {
+    extraParts.push(`线路=${input.line.trim()}`)
+  }
+
+  requestConfirm({
+    title: `新增权威 DNS 记录 · ${fqdn}`,
+    description: `将通过 ${providerLabel} API 在「${domain.domain}」下新增一条 ${cleanType} 解析记录。`,
+    riskLevel: 'medium',
+    hostId: 'global',
+    targetType: 'domain',
+    targetObjectId: domain.id,
+    targetLabel: `${fqdn} (${cleanType})`,
+    actionCode: 'dns_record_create',
+    confirmButtonText: '确认新增解析记录',
+    commandPreview: `${providerLabel} DNS CREATE ${fqdn} ${cleanType} "${cleanContent}" (${extraParts.join(', ')})`,
+    impactSummary: `将在 ${providerLabel} 权威域名服务器立即创建记录：${fqdn} [${cleanType}] -> ${cleanContent}（${extraParts.join(' · ')}）。变更完成后同步本地缓存并写入审计日志。`,
+    execute: async () => {
+      try {
+        const resp = await ohpApi.createDnsRecord(domain.id, {
+          ...input,
+          rr: cleanRR,
+          type: cleanType,
+          content: cleanContent,
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+        setFeedback('success', resp.message || `已新增 DNS 记录：${fqdn} ${cleanType} -> ${cleanContent}`)
+        await Promise.all([fetchDomainRecords(domain.id, { silent: true }), refreshDomains()])
+        void refreshAuditLogs()
+        onDone?.(resp)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '新增 DNS 解析记录失败'
+        setFeedback('error', `新增 DNS 解析记录失败：${msg}`)
+      }
+    },
+  })
+}
+
+function requestUpdateDnsRecord(
+  domain: RegisteredDomain,
+  existing: DNSRecord,
+  input: Omit<UpsertDNSRecordRequest, 'actor' | 'viaConfirmation'>,
+  onDone?: (resp: DNSRecordMutationResponse) => void,
+): void {
+  const cleanRR = input.rr.trim() || '@'
+  const cleanType = input.type.trim().toUpperCase()
+  const cleanContent = input.content.trim()
+  const fqdn = buildRecordFqdn(cleanRR, domain.domain)
+  const providerLabel = formatProviderName(domain.provider)
+  const oldTtl = domain.provider === 'cloudflare' && existing.ttl === 1 ? '自动 (1)' : `${existing.ttl}s`
+  const newTtl = domain.provider === 'cloudflare' && input.ttl === 1 ? '自动 (1)' : `${input.ttl}s`
+
+  requestConfirm({
+    title: `修改权威 DNS 记录 · ${fqdn}`,
+    description: `将通过 ${providerLabel} API 更新「${domain.domain}」下的 ${cleanType} 解析记录，公网解析将随 TTL 逐步生效。`,
+    riskLevel: 'medium',
+    hostId: 'global',
+    targetType: 'domain',
+    targetObjectId: existing.id,
+    targetLabel: `${fqdn} (${cleanType})`,
+    actionCode: 'dns_record_update',
+    confirmButtonText: '确认修改解析记录',
+    commandPreview: `${providerLabel} DNS UPDATE ${fqdn} [${existing.type} -> ${cleanType}]\n  旧值: ${existing.content} (TTL ${oldTtl})\n  新值: ${cleanContent} (TTL ${newTtl})`,
+    impactSummary: `将把 ${fqdn}（${existing.type} -> ${cleanType}）的解析值由「${existing.content}」（TTL ${oldTtl}）修改为「${cleanContent}」（TTL ${newTtl}）。操作将记录修改前后对比至审计日志。`,
+    execute: async () => {
+      try {
+        const resp = await ohpApi.updateDnsRecord(domain.id, existing.id, {
+          ...input,
+          rr: cleanRR,
+          type: cleanType,
+          content: cleanContent,
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+        setFeedback('success', resp.message || `已更新 DNS 记录：${fqdn} ${cleanType} -> ${cleanContent}`)
+        await Promise.all([fetchDomainRecords(domain.id, { silent: true }), refreshDomains()])
+        void refreshAuditLogs()
+        onDone?.(resp)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '修改 DNS 解析记录失败'
+        setFeedback('error', `修改 DNS 解析记录失败：${msg}`)
+      }
+    },
+  })
+}
+
+function requestDeleteDnsRecord(
+  domain: RegisteredDomain,
+  existing: DNSRecord,
+  onDone?: (resp: DNSRecordMutationResponse) => void,
+): void {
+  const providerLabel = formatProviderName(domain.provider)
+  const ttlText = domain.provider === 'cloudflare' && existing.ttl === 1 ? '自动 (1)' : `${existing.ttl}s`
+
+  requestConfirm({
+    title: `删除权威 DNS 记录 · ${existing.fqdn}`,
+    description: `将通过 ${providerLabel} API 永久删除「${existing.fqdn}」的 ${existing.type} 解析记录，依赖该域名的流量或校验将立即受影响。`,
+    riskLevel: 'high',
+    hostId: 'global',
+    targetType: 'domain',
+    targetObjectId: existing.id,
+    targetLabel: `${existing.fqdn} (${existing.type})`,
+    actionCode: 'dns_record_delete',
+    confirmButtonText: '确认永久删除',
+    commandPreview: `${providerLabel} DNS DELETE ${existing.fqdn} ${existing.type} "${existing.content}" (TTL ${ttlText})`,
+    impactSummary: `高风险变更：将从 ${providerLabel} 权威 DNS 中删除 ${existing.fqdn} [${existing.type}] -> ${existing.content}（TTL ${ttlText}）。删除前的完整记录值会写入审计日志以便手动回滚。`,
+    execute: async () => {
+      try {
+        const resp = await ohpApi.deleteDnsRecord(domain.id, existing.id, {
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+        setFeedback('success', resp.message || `已删除 DNS 记录：${existing.fqdn} (${existing.type})`)
+        await Promise.all([fetchDomainRecords(domain.id, { silent: true }), refreshDomains()])
+        void refreshAuditLogs()
+        onDone?.(resp)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '删除 DNS 解析记录失败'
+        setFeedback('error', `删除 DNS 解析记录失败：${msg}`)
+      }
+    },
+  })
+}
+
+/* ============================================================================
+ * 辅助交互（兼容服务备注、实时单点探测与异常本地已阅标记）
  * ========================================================================== */
 
 function updateServiceNote(serviceId: string, note: string): void {
@@ -1746,13 +2363,34 @@ function updateServiceNote(serviceId: string, note: string): void {
   setFeedback('success', `已更新「${svc.name}」的当前会话备注。`)
 }
 
-function refreshEndpointObservation(endpointId: string): HostnameEndpoint | undefined {
-  const ep = endpointById(endpointId)
-  void refreshDomains()
-  if (ep) {
-    setFeedback('success', `已从控制面重新同步 ${ep.fqdn} 的最新观测数据。`)
+async function refreshEndpointObservation(
+  endpointId: string,
+): Promise<ProbeEndpointResponse | null> {
+  const existing = endpointById(endpointId)
+  try {
+    const resp = await ohpApi.probeEndpoint(endpointId)
+    if (resp.endpoint) {
+      const idx = hostnameEndpoints.value.findIndex((e) => e.id === resp.endpoint.id)
+      if (idx === -1) {
+        hostnameEndpoints.value = [...hostnameEndpoints.value, resp.endpoint]
+      } else {
+        hostnameEndpoints.value = [
+          ...hostnameEndpoints.value.slice(0, idx),
+          resp.endpoint,
+          ...hostnameEndpoints.value.slice(idx + 1),
+        ]
+      }
+    }
+    setFeedback(
+      resp.ok ? 'success' : 'warn',
+      resp.message || `已完成 ${resp.endpoint?.fqdn ?? existing?.fqdn ?? endpointId} 的控制面单点实时探测。`,
+    )
+    return resp
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '单点探测请求失败'
+    setFeedback('error', `探测 ${existing?.fqdn ?? endpointId} 失败：${msg}`)
+    return null
   }
-  return ep
 }
 
 function acknowledgeAnomaly(hostId: string, anomalyId: string): void {
@@ -1776,6 +2414,8 @@ export function useOpsStore() {
     unmappedHostProcesses,
     registeredDomains,
     hostnameEndpoints,
+    dnsAccounts,
+    isLoadingDnsAccounts,
     auditLogs,
     // 实时连接与同步状态
     dataMode,
@@ -1783,6 +2423,7 @@ export function useOpsStore() {
     isLoading,
     isRefreshing,
     isDiscovering,
+    isSyncingDomains,
     lastSyncedAt,
     apiError,
     activeHostDetailId,
@@ -1798,6 +2439,7 @@ export function useOpsStore() {
     refreshAuditLogs,
     refreshServices,
     refreshDomains,
+    refreshDnsAccounts,
     startPolling,
     stopPolling,
     setActiveHostDetailId,
@@ -1830,6 +2472,11 @@ export function useOpsStore() {
     requestToggleFirewallRule,
     requestUfwAddRule,
     requestUfwDeleteRule,
+    requestUfwServiceAction,
+    getHostProcesses,
+    inspectHostProcess,
+    getHostLiveNetwork,
+    requestProcessSignal,
     requestSystemdAction,
     getSystemdUnitFile,
     requestUpdateSystemdUnitFile,
@@ -1863,6 +2510,19 @@ export function useOpsStore() {
     requestRemoteInstallProbe,
     getPluginSettings,
     savePluginSettings,
+    createDnsAccount,
+    updateDnsAccount,
+    testDnsAccount,
+    requestDeleteDnsAccount,
+    testDnsProviders,
+    syncDomainsFromProviders,
+    fetchDomainRecords,
+    getDomainRecordsResponse,
+    isLoadingDomainRecords,
+    getDomainRecordsError,
+    requestCreateDnsRecord,
+    requestUpdateDnsRecord,
+    requestDeleteDnsRecord,
     updateServiceNote,
     refreshEndpointObservation,
     acknowledgeAnomaly,

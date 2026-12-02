@@ -313,13 +313,12 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
       </div>
     </div>
 
-    <!-- 关键原则说明：单实例异常但入口仍可用 -->
+    <!-- 单实例异常但入口仍可用 -->
     <div
       v-if="hasSplitStatusHighlight"
-      class="rounded-[5px] border border-[var(--ll-ok-border)] bg-status-ok-bg/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-ink-2"
+      class="rounded-[5px] border border-[var(--ll-ok-border)] bg-status-ok-bg/70 px-2.5 py-1.5 text-[11px] text-status-ok"
     >
-      <span class="font-medium text-status-ok">冗余兜底生效：</span>
-      虽然存在实例退出或失联，但健康实例仍在承接流量，外部入口检查保持可用——单个实例异常不等同于整项服务中断。
+      部分实例异常，入口仍可访问
     </div>
 
     <!-- 模块 A：入口检查（无公网入口时仅一行克制提示，不制造假超时大卡片） -->
@@ -629,7 +628,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
       </InkCard>
     </div>
 
-    <!-- 模块 C：运维备注（空备注时折叠为克制按钮，有内容或展开时编辑） -->
+    <!-- 备注 -->
     <div v-if="!noteExpanded" class="pt-1">
       <Button
         variant="ghost"
@@ -638,19 +637,19 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
         @click="noteExpanded = true"
       >
         <NotebookPen class="h-3.5 w-3.5" />
-        <span>添加服务交接与排障备注</span>
+        <span>添加备注</span>
       </Button>
     </div>
 
     <template v-else>
-      <InkDivider :seed="`svc-div-note-${service.id}`" label="运维备注" />
+      <InkDivider :seed="`svc-div-note-${service.id}`" label="备注" />
 
       <InkCard :seed="`svc-note-${service.id}`" padding="sm">
         <div class="flex flex-col gap-2">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 text-xs font-medium text-ink-2">
               <NotebookPen class="h-3.5 w-3.5 text-marker" />
-              <span class="font-hand text-[13px] font-semibold text-ink">服务交接与排障备注</span>
+              <span class="font-hand text-[13px] font-semibold text-ink">备注</span>
             </div>
             <span v-if="justSaved" class="inline-flex items-center gap-1 text-[11px] text-status-ok">
               <Check class="h-3 w-3" />
@@ -661,7 +660,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
           <textarea
             v-model="draftNote"
             rows="2"
-            placeholder="记录扩容计划、临时兜底策略或已知告警背景…"
+            placeholder="填写服务备注…"
             class="ll-ink-shadow-sm w-full resize-y rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper/75 px-2.5 py-1.5 text-xs leading-relaxed text-ink placeholder:text-ink-faint focus:border-[var(--ll-marker)] focus:outline-none"
           />
 

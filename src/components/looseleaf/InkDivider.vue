@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type HTMLAttributes } from 'vue'
 import { buildInkLinePath, type InkDensity, type InkSeed } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 export interface InkDividerProps {
   seed?: InkSeed
@@ -30,6 +30,7 @@ const hostRef = ref<HTMLElement | null>(null)
 const length = ref(props.orientation === 'horizontal' ? 320 : 28)
 
 let observer: ResizeObserver | null = null
+let rafId: number | null = null
 
 function updateLength(el: HTMLElement) {
   const rect = el.getBoundingClientRect()
@@ -39,27 +40,53 @@ function updateLength(el: HTMLElement) {
   }
 }
 
+function scheduleMeasure() {
+  if (hostRef.value) updateLength(hostRef.value)
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    if (hostRef.value) updateLength(hostRef.value)
+  })
+}
+
+function handleThemeSettled() {
+  if (isLooseleaf.value) {
+    scheduleMeasure()
+  }
+}
+
 onMounted(() => {
   if (!hostRef.value) return
-  updateLength(hostRef.value)
+  scheduleMeasure()
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(() => {
       if (hostRef.value) updateLength(hostRef.value)
     })
     observer.observe(hostRef.value)
   }
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 watch(isLooseleaf, async (active) => {
   if (active) {
     await nextTick()
-    if (hostRef.value) updateLength(hostRef.value)
+    scheduleMeasure()
   }
 })
 
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
+  if (typeof window !== 'undefined') {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 const strokeColor = computed(() => {

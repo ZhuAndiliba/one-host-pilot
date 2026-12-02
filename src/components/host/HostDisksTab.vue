@@ -455,15 +455,12 @@ function fmt1(v: number | null): string {
                 </div>
               </div>
 
-              <!-- 仅对非 FAT 的真正字段缺测显示提示 -->
               <div
                 v-if="hasUnexpectedMissingField(disk)"
-                class="flex items-start gap-1.5 rounded-md border border-dashed border-border bg-muted/40 px-2 py-1.5 text-[11px] text-ink-2"
+                class="flex items-center gap-1.5 rounded-md border border-dashed border-border bg-muted/40 px-2 py-1 text-[11px] text-ink-muted"
               >
-                <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warn" />
-                <span>
-                  该挂载点存在字段缺测（探针返回 <span class="font-mono-num">null</span>），面板按「缺测」原样呈现，绝不回填为 <span class="font-mono-num">0%</span>。
-                </span>
+                <AlertTriangle class="h-3 w-3 shrink-0 text-status-warn" />
+                <span>部分磁盘字段缺测</span>
               </div>
 
               <p

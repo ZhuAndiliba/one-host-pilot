@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	singlePointDisclaimerText = "单点观测（主宿主机），仅反映当前节点解析结果，不代表全网生效"
-	pendingRegistrarText      = "待接入（后续支持阿里云 / Cloudflare）"
+	singlePointDisclaimerText = "主控单点观测"
+	pendingRegistrarText      = ""
 	dnsLookupTimeout          = 2 * time.Second
 )
 
@@ -723,7 +723,7 @@ func BuildDiscoveryPlan(
 				Nameservers: []string{},
 				DNSSEC:      false,
 				Status:      "active",
-				OwnerNote:   "由主宿主机 Nginx 站点自动发现；接入域名商插件后可同步到期日与续费状态。",
+				OwnerNote:   "",
 			})
 		}
 

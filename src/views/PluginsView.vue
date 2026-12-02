@@ -4,35 +4,40 @@ import { useRouter } from 'vue-router'
 import {
   Activity,
   ArrowUpRight,
+  Boxes,
   Check,
+  Container,
   Copy,
   Cpu,
-  FileClock,
-  Info,
+  Globe,
   KeyRound,
-  Lock,
-  Palette,
-  PenTool,
+  Network,
   RotateCcw,
   Settings2,
-  ShieldCheck,
-  SlidersHorizontal,
+  Sparkles,
+  Waypoints,
 } from 'lucide-vue-next'
-import { InkBadge, InkCard, InkDivider } from '@/components/looseleaf'
+import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button, Switch } from '@/components/ui'
 import PluginSettingsSheet from '@/components/plugins/PluginSettingsSheet.vue'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
 import { formatAuditAction, formatFullLocalTime, formatTimeShort } from '@/components/host/hostFormat'
-import type { AuditResult, AuditTargetType, KernelInfoResponse, PluginId } from '@/types/domain'
+import type {
+  AuditResult,
+  AuditTargetType,
+  KernelInfoResponse,
+  PluginId,
+  ThemePreset,
+} from '@/types/domain'
 
 const router = useRouter()
 const pluginStore = usePluginStore()
 const opsStore = useOpsStore()
 const themeStore = useThemeStore()
 
-const isLooseleaf = themeStore.isLooseleaf
+const activeThemeChoice = themeStore.activeThemeChoice
 const auditFilter = ref<'all' | AuditResult>('all')
 
 const kernelInfo = ref<KernelInfoResponse | null>(null)
@@ -45,6 +50,90 @@ const editingPluginName = ref<string>('')
 
 const GLOBAL_CONFIGURABLE_PLUGINS = new Set<PluginId>(['claude', 'domains'])
 const HOST_SCOPED_PLUGINS = new Set<PluginId>(['bt-panel'])
+
+const THEME_SWATCHES: Array<{
+  id: ThemePreset | 'looseleaf'
+  name: string
+  subtitle: string
+  railBg: string
+  canvasBg: string
+  accent: string
+  cardBg: string
+  railBorder: string
+}> = [
+  {
+    id: 'console',
+    name: '深岩侧栏',
+    subtitle: '深色导航栏 · 钴蓝高亮',
+    railBg: '#0f172a',
+    canvasBg: '#eef2f7',
+    accent: '#2563eb',
+    cardBg: '#ffffff',
+    railBorder: '#1e293b',
+  },
+  {
+    id: 'teal',
+    name: '青绿科技',
+    subtitle: '明亮导航栏 · 青绿强调',
+    railBg: '#ffffff',
+    canvasBg: '#f0f5f4',
+    accent: '#0d9488',
+    cardBg: '#ffffff',
+    railBorder: '#d5e3e0',
+  },
+  {
+    id: 'looseleaf',
+    name: '纸墨手绘',
+    subtitle: '活页纸面 · 暖色墨线',
+    railBg: '#f5f0e6',
+    canvasBg: '#faf7f0',
+    accent: '#c4622d',
+    cardBg: '#fffdf8',
+    railBorder: '#d6ccb8',
+  },
+]
+
+const PLUGIN_VISUALS: Record<
+  string,
+  { icon: typeof Activity; tileClass: string }
+> = {
+  monitoring: {
+    icon: Activity,
+    tileClass: 'bg-blue-50 text-blue-600 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-400 dark:border-blue-800/60',
+  },
+  systemd: {
+    icon: Cpu,
+    tileClass: 'bg-amber-50 text-amber-600 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800/60',
+  },
+  docker: {
+    icon: Container,
+    tileClass: 'bg-sky-50 text-sky-600 border-sky-200/80 dark:bg-sky-950/60 dark:text-sky-400 dark:border-sky-800/60',
+  },
+  network: {
+    icon: Network,
+    tileClass: 'bg-emerald-50 text-emerald-600 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800/60',
+  },
+  nginx: {
+    icon: Waypoints,
+    tileClass: 'bg-teal-50 text-teal-600 border-teal-200/80 dark:bg-teal-950/60 dark:text-teal-400 dark:border-teal-800/60',
+  },
+  domains: {
+    icon: Globe,
+    tileClass: 'bg-orange-50 text-orange-600 border-orange-200/80 dark:bg-orange-950/60 dark:text-orange-400 dark:border-orange-800/60',
+  },
+  ssh: {
+    icon: KeyRound,
+    tileClass: 'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800/70 dark:text-slate-300 dark:border-slate-700/60',
+  },
+  claude: {
+    icon: Sparkles,
+    tileClass: 'bg-violet-50 text-violet-600 border-violet-200/80 dark:bg-violet-950/60 dark:text-violet-400 dark:border-violet-800/60',
+  },
+  'bt-panel': {
+    icon: Boxes,
+    tileClass: 'bg-purple-50 text-purple-600 border-purple-200/80 dark:bg-purple-950/60 dark:text-purple-400 dark:border-purple-800/60',
+  },
+}
 
 const kernelArchSummary = computed(() => {
   const artifacts = kernelInfo.value?.availableArtifacts ?? []
@@ -84,7 +173,7 @@ async function copyMasterPubkeyCommand() {
       copiedPubkey.value = false
     }, 2200)
   } catch {
-    opsStore.setFeedback('warn', '浏览器剪贴板受限，请在「主机设置」中手动复制公钥命令。')
+    opsStore.setFeedback('warn', '剪贴板不可用，请在主机设置中复制公钥命令。')
   }
 }
 
@@ -94,63 +183,21 @@ function openPluginSettings(id: PluginId, name: string) {
   settingsSheetOpen.value = true
 }
 
-const KERNEL_CAPABILITIES = [
-  {
-    id: 'identity',
-    title: '主机身份',
-    desc: '维护节点唯一 ID、系统信息与独立 ohp-probe 只读凭据标识',
-    icon: Cpu,
-  },
-  {
-    id: 'connection',
-    title: '探针连接',
-    desc: '心跳保活、采样内容变化判定（旧样本 / 断联 ≠ 恢复）',
-    icon: Activity,
-  },
-  {
-    id: 'permission',
-    title: '权限边界',
-    desc: '严格隔离只读采集、受控写操作与只读助手权限面',
-    icon: KeyRound,
-  },
-  {
-    id: 'confirm',
-    title: '二次确认',
-    desc: '所有高/中风险变更须经内核确认框并拦截断联节点写操作',
-    icon: ShieldCheck,
-  },
-  {
-    id: 'audit',
-    title: '操作审计',
-    desc: '插件开关、运维确认、拦截与备注修改全量写入审计流水',
-    icon: FileClock,
-  },
-  {
-    id: 'theme-engine',
-    title: '默认主题引擎（shadcn/ui）',
-    desc: '内核内置 Neutral/Zinc 现代默认外观，任何外观主题插件停用后自动回退至此基线',
-    icon: Palette,
-  },
-] as const
-
 const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   host: '主机',
+  process: '进程',
   systemd: 'systemd',
   docker: 'Docker',
   firewall: '防火墙',
   nginx: 'Nginx',
   ssh_key: 'SSH 公钥',
   service: '服务',
-  domain: '注册域',
-  endpoint: '入口',
+  domain: '域名',
+  endpoint: '站点',
   plugin: '插件',
   claude: 'Claude',
-  bt_panel: '宝塔面板',
+  bt_panel: '宝塔',
 }
-
-const appearancePlugins = computed(() =>
-  pluginStore.plugins.value.filter((p) => p.category === 'appearance'),
-)
 
 const functionalPlugins = computed(() =>
   pluginStore.plugins.value.filter((p) => p.category !== 'appearance'),
@@ -169,111 +216,46 @@ const blockedCount = computed(
   () => opsStore.auditLogs.value.filter((entry) => entry.result === 'blocked').length,
 )
 
-function formatTimestamp(iso: string): string {
-  return formatTimeShort(iso)
-}
-
 function goHostAudit(hostId: string) {
+  if (!hostId || hostId === 'global') return
   router.push({ path: `/hosts/${hostId}`, query: { tab: 'audit' } })
 }
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- Section 1: Immutable Microkernel -->
-    <section aria-labelledby="kernel-heading" class="space-y-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <h2 id="kernel-heading" class="font-hand text-[16px] font-semibold text-ink">
-            不可关闭的微内核
-          </h2>
-          <InkBadge status="accent" label="核心常驻" size="xs" />
+  <div class="mx-auto max-w-[1360px] space-y-5">
+    <!-- 顶部紧凑运行条 -->
+    <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <h1 class="font-hand text-[18px] font-semibold tracking-tight text-ink">
+          插件与设置
+        </h1>
+        <Badge variant="secondary" size="xs" mono>
+          {{ pluginStore.enabledCount.value }}/{{ pluginStore.totalCount.value }}
+        </Badge>
+        <div
+          v-if="kernelInfo"
+          class="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-muted"
+        >
+          <span>ohpd v{{ kernelInfo.version }}</span>
+          <span class="text-ink-faint">·</span>
+          <span>旧样本 {{ kernelInfo.staleThresholdSec }}s / 断联 {{ kernelInfo.disconnectThresholdSec }}s</span>
+          <span class="text-ink-faint">·</span>
+          <span>架构 {{ kernelArchSummary }}</span>
         </div>
-        <span class="text-xs text-ink-muted">
-          提供 OH Pilot 所有上层插件共用的身份、连接、确认、审计与默认主题底座
-        </span>
       </div>
 
-      <!-- 实时微内核运行信息条（版本 / 探针阈值 / 托管架构 / 主控 SSH 公钥一键复制） -->
-      <div
-        v-if="kernelInfo"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/35 px-3 py-2 text-xs"
-      >
-        <div class="font-mono-num flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-2">
-          <span class="font-medium text-ink">ohpd v{{ kernelInfo.version }}</span>
-          <span class="text-ink-faint">·</span>
-          <span>
-            旧样本 <strong class="text-ink">{{ kernelInfo.staleThresholdSec }}s</strong> / 断联
-            <strong class="text-ink">{{ kernelInfo.disconnectThresholdSec }}s</strong>
-          </span>
-          <span class="text-ink-faint">·</span>
-          <span>
-            已托管探针架构：<strong class="text-ink">{{ kernelArchSummary }}</strong>
-          </span>
-        </div>
-
+      <div class="flex flex-wrap items-center gap-2">
         <Button
-          v-if="kernelInfo.addPubkeyCommand"
+          v-if="kernelInfo?.addPubkeyCommand"
           size="xs"
           :variant="copiedPubkey ? 'default' : 'outline'"
           @click="copyMasterPubkeyCommand"
         >
           <Check v-if="copiedPubkey" class="h-3 w-3" />
           <Copy v-else class="h-3 w-3" />
-          <span>{{ copiedPubkey ? '已复制公钥命令' : '复制主控 SSH 公钥命令' }}</span>
+          <span>{{ copiedPubkey ? '已复制公钥' : '复制主控 SSH 公钥' }}</span>
         </Button>
-      </div>
-
-      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-        <InkCard
-          v-for="cap in KERNEL_CAPABILITIES"
-          :key="cap.id"
-          :seed="`kernel-cap:${cap.id}`"
-          :status="cap.id === 'theme-engine' ? (isLooseleaf ? 'muted' : 'online') : 'online'"
-          status-position="top"
-          padding="sm"
-        >
-          <div class="flex items-center justify-between gap-1.5">
-            <span class="font-hand inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-ink">
-              <component :is="cap.icon" class="h-3.5 w-3.5 text-[var(--ll-marker)]" aria-hidden="true" />
-              {{ cap.title }}
-            </span>
-            <div class="flex shrink-0 items-center gap-1">
-              <Badge
-                v-if="cap.id === 'theme-engine'"
-                :variant="isLooseleaf ? 'outline' : 'ok'"
-                size="xs"
-              >
-                {{ isLooseleaf ? '待命基线' : '当前生效' }}
-              </Badge>
-              <Lock class="h-3 w-3 shrink-0 text-ink-faint" title="微内核不可关闭" aria-hidden="true" />
-            </div>
-          </div>
-          <p class="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
-            {{ cap.desc }}
-          </p>
-        </InkCard>
-      </div>
-    </section>
-
-    <InkDivider seed="plugins-section-div" label="内置可开关插件" />
-
-    <!-- Section 2: Built-in Toggleable Plugins -->
-    <section aria-labelledby="plugins-heading" class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <h2 id="plugins-heading" class="font-hand text-[16px] font-semibold text-ink">
-            内置可开关插件
-          </h2>
-          <Badge variant="outline" size="sm" mono>
-            已启用 {{ pluginStore.enabledCount.value }} / {{ pluginStore.totalCount.value }}
-          </Badge>
-          <InkBadge
-            :status="isLooseleaf ? 'accent' : 'ok'"
-            :label="isLooseleaf ? '当前外观：Looseleaf 手绘纸墨' : '当前外观：shadcn/ui 默认'"
-            size="xs"
-          />
-        </div>
 
         <Button
           variant="outline"
@@ -282,373 +264,191 @@ function goHostAudit(hostId: string) {
           @click="pluginStore.resetPlugins()"
         >
           <RotateCcw class="h-3 w-3" />
-          恢复默认插件配置
+          <span>恢复默认</span>
         </Button>
       </div>
+    </header>
 
-      <!-- Policy statement (No plugin store / non-destructive disable) -->
-      <div
-        :class="
-          isLooseleaf
-            ? 'll-ink-shadow-sm flex items-start gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-border)] bg-surface/85 px-3 py-2 text-xs leading-relaxed text-ink-2'
-            : 'flex items-start gap-2 rounded-lg border border-dashed border-border bg-muted/40 px-3 py-2 text-xs leading-relaxed text-ink-2'
-        "
-      >
-        <Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ll-marker)]" aria-hidden="true" />
-        <p>
-          所有能力与皮肤均为随 ohpd 主控统一发行的内置插件（不设插件商店、不支持第三方上传）。
-          <strong class="font-semibold text-ink">
-            停用功能插件仅隐藏对应界面入口，停用外观主题插件自动回退至内核默认 shadcn/ui 主题，绝不删除任何历史数据，也不会停止宿主机上的真实服务与探针。
-          </strong>
-          开关状态持久化保存在 ohpd 控制面数据库，每次切换实时记入下方审计日志。
-        </p>
-      </div>
+    <!-- 外观主题（3 张可视化主题色卡） -->
+    <section aria-labelledby="theme-heading" class="space-y-2.5">
+      <h2 id="theme-heading" class="font-hand text-[15px] font-semibold text-ink">
+        外观主题
+      </h2>
 
-      <!-- Subsection 2A: Appearance Theme Plugins -->
-      <div class="space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5">
-            <Palette class="h-3.5 w-3.5 text-[var(--ll-marker)]" aria-hidden="true" />
-            <h3 class="font-hand text-[14px] font-semibold text-ink">外观主题插件</h3>
-            <Badge variant="secondary" size="xs" mono>
-              {{ appearancePlugins.length }}
-            </Badge>
-          </div>
-          <span class="text-[11px] text-ink-muted">
-            默认使用内核 shadcn/ui（Neutral/Zinc）基线，可按需一键启用手绘纸墨外观层
-          </span>
-        </div>
-
-        <div class="grid grid-cols-1 gap-3">
-          <InkCard
-            v-for="plugin in appearancePlugins"
-            :key="plugin.id"
-            :seed="`plugin-card:${plugin.id}`"
-            :status="plugin.enabled ? 'ok' : 'none'"
-            :selected="plugin.enabled"
-            density="crisp"
-            padding="sm"
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <button
+          v-for="swatch in THEME_SWATCHES"
+          :key="swatch.id"
+          type="button"
+          :aria-pressed="activeThemeChoice === swatch.id"
+          class="group flex cursor-pointer items-center gap-3 rounded-lg border bg-card p-3 text-left transition-all"
+          :class="
+            activeThemeChoice === swatch.id
+              ? 'border-[var(--ll-marker)] ring-2 ring-[var(--ll-marker)]/20 shadow-[var(--ll-shadow)]'
+              : 'border-border shadow-[var(--ll-shadow-sm)] hover:-translate-y-[1px] hover:border-[var(--ll-border-strong)] hover:shadow-[var(--ll-shadow-hover)]'
+          "
+          @click="themeStore.selectTheme(swatch.id)"
+        >
+          <!-- Mini Layout Swatch Preview -->
+          <div
+            class="flex h-11 w-16 shrink-0 overflow-hidden rounded-md border"
+            :style="{
+              backgroundColor: swatch.canvasBg,
+              borderColor: swatch.railBorder,
+            }"
+            aria-hidden="true"
           >
-            <template #header>
-              <div class="flex items-start justify-between gap-3">
-                <div class="min-w-0 space-y-1">
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <PenTool class="h-3.5 w-3.5 shrink-0 text-[var(--ll-marker)]" aria-hidden="true" />
-                    <h4 class="font-hand text-[14.5px] font-semibold text-ink">
-                      {{ plugin.name }}
-                    </h4>
-                    <Badge variant="secondary" size="xs" mono>
-                      {{ plugin.id }}
-                    </Badge>
-                    <Badge variant="outline" size="xs">
-                      {{ plugin.categoryLabel }}
-                    </Badge>
-                    <Badge variant="muted" size="xs">
-                      默认关闭
-                    </Badge>
-                  </div>
-                  <p class="text-xs leading-relaxed text-ink-2">
-                    {{ plugin.shortDesc }}
-                  </p>
-                </div>
-
-                <div class="flex shrink-0 items-center gap-2.5 pt-0.5">
-                  <InkBadge
-                    :status="plugin.enabled ? 'ok' : 'muted'"
-                    :label="plugin.enabled ? '已生效' : '未启用（shadcn 默认）'"
-                    size="xs"
-                  />
-                  <Switch
-                    :model-value="plugin.enabled"
-                    :aria-label="`切换 ${plugin.name} 插件开关`"
-                    @update:model-value="pluginStore.setPluginEnabled(plugin.id, $event)"
-                  />
-                </div>
-              </div>
-            </template>
-
-            <div class="space-y-2 text-[11px]">
-              <!-- Interactive Theme Comparison Strip (Click either card to switch immediately) -->
+            <div
+              class="flex w-4 flex-col gap-1 border-r p-1"
+              :style="{
+                backgroundColor: swatch.railBg,
+                borderColor: swatch.railBorder,
+              }"
+            >
+              <span class="h-1.5 w-1.5 rounded-sm" :style="{ backgroundColor: swatch.accent }" />
+              <span class="h-1 w-full rounded-full opacity-55" :style="{ backgroundColor: swatch.accent }" />
+              <span class="h-1 w-2/3 rounded-full bg-slate-400/40" />
+            </div>
+            <div class="flex flex-1 flex-col gap-1 p-1.5">
               <div
-                class="grid grid-cols-1 gap-2 sm:grid-cols-2"
-              >
-                <button
-                  type="button"
-                  :aria-pressed="!plugin.enabled"
-                  class="cursor-pointer text-left transition-all"
-                  :class="
-                    !plugin.enabled
-                      ? isLooseleaf
-                        ? 'rounded-[5px] border-[1.5px] border-[var(--ll-ok-border)] bg-status-ok-bg/60 px-2.5 py-2'
-                        : 'rounded-md border border-[var(--ll-ok-border)] bg-status-ok-bg px-2.5 py-2'
-                      : isLooseleaf
-                        ? 'll-ink-press rounded-[5px] border border-[var(--ll-border)] bg-paper/70 px-2.5 py-2 hover:bg-surface-hover'
-                        : 'rounded-md border border-border bg-muted/35 px-2.5 py-2 hover:border-[var(--ll-border-strong)] hover:bg-accent/60'
-                  "
-                  @click="pluginStore.setPluginEnabled(plugin.id, false)"
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-medium text-ink">shadcn/ui 默认主题（内核内置）</span>
-                    <Badge :variant="!plugin.enabled ? 'ok' : 'secondary'" size="xs">
-                      {{ !plugin.enabled ? '当前生效' : '点击切回' }}
-                    </Badge>
-                  </div>
-                  <p class="mt-0.5 text-[10.5px] text-ink-muted">
-                    Neutral / Zinc 极简工程风 · 纯净画布、1px 细边框、光滑进度条、零手绘装饰
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  :aria-pressed="plugin.enabled"
-                  class="cursor-pointer text-left transition-all"
-                  :class="
-                    plugin.enabled
-                      ? isLooseleaf
-                        ? 'll-marker-highlight rounded-[5px] border-[1.5px] border-[var(--ll-border-strong)] px-2.5 py-2'
-                        : 'rounded-md border border-[var(--ll-ok-border)] bg-status-ok-bg px-2.5 py-2'
-                      : isLooseleaf
-                        ? 'll-ink-press rounded-[5px] border border-[var(--ll-border)] bg-paper/70 px-2.5 py-2 hover:bg-surface-hover'
-                        : 'rounded-md border border-border bg-muted/35 px-2.5 py-2 hover:border-[var(--ll-border-strong)] hover:bg-accent/60'
-                  "
-                  @click="pluginStore.setPluginEnabled(plugin.id, true)"
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-medium text-ink">Looseleaf 纸墨手绘（外观插件）</span>
-                    <Badge :variant="plugin.enabled ? 'ok' : 'default'" size="xs">
-                      {{ plugin.enabled ? '当前生效' : '一键开启' }}
-                    </Badge>
-                  </div>
-                  <p class="mt-0.5 text-[10.5px] text-ink-muted">
-                    双笔 SVG 墨线、20px 活页点阵纸、装订孔红双线、硬偏移墨影与斜纹排线进度条
-                  </p>
-                </button>
+                class="h-2.5 w-full rounded-[2px] border"
+                :style="{ backgroundColor: swatch.cardBg, borderColor: swatch.railBorder }"
+              />
+              <div class="grid flex-1 grid-cols-2 gap-1">
+                <div
+                  class="rounded-[2px] border"
+                  :style="{ backgroundColor: swatch.cardBg, borderColor: swatch.railBorder }"
+                />
+                <div
+                  class="rounded-[2px] border"
+                  :style="{ backgroundColor: swatch.cardBg, borderColor: swatch.railBorder }"
+                />
               </div>
-
-              <!-- Contributed Theme Layers -->
-              <div v-if="plugin.contributes.themeLayers?.length" class="flex flex-wrap items-center gap-1.5">
-                <span class="text-ink-muted">外观扩展层：</span>
-                <Badge
-                  v-for="layer in plugin.contributes.themeLayers"
-                  :key="`layer:${layer}`"
-                  :variant="plugin.enabled ? 'default' : 'outline'"
-                  size="xs"
-                >
-                  外观层 · {{ layer }}
-                </Badge>
-              </div>
-
-              <p class="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 leading-relaxed text-ink-muted">
-                {{ plugin.disableImpactNote }}
-              </p>
             </div>
-          </InkCard>
-        </div>
-      </div>
-
-      <!-- Subsection 2B: Operational Functional Plugins -->
-      <div class="space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5">
-            <SlidersHorizontal class="h-3.5 w-3.5 text-[var(--ll-marker)]" aria-hidden="true" />
-            <h3 class="font-hand text-[14px] font-semibold text-ink">运维功能插件</h3>
-            <Badge variant="secondary" size="xs" mono>
-              {{ functionalPlugins.filter((p) => p.enabled).length }}/{{ functionalPlugins.length }}
-            </Badge>
           </div>
-          <span class="text-[11px] text-ink-muted">
-            控制总览卡片摘要、左侧导航菜单与单机详情页签
-          </span>
-        </div>
 
-        <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <InkCard
-            v-for="plugin in functionalPlugins"
-            :key="plugin.id"
-            :seed="`plugin-card:${plugin.id}`"
-            :status="plugin.enabled ? 'ok' : 'muted'"
-            :density="plugin.enabled ? 'crisp' : 'subtle'"
-            padding="sm"
-          >
-            <template #header>
-              <div class="flex items-start justify-between gap-3">
-                <div class="min-w-0 space-y-1">
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <h4 class="font-hand text-[14.5px] font-semibold text-ink">
-                      {{ plugin.name }}
-                    </h4>
-                    <Badge variant="secondary" size="xs" mono>
-                      {{ plugin.id }}
-                    </Badge>
-                    <Badge variant="outline" size="xs">
-                      {{ plugin.categoryLabel }}
-                    </Badge>
-                    <Badge v-if="!plugin.defaultEnabled" variant="muted" size="xs">
-                      默认关闭
-                    </Badge>
-                    <Badge
-                      v-if="HOST_SCOPED_PLUGINS.has(plugin.id)"
-                      variant="outline"
-                      size="xs"
-                    >
-                      按主机单独配置
-                    </Badge>
-                  </div>
-                  <p class="text-xs leading-relaxed text-ink-2">
-                    {{ plugin.shortDesc }}
-                  </p>
-                </div>
-
-                <div class="flex shrink-0 items-center gap-2 pt-0.5">
-                  <Button
-                    v-if="GLOBAL_CONFIGURABLE_PLUGINS.has(plugin.id)"
-                    size="xs"
-                    variant="outline"
-                    class="h-6 px-2 text-[11px]"
-                    @click="openPluginSettings(plugin.id, plugin.name)"
-                  >
-                    <Settings2 class="h-3 w-3" />
-                    配置
-                  </Button>
-                  <InkBadge
-                    :status="plugin.enabled ? 'ok' : 'muted'"
-                    :label="plugin.enabled ? '已启用' : '已停用'"
-                    size="xs"
-                  />
-                  <Switch
-                    :model-value="plugin.enabled"
-                    :aria-label="`切换 ${plugin.name} 插件开关`"
-                    @update:model-value="pluginStore.setPluginEnabled(plugin.id, $event)"
-                  />
-                </div>
-              </div>
-            </template>
-
-            <!-- Contributed UI extension points -->
-            <div class="space-y-2 text-[11px]">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="text-ink-muted">扩展界面：</span>
-
-                <template v-if="plugin.contributes.navItems?.length">
-                  <Badge
-                    v-for="nav in plugin.contributes.navItems"
-                    :key="`nav:${nav}`"
-                    :variant="plugin.enabled ? 'default' : 'muted'"
-                    size="xs"
-                  >
-                    入口 · {{ nav }}
-                  </Badge>
-                </template>
-
-                <template v-if="plugin.contributes.cardSummaries?.length">
-                  <Badge
-                    v-for="sum in plugin.contributes.cardSummaries"
-                    :key="`sum:${sum}`"
-                    variant="outline"
-                    size="xs"
-                  >
-                    卡片 · {{ sum }}
-                  </Badge>
-                </template>
-
-                <template v-if="plugin.contributes.hostTabs?.length">
-                  <Badge
-                    v-for="tab in plugin.contributes.hostTabs"
-                    :key="`tab:${tab}`"
-                    variant="secondary"
-                    size="xs"
-                  >
-                    单机页签 · {{ tab }}
-                  </Badge>
-                </template>
-
-                <template v-if="plugin.contributes.runtimeProviders?.length">
-                  <Badge
-                    v-for="rp in plugin.contributes.runtimeProviders"
-                    :key="`rp:${rp}`"
-                    variant="outline"
-                    size="xs"
-                    mono
-                  >
-                    运行时 · {{ rp }}
-                  </Badge>
-                </template>
-
-                <template v-if="plugin.contributes.hostActions?.length">
-                  <Badge
-                    v-for="act in plugin.contributes.hostActions"
-                    :key="`act:${act}`"
-                    variant="outline"
-                    size="xs"
-                  >
-                    操作 · {{ act }}
-                  </Badge>
-                </template>
-              </div>
-
-              <p class="rounded-md border border-border bg-muted/40 px-2 py-1.5 leading-relaxed text-ink-muted">
-                {{ plugin.disableImpactNote }}
-              </p>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="text-[13.5px] font-semibold text-ink">
+                {{ swatch.name }}
+              </span>
+              <span
+                v-if="activeThemeChoice === swatch.id"
+                class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-white"
+                :style="{ backgroundColor: swatch.accent }"
+              >
+                <Check class="h-2.5 w-2.5" />
+              </span>
             </div>
-          </InkCard>
-        </div>
+            <p class="mt-0.5 text-[11.5px] text-ink-muted">
+              {{ swatch.subtitle }}
+            </p>
+          </div>
+        </button>
       </div>
     </section>
 
-    <InkDivider seed="plugins-audit-div" label="全局内核操作审计记录" />
+    <!-- 功能插件（3 列简洁网格 + 彩色图标瓦片 + 停用沉降态） -->
+    <section aria-labelledby="plugins-heading" class="space-y-2.5">
+      <h2 id="plugins-heading" class="font-hand text-[15px] font-semibold text-ink">
+        功能插件
+      </h2>
 
-    <!-- Section 3: Live Global Kernel Audit Log -->
+      <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+        <InkCard
+          v-for="plugin in functionalPlugins"
+          :key="plugin.id"
+          :seed="`plugin-card:${plugin.id}`"
+          density="crisp"
+          padding="sm"
+          :class="!plugin.enabled ? 'opacity-65 bg-muted/45 shadow-none' : ''"
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 flex-1 items-start gap-2.5">
+              <span
+                class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border"
+                :class="
+                  plugin.enabled
+                    ? (PLUGIN_VISUALS[plugin.id]?.tileClass ?? 'bg-muted text-ink-2 border-border')
+                    : 'border-border bg-muted/70 text-ink-faint'
+                "
+                aria-hidden="true"
+              >
+                <component
+                  :is="PLUGIN_VISUALS[plugin.id]?.icon ?? Activity"
+                  class="h-4 w-4"
+                />
+              </span>
+
+              <div class="min-w-0 flex-1 space-y-0.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[13.5px] font-semibold text-ink">
+                    {{ plugin.name }}
+                  </span>
+                  <Badge v-if="HOST_SCOPED_PLUGINS.has(plugin.id)" variant="secondary" size="xs">
+                    按主机配置
+                  </Badge>
+                </div>
+                <p class="text-xs leading-snug text-ink-muted">
+                  {{ plugin.shortDesc }}
+                </p>
+              </div>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-2 pt-0.5">
+              <Button
+                v-if="GLOBAL_CONFIGURABLE_PLUGINS.has(plugin.id)"
+                size="xs"
+                variant="outline"
+                class="h-6 px-2 text-[11px]"
+                @click="openPluginSettings(plugin.id, plugin.name)"
+              >
+                <Settings2 class="h-3 w-3" />
+                <span>配置</span>
+              </Button>
+              <Switch
+                :model-value="plugin.enabled"
+                :aria-label="`切换 ${plugin.name}`"
+                @update:model-value="pluginStore.setPluginEnabled(plugin.id, $event)"
+              />
+            </div>
+          </div>
+        </InkCard>
+      </div>
+    </section>
+
+    <!-- 操作记录 -->
     <section aria-labelledby="audit-heading" class="space-y-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
-          <h2 id="audit-heading" class="font-hand text-[16px] font-semibold text-ink">
-            内核操作审计流水
+          <h2 id="audit-heading" class="font-hand text-[15px] font-semibold text-ink">
+            操作记录
           </h2>
           <Badge variant="secondary" size="xs" mono>
-            共 {{ opsStore.auditLogs.value.length }} 条
+            {{ opsStore.auditLogs.value.length }}
           </Badge>
         </div>
 
         <div class="flex items-center gap-1.5">
           <button
             type="button"
-            class="h-6 cursor-pointer border px-2 text-[11px] font-medium transition-all"
+            class="h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors"
             :class="
-              isLooseleaf
-                ? [
-                    'rounded-[4px]',
-                    auditFilter === 'all'
-                      ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
-                      : 'border-[var(--ll-border-subtle)] bg-surface text-ink-2 hover:border-[var(--ll-border)] hover:bg-surface-hover',
-                  ]
-                : [
-                    'rounded-md',
-                    auditFilter === 'all'
-                      ? 'border-primary bg-primary text-primary-foreground'
-                      : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
-                  ]
+              auditFilter === 'all'
+                ? 'border-primary bg-primary text-primary-foreground'
+                : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
             "
             @click="auditFilter = 'all'"
           >
-            全部 (<span class="font-mono-num">{{ opsStore.auditLogs.value.length }}</span>)
+            全部 ({{ opsStore.auditLogs.value.length }})
           </button>
           <button
             type="button"
-            class="h-6 cursor-pointer border px-2 text-[11px] font-medium transition-all"
+            class="h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors"
             :class="
-              isLooseleaf
-                ? [
-                    'rounded-[4px]',
-                    auditFilter === 'success'
-                      ? 'll-ink-shadow-sm border-[1.5px] border-[var(--ll-ok-border)] bg-status-ok-bg font-semibold text-status-ok'
-                      : 'border-[var(--ll-border-subtle)] bg-surface text-ink-2 hover:border-[var(--ll-border)] hover:bg-surface-hover',
-                  ]
-                : [
-                    'rounded-md',
-                    auditFilter === 'success'
-                      ? 'border-[var(--ll-ok-border)] bg-status-ok-bg font-semibold text-status-ok'
-                      : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
-                  ]
+              auditFilter === 'success'
+                ? 'border-[var(--ll-ok-border)] bg-status-ok-bg font-semibold text-status-ok'
+                : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
             "
             @click="auditFilter = 'success'"
           >
@@ -656,47 +456,31 @@ function goHostAudit(hostId: string) {
           </button>
           <button
             type="button"
-            class="h-6 cursor-pointer border px-2 text-[11px] font-medium transition-all"
+            class="h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors"
             :class="
-              isLooseleaf
-                ? [
-                    'rounded-[4px]',
-                    auditFilter === 'blocked'
-                      ? 'll-ink-shadow-sm border-[1.5px] border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
-                      : 'border-[var(--ll-border-subtle)] bg-surface text-ink-2 hover:border-[var(--ll-border)] hover:bg-surface-hover',
-                  ]
-                : [
-                    'rounded-md',
-                    auditFilter === 'blocked'
-                      ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
-                      : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
-                  ]
+              auditFilter === 'blocked'
+                ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
+                : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
             "
             @click="auditFilter = 'blocked'"
           >
-            已拦截 (<span class="font-mono-num">{{ blockedCount }}</span>)
+            已拦截 ({{ blockedCount }})
           </button>
         </div>
       </div>
 
       <InkCard seed="global-audit-table" density="crisp" padding="none">
         <div v-if="filteredAuditLogs.length === 0" class="p-4 text-xs text-ink-muted">
-          当前筛选条件下暂无内核审计记录。
+          暂无操作记录。
         </div>
 
         <div v-else class="overflow-x-auto">
-          <table class="w-full min-w-[760px] border-collapse text-left text-xs">
+          <table class="w-full min-w-[720px] border-collapse text-left text-xs">
             <thead>
-              <tr
-                :class="
-                  isLooseleaf
-                    ? 'border-b border-[var(--ll-border)] bg-paper-2/70 text-[11px] text-ink-muted'
-                    : 'border-b border-border bg-muted/50 text-[11px] text-muted-foreground'
-                "
-              >
+              <tr class="border-b border-border bg-muted/50 text-[11px] text-muted-foreground">
                 <th class="px-3 py-2 font-medium">时间</th>
                 <th class="px-3 py-2 font-medium">操作者</th>
-                <th class="px-3 py-2 font-medium">目标对象</th>
+                <th class="px-3 py-2 font-medium">对象</th>
                 <th class="px-3 py-2 font-medium">动作</th>
                 <th class="px-3 py-2 font-medium">结果</th>
                 <th class="px-3 py-2 font-medium">说明</th>
@@ -712,7 +496,7 @@ function goHostAudit(hostId: string) {
                   class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-muted"
                   :title="formatFullLocalTime(entry.timestamp)"
                 >
-                  {{ formatTimestamp(entry.timestamp) }}
+                  {{ formatTimeShort(entry.timestamp) }}
                 </td>
                 <td class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-2">
                   {{ entry.actor }}
@@ -726,7 +510,7 @@ function goHostAudit(hostId: string) {
                       {{ entry.targetLabel }}
                     </span>
                     <button
-                      v-if="entry.hostId"
+                      v-if="entry.hostId && entry.hostId !== 'global'"
                       type="button"
                       class="font-mono-num inline-flex cursor-pointer items-center gap-0.5 text-[10px] text-[var(--ll-marker)] hover:underline"
                       @click="goHostAudit(entry.hostId)"
@@ -741,12 +525,8 @@ function goHostAudit(hostId: string) {
                     <span class="font-medium text-ink" :title="entry.action">
                       {{ formatAuditAction(entry.action) }}
                     </span>
-                    <Badge
-                      v-if="entry.viaConfirmation"
-                      variant="secondary"
-                      size="xs"
-                    >
-                      二次确认
+                    <Badge v-if="entry.viaConfirmation" variant="secondary" size="xs">
+                      已确认
                     </Badge>
                   </div>
                 </td>

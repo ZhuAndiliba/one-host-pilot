@@ -391,8 +391,8 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
         :key="section.hostId"
         class="space-y-2.5"
       >
-        <!-- 宿主机分段头 -->
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-1.5">
+        <!-- 宿主机锚定分段头 -->
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 shadow-[var(--ll-shadow-sm)]">
           <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs">
             <span
               class="h-2 w-2 shrink-0 rounded-full"

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type HTMLAttributes } from 'vue'
 import { buildInkDoubleRectPath, buildInkMarkerSweepPath } from '@/lib/ink'
 import { cn } from '@/lib/utils'
-import { useThemeStore } from '@/stores/theme'
+import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
 export interface InputProps {
   modelValue?: string | number
@@ -16,6 +16,7 @@ export interface InputProps {
   id?: string
   name?: string
   autocomplete?: string
+  maxlength?: number | string
   class?: HTMLAttributes['class']
 }
 
@@ -31,13 +32,14 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
 }>()
 
-const { isLooseleaf, isDark } = useThemeStore()
+const { isLooseleaf, isDark, themeRevision } = useThemeStore()
 const uid = useId()
 const inputRef = ref<HTMLInputElement | null>(null)
 const box = ref({ width: 220, height: 32 })
 const isFocused = ref(false)
 
 let resizeObserver: ResizeObserver | null = null
+let rafId: number | null = null
 
 function measure() {
   const el = inputRef.value
@@ -50,25 +52,51 @@ function measure() {
   }
 }
 
+function scheduleMeasure() {
+  measure()
+  if (typeof window === 'undefined') return
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    measure()
+  })
+}
+
+function handleThemeSettled() {
+  if (isLooseleaf.value) {
+    scheduleMeasure()
+  }
+}
+
 onMounted(() => {
   if (!inputRef.value) return
-  measure()
+  scheduleMeasure()
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(measure)
     resizeObserver.observe(inputRef.value)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
   }
 })
 
 watch(isLooseleaf, async (active) => {
   if (active) {
     await nextTick()
-    measure()
+    scheduleMeasure()
   }
 })
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
+  if (typeof window !== 'undefined') {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    window.removeEventListener(THEME_SETTLED_EVENT, handleThemeSettled)
+  }
 })
 
 /**
@@ -76,6 +104,7 @@ onBeforeUnmount(() => {
  * an SVG data URI on the native <input>. In shadcn mode, returns undefined for pure crisp CSS.
  */
 const inkBgStyle = computed(() => {
+  void themeRevision.value
   if (!isLooseleaf.value) return undefined
 
   const w = box.value.width
@@ -140,6 +169,7 @@ function onInput(event: Event) {
     :disabled="disabled"
     :readonly="readonly"
     :autocomplete="autocomplete"
+    :maxlength="maxlength"
     :style="inkBgStyle"
     :class="
       cn(

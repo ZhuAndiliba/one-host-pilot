@@ -11,6 +11,8 @@ export type ThemeMode = 'light' | 'dark' | 'system'
 
 export type ThemeSkin = 'shadcn' | 'looseleaf'
 
+export type ThemePreset = 'console' | 'teal'
+
 export type PluginId =
   | 'monitoring'
   | 'systemd'
@@ -55,6 +57,7 @@ export interface PluginMeta {
 
 export type AuditTargetType =
   | 'host'
+  | 'process'
   | 'systemd'
   | 'docker'
   | 'firewall'
@@ -125,6 +128,7 @@ export type AnomalySeverity = 'critical' | 'warning' | 'info'
 
 export type HostTabId =
   | 'monitoring'
+  | 'processes'
   | 'systemd'
   | 'docker'
   | 'network'
@@ -292,11 +296,15 @@ export interface ComposeFileResponse {
 
 export interface ListeningPort {
   id: string
-  proto: 'tcp' | 'udp' | 'tcp6'
+  proto: 'tcp' | 'udp' | 'tcp6' | 'udp6'
   bindAddr: string
   port: number
   processName: string
   pid: number | null
+  user?: string
+  commandLine?: string
+  containerName?: string
+  systemdUnit?: string
   exposure: 'public' | 'private' | 'loopback'
   firewallAction: 'allow' | 'deny' | 'limit'
 }
@@ -360,6 +368,7 @@ export interface HostDetailBundle {
   nginxSites: NginxSite[]
   sshKeys: SshKey[]
   sshPolicy: SshPolicy
+  processes?: HostProcess[]
   collectorStatus?: Record<string, CollectorState>
 }
 
@@ -436,6 +445,10 @@ export interface UnmappedHostProcess {
  * 5. 域名资产（注册域 vs 主机名入口分离）
  * ========================================================================== */
 
+export type DNSProviderKind = 'cloudflare' | 'aliyun'
+
+export type DNSRecordType = 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX' | 'SRV' | 'CAA' | 'NS'
+
 export interface RegisteredDomain {
   id: string
   domain: string
@@ -448,6 +461,13 @@ export interface RegisteredDomain {
   dnssec: boolean
   status: 'active' | 'expiring_soon' | 'manual_renew'
   ownerNote?: string
+  provider?: DNSProviderKind | ''
+  providerZoneId?: string
+  providerAccountId?: string
+  providerAccountName?: string
+  lastSyncedAt?: string
+  syncError?: string
+  recordCount?: number
 }
 
 export interface HostnameEndpoint {
@@ -791,4 +811,223 @@ export interface AuthLoginResponse {
   authenticated: boolean
   expiresAt?: string
   message?: string
+}
+
+/* ============================================================================
+ * 10. DNS 服务商同步与解析记录管理（Cloudflare / 阿里云 DNS）
+ * ========================================================================== */
+
+export interface DNSRecord {
+  id: string
+  registeredDomainId: string
+  provider: DNSProviderKind | ''
+  providerRecordId: string
+  fqdn: string
+  rr: string
+  type: DNSRecordType | string
+  content: string
+  ttl: number
+  proxied?: boolean | null
+  priority?: number | null
+  line?: string
+  status: string
+  remark?: string
+  syncedAt: string
+}
+
+export interface DomainDNSRecordsResponse {
+  domainId: string
+  domain: string
+  provider: DNSProviderKind | ''
+  providerZoneId: string
+  lastSyncedAt?: string
+  records: DNSRecord[]
+  warnings?: string[]
+}
+
+export interface TestDNSProvidersRequest {
+  provider?: DNSProviderKind | 'all' | ''
+  accountId?: string
+  cloudflareApiToken?: string
+  aliyunAccessKeyId?: string
+  aliyunAccessKeySecret?: string
+}
+
+export interface DNSProviderTestItem {
+  provider: DNSProviderKind
+  accountId?: string
+  accountName?: string
+  configured: boolean
+  ok: boolean
+  zoneCount: number
+  domainApiOk?: boolean
+  latencyMs: number
+  message: string
+}
+
+export interface TestDNSProvidersResponse {
+  ok: boolean
+  results: DNSProviderTestItem[]
+}
+
+export interface SyncDomainsRequest {
+  provider?: DNSProviderKind | 'all'
+  accountId?: string
+  domainId?: string
+  actor?: string
+}
+
+export interface SyncDomainsResponse {
+  ok: boolean
+  providersSynced: string[]
+  accountsSynced?: number
+  domainsSynced: number
+  recordsSynced: number
+  endpointsUpdated: number
+  warnings: string[]
+  auditLog?: AuditLogEntry
+}
+
+export interface DNSProviderAccountDTO {
+  id: string
+  provider: DNSProviderKind
+  name: string
+  note?: string
+  enabled: boolean
+  secretsMasked: Record<string, string>
+  lastTestedAt?: string
+  lastTestOk?: boolean | null
+  lastTestMessage?: string
+  domainCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface DNSProviderAccountsPayload {
+  accounts: DNSProviderAccountDTO[]
+}
+
+export interface UpsertDNSProviderAccountRequest {
+  provider: DNSProviderKind
+  name: string
+  note?: string
+  enabled?: boolean
+  cloudflareApiToken?: string
+  aliyunAccessKeyId?: string
+  aliyunAccessKeySecret?: string
+  actor?: string
+}
+
+export interface DeleteDNSProviderAccountRequest {
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface DNSProviderAccountMutationResponse {
+  ok: boolean
+  account?: DNSProviderAccountDTO
+  auditLog?: AuditLogEntry
+  message: string
+}
+
+export interface UpsertDNSRecordRequest {
+  rr: string
+  type: DNSRecordType | string
+  content: string
+  ttl: number
+  proxied?: boolean | null
+  priority?: number | null
+  line?: string
+  remark?: string
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface DeleteDNSRecordRequest {
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface DNSRecordMutationResponse {
+  ok: boolean
+  record?: DNSRecord
+  auditLog?: AuditLogEntry
+  message: string
+}
+
+export interface ProbeEndpointResponse {
+  ok: boolean
+  endpoint: HostnameEndpoint
+  message: string
+}
+
+/* ============================================================================
+ * 10. 进程管理与实时网络/防火墙快照
+ * ========================================================================== */
+
+export interface HostProcess {
+  pid: number
+  ppid: number
+  user: string
+  name: string
+  state: string
+  cpuPct: number | null
+  memPct: number | null
+  rssMb: number | null
+  vszMb: number | null
+  threads: number
+  elapsedSec: number
+  commandLine: string
+  listeningPorts: string[]
+  systemdUnit?: string
+  containerName?: string
+  isKernelThread?: boolean
+  protected?: boolean
+  protectedReason?: string
+}
+
+export interface HostProcessListResponse {
+  hostId: string
+  source: 'live' | 'probe' | string
+  totalCount: number
+  runningCount: number
+  sleepingCount: number
+  zombieCount: number
+  stoppedCount: number
+  processes: HostProcess[]
+  fetchedAt: string
+  notice?: string
+}
+
+export interface HostProcessChild {
+  pid: number
+  name: string
+  state: string
+  cpuPct: number | null
+  rssMb: number | null
+}
+
+export interface HostProcessDetail {
+  hostId: string
+  process: HostProcess
+  parentName?: string
+  cwd?: string
+  exe?: string
+  cgroup?: string
+  openFds: number | null
+  envKeys: string[]
+  children: HostProcessChild[]
+  fetchedAt: string
+}
+
+export interface NetworkLiveResponse {
+  hostId: string
+  listeningPorts: ListeningPort[]
+  firewallRules: FirewallRule[]
+  firewallActive: boolean
+  defaultIncoming?: string
+  defaultOutgoing?: string
+  source: 'live' | 'probe' | string
+  fetchedAt: string
+  notice?: string
 }

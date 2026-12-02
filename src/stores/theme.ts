@@ -1,11 +1,15 @@
 import { computed, ref, watch } from 'vue'
-import type { ThemeMode, ThemeSkin } from '../types/domain'
+import type { ThemeMode, ThemePreset, ThemeSkin } from '../types/domain'
 import { usePluginStore } from './plugins'
+
+export const THEME_SETTLED_EVENT = 'ohp:theme-settled'
 
 const THEME_STORAGE_KEY = 'sc_theme_mode'
 const THEME_SKIN_STORAGE_KEY = 'sc_theme_skin'
+const THEME_PRESET_STORAGE_KEY = 'sc_theme_preset'
 
 const VALID_MODES: readonly ThemeMode[] = ['light', 'dark', 'system']
+const VALID_PRESETS: readonly ThemePreset[] = ['console', 'teal']
 
 function readStoredMode(): ThemeMode {
   if (typeof window === 'undefined') return 'system'
@@ -15,7 +19,7 @@ function readStoredMode(): ThemeMode {
       return raw as ThemeMode
     }
   } catch {
-    // 忽略隐私模式或配额导致的 localStorage 访问异常
+    // ignore storage errors
   }
   return 'system'
 }
@@ -24,6 +28,28 @@ function writeStoredMode(next: ThemeMode): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, next)
+  } catch {
+    // ignore
+  }
+}
+
+function readStoredPreset(): ThemePreset {
+  if (typeof window === 'undefined') return 'console'
+  try {
+    const raw = window.localStorage.getItem(THEME_PRESET_STORAGE_KEY)
+    if (raw && (VALID_PRESETS as readonly string[]).includes(raw)) {
+      return raw as ThemePreset
+    }
+  } catch {
+    // ignore
+  }
+  return 'console'
+}
+
+function writeStoredPreset(next: ThemePreset): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(THEME_PRESET_STORAGE_KEY, next)
   } catch {
     // ignore
   }
@@ -46,8 +72,12 @@ function getSystemPrefersDark(): boolean {
 }
 
 const mode = ref<ThemeMode>(readStoredMode())
+const preset = ref<ThemePreset>(readStoredPreset())
 const systemPrefersDark = ref<boolean>(getSystemPrefersDark())
+const themeRevision = ref<number>(0)
 let initialized = false
+let raf1: number | null = null
+let raf2: number | null = null
 
 const pluginStore = usePluginStore()
 
@@ -66,27 +96,68 @@ const activeSkin = computed<ThemeSkin>(() =>
 
 const isLooseleaf = computed<boolean>(() => activeSkin.value === 'looseleaf')
 
-function applyDomTheme(theme: 'light' | 'dark'): void {
-  if (typeof document === 'undefined') return
-  const root = document.documentElement
-  root.classList.toggle('dark', theme === 'dark')
-  root.dataset.theme = theme
-  root.style.colorScheme = theme
+const activeThemeChoice = computed<ThemePreset | 'looseleaf'>(() =>
+  isLooseleaf.value ? 'looseleaf' : preset.value,
+)
+
+function dispatchThemeSettled(): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent(THEME_SETTLED_EVENT))
 }
 
-function syncSkinToDom(skin: ThemeSkin): void {
-  if (typeof document !== 'undefined') {
-    document.documentElement.dataset.skin = skin
+function scheduleThemeRepaint(): void {
+  themeRevision.value += 1
+  if (typeof window === 'undefined') return
+
+  if (raf1 !== null) {
+    window.cancelAnimationFrame(raf1)
+    raf1 = null
   }
+  if (raf2 !== null) {
+    window.cancelAnimationFrame(raf2)
+    raf2 = null
+  }
+
+  raf1 = window.requestAnimationFrame(() => {
+    raf1 = null
+    dispatchThemeSettled()
+    raf2 = window.requestAnimationFrame(() => {
+      raf2 = null
+      dispatchThemeSettled()
+    })
+  })
+
+  if (typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      dispatchThemeSettled()
+    })
+  }
+}
+
+function syncDomThemeState(): void {
+  const theme = resolvedTheme.value
+  const skin = activeSkin.value
+  const nextPreset = preset.value
+
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement
+    root.classList.toggle('dark', theme === 'dark')
+    root.dataset.theme = theme
+    root.dataset.skin = skin
+    root.dataset.preset = nextPreset
+    root.style.colorScheme = theme
+  }
+
   writeStoredSkin(skin)
+  writeStoredPreset(nextPreset)
+  scheduleThemeRepaint()
 }
 
 function initTheme(): void {
   if (initialized) return
   initialized = true
 
-  applyDomTheme(resolvedTheme.value)
-  syncSkinToDom(activeSkin.value)
+  syncDomThemeState()
 
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     const media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -102,26 +173,18 @@ function initTheme(): void {
   }
 
   watch(
-    resolvedTheme,
-    (next) => {
-      applyDomTheme(next)
+    [resolvedTheme, activeSkin, preset],
+    () => {
+      syncDomThemeState()
     },
-    { immediate: true },
-  )
-
-  watch(
-    activeSkin,
-    (next) => {
-      syncSkinToDom(next)
-    },
-    { immediate: true, flush: 'sync' },
+    { flush: 'sync' },
   )
 }
 
 function setMode(next: ThemeMode): void {
   mode.value = next
   writeStoredMode(next)
-  applyDomTheme(resolvedTheme.value)
+  syncDomThemeState()
 }
 
 function cycleMode(): void {
@@ -130,8 +193,28 @@ function cycleMode(): void {
   setMode(next)
 }
 
+function setPreset(next: ThemePreset): void {
+  preset.value = next
+  syncDomThemeState()
+}
+
+function selectTheme(choice: ThemePreset | 'looseleaf'): void {
+  if (choice === 'looseleaf') {
+    pluginStore.setPluginEnabled('looseleaf-theme', true)
+    syncDomThemeState()
+    return
+  }
+  preset.value = choice
+  if (pluginStore.isEnabled('looseleaf-theme')) {
+    pluginStore.setPluginEnabled('looseleaf-theme', false)
+  }
+  syncDomThemeState()
+}
+
 function toggleLooseleafTheme(): boolean {
-  return pluginStore.togglePlugin('looseleaf-theme')
+  const res = pluginStore.togglePlugin('looseleaf-theme')
+  syncDomThemeState()
+  return res
 }
 
 export function useThemeStore() {
@@ -139,14 +222,20 @@ export function useThemeStore() {
 
   return {
     mode,
+    preset,
+    themeRevision,
     systemPrefersDark,
     resolvedTheme,
     isDark,
     activeSkin,
     isLooseleaf,
+    activeThemeChoice,
     setMode,
     cycleMode,
+    setPreset,
+    selectTheme,
     toggleLooseleafTheme,
+    scheduleThemeRepaint,
     initTheme,
   }
 }

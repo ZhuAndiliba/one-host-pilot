@@ -73,6 +73,10 @@ type Executor interface {
 	InspectDockerContainer(ctx context.Context, hostID, container string) (protocol.DockerInspectSummary, error)
 	ReadComposeFile(ctx context.Context, hostID, project string) (protocol.ComposeFileResponse, error)
 	WriteComposeFile(ctx context.Context, hostID, project string, req protocol.UpdateComposeFileRequest) (ComposeFileWriteResult, error)
+	ListHostProcesses(ctx context.Context, hostID string) (protocol.HostProcessListResponse, error)
+	InspectHostProcess(ctx context.Context, hostID string, pid int) (protocol.HostProcessDetail, error)
+	ListListeningPortProcesses(ctx context.Context, hostID string) ([]protocol.ProbeListeningPort, error)
+	ReadLiveNetworkState(ctx context.Context, hostID string) (protocol.NetworkLiveResponse, error)
 }
 
 // CommandRunner executes a single binary directly with explicit argv (never a shell).
@@ -206,8 +210,22 @@ func normalizeActionCode(code string) string {
 		return "ufw_allow"
 	case "ufw_deny", "ufw.deny":
 		return "ufw_deny"
+	case "ufw_limit", "ufw.limit":
+		return "ufw_limit"
 	case "ufw_delete", "ufw.delete":
 		return "ufw_delete"
+	case "ufw_reload", "ufw.reload":
+		return "ufw_reload"
+	case "ufw_enable", "ufw.enable":
+		return "ufw_enable"
+	case "ufw_disable", "ufw.disable":
+		return "ufw_disable"
+	case "process_hup", "process.hup", "process_reload", "process.reload":
+		return "process_hup"
+	case "process_term", "process.term":
+		return "process_term"
+	case "process_kill", "process.kill":
+		return "process_kill"
 	default:
 		return c
 	}
@@ -343,19 +361,38 @@ func (e *LocalExecutor) RunHostAction(ctx context.Context, _ string, req protoco
 		}
 		return ActionExecResult{Output: combined}, nil
 
-	case "ufw_allow", "ufw_deny", "ufw_delete":
+	case "ufw_allow", "ufw_deny", "ufw_limit", "ufw_delete", "ufw_reload", "ufw_enable", "ufw_disable":
 		spec, err := BuildUFWCommand(action, req.Params, target, []int{22})
 		if err != nil {
 			return ActionExecResult{}, err
 		}
+		var outputs []string
+		for _, preArgs := range spec.PreSteps {
+			preCtx, cancelPre := context.WithTimeout(ctx, 15*time.Second)
+			preOut, preErr := e.runner()(preCtx, "", "ufw", preArgs...)
+			cancelPre()
+			if s := truncateOutput(preOut); s != "" {
+				outputs = append(outputs, s)
+			}
+			if preErr != nil {
+				return ActionExecResult{Output: truncateString(strings.Join(outputs, "\n"), MaxCommandOutputBytes)},
+					fmt.Errorf("%w: ufw %s: %v", ErrCommandFailed, strings.Join(preArgs, " "), preErr)
+			}
+		}
 		cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		out, err := e.runner()(cmdCtx, "", "ufw", spec.Args...)
-		snippet := truncateOutput(out)
+		if s := truncateOutput(out); s != "" {
+			outputs = append(outputs, s)
+		}
+		snippet := truncateString(strings.Join(outputs, "\n"), MaxCommandOutputBytes)
 		if err != nil {
 			return ActionExecResult{Output: snippet}, fmt.Errorf("%w: ufw %s: %v", ErrCommandFailed, strings.Join(spec.Args, " "), err)
 		}
 		return ActionExecResult{Output: snippet}, nil
+
+	case "process_hup", "process_term", "process_kill":
+		return e.runLocalProcessAction(ctx, action, req)
 
 	default:
 		return ActionExecResult{}, fmt.Errorf("%w: %q", ErrUnsupportedAction, action)

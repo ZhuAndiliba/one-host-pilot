@@ -123,6 +123,93 @@ type DiscoveryApplyStats struct {
 	LinkedEndpoints   int
 }
 
+// SyncedDomainUpsert carries authoritative zone/domain metadata fetched from
+// Cloudflare or Aliyun to upsert into registered_domains.
+type SyncedDomainUpsert struct {
+	Domain              string
+	Provider            string
+	ProviderZoneID      string
+	ProviderAccountID   string
+	ProviderAccountName string
+	ClearProvider       string // If non-empty and Provider == "", clears stored provider/zone_id ONLY when stored provider == ClearProvider (and account matches ClearAccountID if set).
+	ClearAccountID      string
+	Registrar           string
+	AutoRenew           *bool
+	RegisteredAt        *time.Time
+	ExpiresAt           *time.Time
+	Nameservers         []string
+	DNSSEC              *bool
+	Status              string
+	SyncError           string
+	SyncedAt            time.Time
+}
+
+// DNSProviderAccountRecord represents a named Cloudflare or Aliyun provider account
+// stored in dns_provider_accounts.
+// Security invariant: NEVER serialize DNSProviderAccountRecord directly to HTTP;
+// always convert via ToDTO() so only SecretsMasked is returned.
+type DNSProviderAccountRecord struct {
+	ID              string
+	Provider        string
+	Name            string
+	Note            string
+	Enabled         bool
+	SecretsEnc      map[string]string
+	SecretsMasked   map[string]string
+	LastTestedAt    *time.Time
+	LastTestOK      *bool
+	LastTestMessage string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// ToDTO converts a persisted provider account into a secret-free API DTO.
+func (r *DNSProviderAccountRecord) ToDTO(domainCount int) protocol.DNSProviderAccountDTO {
+	masked := make(map[string]string)
+	if r == nil {
+		return protocol.DNSProviderAccountDTO{SecretsMasked: masked}
+	}
+	for k, v := range r.SecretsMasked {
+		masked[k] = v
+	}
+	var lastTestOK *bool
+	if r.LastTestOK != nil {
+		v := *r.LastTestOK
+		lastTestOK = &v
+	}
+	return protocol.DNSProviderAccountDTO{
+		ID:              r.ID,
+		Provider:        r.Provider,
+		Name:            r.Name,
+		Note:            r.Note,
+		Enabled:         r.Enabled,
+		SecretsMasked:   masked,
+		LastTestedAt:    formatTimestamp(r.LastTestedAt),
+		LastTestOK:      lastTestOK,
+		LastTestMessage: r.LastTestMessage,
+		DomainCount:     domainCount,
+		CreatedAt:       r.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:       r.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// EndpointProbeObservation holds a single-point DNS/TLS/HTTP probe measurement
+// to persist in endpoint_observations.
+type EndpointProbeObservation struct {
+	EndpointID     string
+	ObservedValue  *string
+	DNSMatch       bool
+	ObservedFrom   string
+	ObservedAt     time.Time
+	TLSStatus      string
+	TLSIssuer      string
+	TLSExpiresAt   *time.Time
+	TLSDaysLeft    *int
+	HTTPStatus     *int
+	HTTPLatencyMs  *int
+	EndpointHealth string
+}
+
 // HostSSHConfigRecord represents per-host master SSH target settings in host_ssh_configs.
 type HostSSHConfigRecord struct {
 	HostID          string
@@ -221,9 +308,24 @@ type Store interface {
 	AppendAuditLog(ctx context.Context, in AuditLogInput) (protocol.AuditLogEntry, error)
 	ListAuditLogs(ctx context.Context, hostID string, limit int) ([]protocol.AuditLogEntry, error)
 
-	// Services, Domains & Real-Host Asset Discovery
+	// Services, Domains, Multi-Account DNS Providers & Real-Host Asset Discovery
 	ListServices(ctx context.Context) (protocol.ServicesPayload, error)
 	ListDomains(ctx context.Context, now time.Time) (protocol.DomainsPayload, error)
+	ListDNSProviderAccounts(ctx context.Context) ([]DNSProviderAccountRecord, map[string]int, error)
+	GetDNSProviderAccount(ctx context.Context, id string) (*DNSProviderAccountRecord, error)
+	UpsertDNSProviderAccount(ctx context.Context, rec DNSProviderAccountRecord, now time.Time) (*DNSProviderAccountRecord, error)
+	UpdateDNSProviderAccountTestResult(ctx context.Context, id string, testedAt time.Time, ok bool, message string) error
+	DeleteDNSProviderAccount(ctx context.Context, id string, now time.Time) error
+	BackfillLegacyDomainAccount(ctx context.Context, provider, accountID, accountName string, now time.Time) error
+	GetRegisteredDomain(ctx context.Context, domainID string, now time.Time) (*protocol.RegisteredDomain, error)
+	UpsertSyncedDomain(ctx context.Context, in SyncedDomainUpsert, now time.Time) (*protocol.RegisteredDomain, error)
+	ReplaceDomainDNSRecords(ctx context.Context, domainID, provider string, records []protocol.DNSRecord, syncedAt time.Time) (int, error)
+	ListDomainDNSRecords(ctx context.Context, domainID string) ([]protocol.DNSRecord, error)
+	GetDomainDNSRecord(ctx context.Context, domainID, recordID string) (*protocol.DNSRecord, error)
+	UpsertDomainDNSRecord(ctx context.Context, rec protocol.DNSRecord, syncedAt time.Time) (*protocol.DNSRecord, error)
+	DeleteDomainDNSRecord(ctx context.Context, domainID, recordID string) error
+	GetHostnameEndpoint(ctx context.Context, endpointID string, now time.Time) (*protocol.HostnameEndpoint, error)
+	RecordEndpointObservation(ctx context.Context, obs EndpointProbeObservation, now time.Time) (*protocol.HostnameEndpoint, error)
 	GetDeploymentInstance(ctx context.Context, instanceID string) (*protocol.DeploymentInstance, error)
 	UpdateDeploymentInstanceStatus(ctx context.Context, instanceID, status string, now time.Time) error
 	ApplyDiscoveryPlan(ctx context.Context, hostID string, plan DiscoveryPlan, now time.Time) (DiscoveryApplyStats, error)
@@ -385,9 +487,42 @@ func ConvertProbeListeningPorts(hostID string, ports []protocol.ProbeListeningPo
 			Port:           p.Port,
 			ProcessName:    p.ProcessName,
 			PID:            p.PID,
+			User:           p.User,
+			CommandLine:    p.CommandLine,
+			ContainerName:  p.ContainerName,
+			SystemdUnit:    p.SystemdUnit,
 			Exposure:       p.Exposure,
 			FirewallAction: p.FirewallAction,
 		})
+	}
+	return out
+}
+
+// ConvertProbeProcesses maps wire ProbeProcess slice to API HostProcess slice.
+func ConvertProbeProcesses(procs []protocol.ProbeProcess) []protocol.HostProcess {
+	out := make([]protocol.HostProcess, 0, len(procs))
+	for _, p := range procs {
+		hp := protocol.HostProcess{
+			PID:            p.PID,
+			PPID:           p.PPID,
+			User:           p.User,
+			Name:           p.Name,
+			State:          p.State,
+			CPUPct:         p.CPUPct,
+			MemPct:         p.MemPct,
+			RSSMB:          p.RSSMB,
+			VSZMB:          p.VSZMB,
+			Threads:        p.Threads,
+			ElapsedSec:     p.ElapsedSec,
+			CommandLine:    p.CommandLine,
+			ListeningPorts: []string{},
+			IsKernelThread: p.IsKernelThread,
+		}
+		if reason := processProtectionReason(hp.PID, hp.PPID, hp.Name, hp.CommandLine, hp.IsKernelThread); reason != "" {
+			hp.Protected = true
+			hp.ProtectedReason = reason
+		}
+		out = append(out, hp)
 	}
 	return out
 }

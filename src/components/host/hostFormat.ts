@@ -4,6 +4,7 @@ import { useThemeStore } from '@/stores/theme'
 export type HostDetailTabId =
   | 'projects'
   | 'disks'
+  | 'processes'
   | 'systemd'
   | 'docker'
   | 'network'
@@ -36,6 +37,13 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     shortLabel: '磁盘监控',
     pluginId: 'monitoring',
     description: '探针采样轨迹与去重后的真实挂载点容量',
+  },
+  {
+    id: 'processes',
+    label: '进程',
+    shortLabel: '进程',
+    pluginId: null,
+    description: '实时进程资源占用、监听端口映射、详情检视与受控信号操作',
   },
   {
     id: 'systemd',
@@ -105,6 +113,7 @@ export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
   if (value === 'monitoring' || value === 'disks') return 'disks'
   if (
     value === 'projects' ||
+    value === 'processes' ||
     value === 'systemd' ||
     value === 'docker' ||
     value === 'network' ||
@@ -278,9 +287,23 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   auth_logout: '退出管理登录',
   ufw_allow: '放行 UFW 端口',
   ufw_deny: '拒绝 UFW 端口',
+  ufw_limit: '限速 UFW 端口',
   ufw_delete: '删除 UFW 规则',
+  ufw_reload: '重载 UFW 防火墙',
+  ufw_enable: '安全启用 UFW 防火墙',
+  ufw_disable: '停用 UFW 防火墙',
+  process_hup: '重载进程 (SIGHUP)',
+  process_term: '优雅终止进程 (SIGTERM)',
+  process_kill: '强制结束进程 (SIGKILL)',
   ssh_test: '测试 SSH 连通',
   probe_remote_install: 'SSH 远程安装探针',
+  dns_account_create: '新增域名商账号',
+  dns_account_update: '更新域名商账号',
+  dns_account_delete: '删除域名商账号',
+  dns_record_create: '新增 DNS 记录',
+  dns_record_update: '修改 DNS 记录',
+  dns_record_delete: '删除 DNS 记录',
+  domains_sync: '同步域名商',
 }
 
 /** 将后端英文审计 action code 翻译为易读中文 */
@@ -307,6 +330,24 @@ export function formatMemoryMb(memMb: number | null | undefined): string {
   if (memMb === null || memMb === undefined || !Number.isFinite(memMb)) return '缺测'
   if (memMb >= 1024) return `${(memMb / 1024).toFixed(2)} GB`
   return `${Math.round(memMb)} MB`
+}
+
+export function formatElapsedSeconds(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return '—'
+  if (sec < 60) return `${Math.floor(sec)}s`
+  if (sec < 3600) {
+    const m = Math.floor(sec / 60)
+    const s = Math.floor(sec % 60)
+    return `${m}m${s > 0 ? ` ${s}s` : ''}`
+  }
+  if (sec < 86400) {
+    const h = Math.floor(sec / 3600)
+    const m = Math.floor((sec % 3600) / 60)
+    return `${h}h${m > 0 ? ` ${m}m` : ''}`
+  }
+  const d = Math.floor(sec / 86400)
+  const h = Math.floor((sec % 86400) / 3600)
+  return `${d}天${h > 0 ? ` ${h}h` : ''}`
 }
 
 export function focusFrameClass(isFocused: boolean): string {

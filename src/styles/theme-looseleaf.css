@@ -8,7 +8,7 @@
      3. Semantic DOM Controls (Accessible Reka UI + hard-offset paper shadows)
    ========================================================================== */
 
-:root[data-skin='looseleaf'] {
+html[data-skin='looseleaf'] {
   color-scheme: light;
 
   /* Typography */
@@ -105,9 +105,23 @@
   --input: var(--ll-border);
   --ring: var(--ll-marker);
   --radius: var(--ll-radius);
+
+  /* Sidebar Rail Tokens — Warm Looseleaf Paper */
+  --sb-bg: var(--ll-surface);
+  --sb-border: var(--ll-border);
+  --sb-fg: var(--ll-ink);
+  --sb-muted: var(--ll-ink-muted);
+  --sb-hover: var(--ll-surface-hover);
+  --sb-active-bg: var(--ll-hi-soft);
+  --sb-active-fg: var(--ll-ink);
+  --sb-active-bar: var(--ll-marker);
+  --sb-badge-bg: var(--ll-paper-2);
+  --sb-badge-fg: var(--ll-ink-2);
+  --sb-card-bg: var(--ll-paper);
+  --sb-card-border: var(--ll-border);
 }
 
-:root.dark[data-skin='looseleaf'] {
+html.dark[data-skin='looseleaf'] {
   color-scheme: dark;
 
   /* Plane 1: Deep Charcoal Draft Notebook Paper */
@@ -194,6 +208,20 @@
   --input: var(--ll-border);
   --ring: var(--ll-marker);
   --radius: var(--ll-radius);
+
+  /* Sidebar Rail Tokens — Dark Draftbook */
+  --sb-bg: var(--ll-surface);
+  --sb-border: var(--ll-border);
+  --sb-fg: var(--ll-ink);
+  --sb-muted: var(--ll-ink-muted);
+  --sb-hover: var(--ll-surface-hover);
+  --sb-active-bg: var(--ll-hi-soft);
+  --sb-active-fg: var(--ll-ink);
+  --sb-active-bar: var(--ll-marker);
+  --sb-badge-bg: var(--ll-paper-2);
+  --sb-badge-fg: var(--ll-ink-2);
+  --sb-card-bg: var(--ll-paper);
+  --sb-card-border: var(--ll-border);
 }
 
 /* ==========================================================================

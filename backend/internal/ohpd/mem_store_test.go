@@ -3,6 +3,7 @@ package ohpd
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -61,6 +62,7 @@ type memInventory struct {
 	NginxSites        []protocol.ProbeNginxSite
 	SSHKeys           []protocol.ProbeSSHKey
 	SSHPolicy         *protocol.ProbeSSHPolicy
+	Processes         []protocol.ProbeProcess
 	CollectorStatuses map[string]protocol.CollectorState
 }
 
@@ -95,6 +97,8 @@ type MemStore struct {
 	services       map[string]protocol.BusinessService
 	instances      map[string]protocol.DeploymentInstance
 	domains        map[string]protocol.RegisteredDomain
+	dnsAccounts    map[string]*DNSProviderAccountRecord
+	dnsRecords     map[string][]protocol.DNSRecord
 	endpoints      map[string]protocol.HostnameEndpoint
 	anomalies      []*memAnomaly
 	plugins        []protocol.PluginConfig
@@ -115,6 +119,8 @@ func NewMemStore() *MemStore {
 		services:       make(map[string]protocol.BusinessService),
 		instances:      make(map[string]protocol.DeploymentInstance),
 		domains:        make(map[string]protocol.RegisteredDomain),
+		dnsAccounts:    make(map[string]*DNSProviderAccountRecord),
+		dnsRecords:     make(map[string][]protocol.DNSRecord),
 		endpoints:      make(map[string]protocol.HostnameEndpoint),
 		plugins:        defaultTestPlugins(),
 	}
@@ -351,6 +357,9 @@ func (m *MemStore) IngestProbeReport(_ context.Context, params IngestReportParam
 		}
 		if ri.SSHPolicy != nil {
 			inv.SSHPolicy = ri.SSHPolicy
+		}
+		if ri.Processes != nil {
+			inv.Processes = ri.Processes
 		}
 		if ri.CollectorStatuses != nil {
 			cp := make(map[string]protocol.CollectorState, len(ri.CollectorStatuses))
@@ -594,6 +603,9 @@ func (m *MemStore) GetHostDetail(_ context.Context, hostID string, now time.Time
 		bundle.NginxSites = ConvertProbeNginxSites(hostID, inv.NginxSites, nil, nil)
 		bundle.SSHKeys = ConvertProbeSSHKeys(hostID, inv.SSHKeys)
 		bundle.SSHPolicy = ConvertProbeSSHPolicy(inv.SSHPolicy)
+		if len(inv.Processes) > 0 {
+			bundle.Processes = ConvertProbeProcesses(inv.Processes)
+		}
 		if len(inv.CollectorStatuses) > 0 {
 			cp := make(map[string]protocol.CollectorState, len(inv.CollectorStatuses))
 			for k, v := range inv.CollectorStatuses {
@@ -1160,4 +1172,412 @@ func clonePluginSettingsRecord(rec *PluginSettingsRecord) *PluginSettingsRecord 
 		out.SecretsMasked[k] = v
 	}
 	return out
+}
+
+func (m *MemStore) GetRegisteredDomain(_ context.Context, domainID string, _ time.Time) (*protocol.RegisteredDomain, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.domains[domainID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	d.RecordCount = len(m.dnsRecords[domainID])
+	cp := d
+	return &cp, nil
+}
+
+func (m *MemStore) UpsertSyncedDomain(_ context.Context, in SyncedDomainUpsert, now time.Time) (*protocol.RegisteredDomain, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	domain := strings.ToLower(strings.TrimSpace(in.Domain))
+	domID := "dom-" + slugify(domain)
+	var existing protocol.RegisteredDomain
+	found := false
+	for id, d := range m.domains {
+		if strings.EqualFold(d.Domain, domain) {
+			domID = id
+			existing = d
+			found = true
+			break
+		}
+	}
+	if !found {
+		existing = protocol.RegisteredDomain{
+			ID:          domID,
+			Domain:      domain,
+			Nameservers: []string{},
+			Status:      "active",
+		}
+	}
+	if in.Provider != "" {
+		existing.Provider = in.Provider
+		existing.ProviderZoneID = in.ProviderZoneID
+		existing.ProviderAccountID = in.ProviderAccountID
+		existing.ProviderAccountName = in.ProviderAccountName
+	} else if in.ClearProvider != "" && existing.Provider == in.ClearProvider &&
+		(in.ClearAccountID == "" || existing.ProviderAccountID == "" || existing.ProviderAccountID == in.ClearAccountID) {
+		existing.Provider = ""
+		existing.ProviderZoneID = ""
+		existing.ProviderAccountID = ""
+		existing.ProviderAccountName = ""
+	}
+	isGenericRegistrar := func(r string) bool {
+		return r == "" || r == "Cloudflare DNS" || r == "阿里云 DNS" || strings.HasPrefix(r, "待接入（")
+	}
+	if in.Registrar != "" {
+		if !isGenericRegistrar(in.Registrar) || isGenericRegistrar(existing.Registrar) {
+			existing.Registrar = in.Registrar
+		}
+	} else if strings.HasPrefix(existing.Registrar, "待接入（") {
+		existing.Registrar = ""
+	}
+	if strings.HasPrefix(existing.OwnerNote, "由主宿主机 Nginx 站点自动发现") {
+		existing.OwnerNote = ""
+	}
+	if in.AutoRenew != nil {
+		existing.AutoRenew = *in.AutoRenew
+	}
+	if in.RegisteredAt != nil {
+		existing.RegisteredAt = in.RegisteredAt.UTC().Format(time.RFC3339)
+	}
+	if in.ExpiresAt != nil {
+		existing.ExpiresAt = in.ExpiresAt.UTC().Format(time.RFC3339)
+		existing.DaysUntilExpiry = int(math.Floor(in.ExpiresAt.Sub(now).Hours() / 24.0))
+	}
+	if len(in.Nameservers) > 0 {
+		existing.Nameservers = append([]string(nil), in.Nameservers...)
+	}
+	if in.DNSSEC != nil {
+		existing.DNSSEC = *in.DNSSEC
+	}
+	if in.Status != "" {
+		existing.Status = in.Status
+	}
+	ts := in.SyncedAt.UTC()
+	if ts.IsZero() {
+		ts = now.UTC()
+	}
+	existing.LastSyncedAt = ts.Format(time.RFC3339)
+	existing.SyncError = in.SyncError
+	existing.RecordCount = len(m.dnsRecords[domID])
+	m.domains[domID] = existing
+	cp := existing
+	return &cp, nil
+}
+
+func (m *MemStore) ReplaceDomainDNSRecords(_ context.Context, domainID, provider string, records []protocol.DNSRecord, syncedAt time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	kept := make([]protocol.DNSRecord, 0, len(records))
+	for _, r := range m.dnsRecords[domainID] {
+		if r.Provider != provider {
+			kept = append(kept, r)
+		}
+	}
+	for _, r := range records {
+		if r.ID == "" {
+			r.ID = fmt.Sprintf("dnsrec-%s-%s", provider, slugify(r.ProviderRecordID))
+		}
+		r.RegisteredDomainID = domainID
+		r.Provider = provider
+		r.SyncedAt = syncedAt.UTC().Format(time.RFC3339)
+		kept = append(kept, r)
+	}
+	m.dnsRecords[domainID] = kept
+	if d, ok := m.domains[domainID]; ok {
+		d.RecordCount = len(kept)
+		m.domains[domainID] = d
+	}
+
+	authMap := buildAuthoritativeEndpointMap(records)
+	updated := 0
+	for id, ep := range m.endpoints {
+		if ep.RegisteredDomainID != domainID {
+			continue
+		}
+		key := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ep.FQDN)), ".")
+		if auth, ok := authMap[key]; ok {
+			if ep.RecordType != auth.recType || ep.ExpectedValue != auth.value {
+				ep.RecordType = auth.recType
+				ep.ExpectedValue = auth.value
+				m.endpoints[id] = ep
+				updated++
+			}
+		}
+	}
+	return updated, nil
+}
+
+func (m *MemStore) ListDomainDNSRecords(_ context.Context, domainID string) ([]protocol.DNSRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src := m.dnsRecords[domainID]
+	out := make([]protocol.DNSRecord, len(src))
+	copy(out, src)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Type != out[j].Type {
+			return out[i].Type < out[j].Type
+		}
+		if out[i].FQDN != out[j].FQDN {
+			return out[i].FQDN < out[j].FQDN
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (m *MemStore) GetDomainDNSRecord(_ context.Context, domainID, recordID string) (*protocol.DNSRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.dnsRecords[domainID] {
+		if r.ID == recordID || r.ProviderRecordID == recordID {
+			cp := r
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) UpsertDomainDNSRecord(_ context.Context, rec protocol.DNSRecord, syncedAt time.Time) (*protocol.DNSRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.ID == "" {
+		rec.ID = fmt.Sprintf("dnsrec-%s-%s", rec.Provider, slugify(rec.ProviderRecordID))
+	}
+	rec.SyncedAt = syncedAt.UTC().Format(time.RFC3339)
+	list := m.dnsRecords[rec.RegisteredDomainID]
+	replaced := false
+	for i := range list {
+		if list[i].ID == rec.ID || (list[i].Provider == rec.Provider && list[i].ProviderRecordID == rec.ProviderRecordID) {
+			rec.ID = list[i].ID
+			list[i] = rec
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		list = append(list, rec)
+	}
+	m.dnsRecords[rec.RegisteredDomainID] = list
+	if d, ok := m.domains[rec.RegisteredDomainID]; ok {
+		d.RecordCount = len(list)
+		m.domains[rec.RegisteredDomainID] = d
+	}
+	cp := rec
+	return &cp, nil
+}
+
+func (m *MemStore) DeleteDomainDNSRecord(_ context.Context, domainID, recordID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.dnsRecords[domainID]
+	for i, r := range list {
+		if r.ID == recordID || r.ProviderRecordID == recordID {
+			m.dnsRecords[domainID] = append(list[:i], list[i+1:]...)
+			if d, ok := m.domains[domainID]; ok {
+				d.RecordCount = len(m.dnsRecords[domainID])
+				m.domains[domainID] = d
+			}
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+func (m *MemStore) GetHostnameEndpoint(_ context.Context, endpointID string, _ time.Time) (*protocol.HostnameEndpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ep, ok := m.endpoints[endpointID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := ep
+	return &cp, nil
+}
+
+func (m *MemStore) RecordEndpointObservation(_ context.Context, obs EndpointProbeObservation, now time.Time) (*protocol.HostnameEndpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ep, ok := m.endpoints[obs.EndpointID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	ep.ObservedValue = obs.ObservedValue
+	ep.DNSMatch = obs.DNSMatch
+	ep.ObservedFrom = obs.ObservedFrom
+	obsAt := obs.ObservedAt.UTC()
+	if obsAt.IsZero() {
+		obsAt = now.UTC()
+	}
+	ep.ObservedAt = obsAt.Format(time.RFC3339)
+	ep.TLSStatus = obs.TLSStatus
+	ep.TLSIssuer = obs.TLSIssuer
+	if obs.TLSExpiresAt != nil {
+		s := obs.TLSExpiresAt.UTC().Format(time.RFC3339)
+		ep.TLSExpiresAt = &s
+	} else {
+		ep.TLSExpiresAt = nil
+	}
+	ep.TLSDaysLeft = obs.TLSDaysLeft
+	ep.HTTPStatus = obs.HTTPStatus
+	ep.HTTPLatencyMs = obs.HTTPLatencyMs
+	ep.EndpointHealth = obs.EndpointHealth
+	m.endpoints[obs.EndpointID] = ep
+	cp := ep
+	return &cp, nil
+}
+
+func cloneDNSProviderAccount(rec *DNSProviderAccountRecord) *DNSProviderAccountRecord {
+	if rec == nil {
+		return nil
+	}
+	out := &DNSProviderAccountRecord{
+		ID:              rec.ID,
+		Provider:        rec.Provider,
+		Name:            rec.Name,
+		Note:            rec.Note,
+		Enabled:         rec.Enabled,
+		SecretsEnc:      make(map[string]string, len(rec.SecretsEnc)),
+		SecretsMasked:   make(map[string]string, len(rec.SecretsMasked)),
+		LastTestedAt:    rec.LastTestedAt,
+		LastTestMessage: rec.LastTestMessage,
+		CreatedAt:       rec.CreatedAt,
+		UpdatedAt:       rec.UpdatedAt,
+	}
+	if rec.LastTestOK != nil {
+		v := *rec.LastTestOK
+		out.LastTestOK = &v
+	}
+	for k, v := range rec.SecretsEnc {
+		out.SecretsEnc[k] = v
+	}
+	for k, v := range rec.SecretsMasked {
+		out.SecretsMasked[k] = v
+	}
+	return out
+}
+
+func (m *MemStore) ListDNSProviderAccounts(_ context.Context) ([]DNSProviderAccountRecord, map[string]int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	accounts := make([]DNSProviderAccountRecord, 0, len(m.dnsAccounts))
+	for _, a := range m.dnsAccounts {
+		accounts = append(accounts, *cloneDNSProviderAccount(a))
+	}
+	sort.Slice(accounts, func(i, j int) bool {
+		if accounts[i].Provider != accounts[j].Provider {
+			return accounts[i].Provider < accounts[j].Provider
+		}
+		if !accounts[i].CreatedAt.Equal(accounts[j].CreatedAt) {
+			return accounts[i].CreatedAt.Before(accounts[j].CreatedAt)
+		}
+		return accounts[i].ID < accounts[j].ID
+	})
+
+	counts := make(map[string]int, len(accounts))
+	for _, d := range m.domains {
+		if d.ProviderAccountID != "" {
+			counts[d.ProviderAccountID]++
+		}
+	}
+	return accounts, counts, nil
+}
+
+func (m *MemStore) GetDNSProviderAccount(_ context.Context, id string) (*DNSProviderAccountRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.dnsAccounts[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneDNSProviderAccount(a), nil
+}
+
+func (m *MemStore) UpsertDNSProviderAccount(_ context.Context, rec DNSProviderAccountRecord, now time.Time) (*DNSProviderAccountRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ts := now.UTC()
+	cp := cloneDNSProviderAccount(&rec)
+	cp.Name = strings.TrimSpace(cp.Name)
+	cp.Note = strings.TrimSpace(cp.Note)
+	if prev, ok := m.dnsAccounts[rec.ID]; ok {
+		cp.CreatedAt = prev.CreatedAt
+		cp.LastTestedAt = prev.LastTestedAt
+		cp.LastTestOK = prev.LastTestOK
+		cp.LastTestMessage = prev.LastTestMessage
+	} else {
+		cp.CreatedAt = ts
+	}
+	cp.UpdatedAt = ts
+	m.dnsAccounts[rec.ID] = cp
+
+	// Propagate rename to bound domains.
+	for id, d := range m.domains {
+		if d.ProviderAccountID == rec.ID {
+			d.ProviderAccountName = rec.Name
+			m.domains[id] = d
+		}
+	}
+	return cloneDNSProviderAccount(cp), nil
+}
+
+func (m *MemStore) UpdateDNSProviderAccountTestResult(_ context.Context, id string, testedAt time.Time, ok bool, message string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, exists := m.dnsAccounts[id]
+	if !exists {
+		return ErrNotFound
+	}
+	ts := testedAt.UTC()
+	v := ok
+	a.LastTestedAt = &ts
+	a.LastTestOK = &v
+	a.LastTestMessage = message
+	a.UpdatedAt = ts
+	return nil
+}
+
+func (m *MemStore) DeleteDNSProviderAccount(_ context.Context, id string, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, exists := m.dnsAccounts[id]
+	if !exists {
+		return ErrNotFound
+	}
+	for domID, d := range m.domains {
+		if d.ProviderAccountID == id {
+			// Clear records for this provider on detached domains.
+			var kept []protocol.DNSRecord
+			for _, r := range m.dnsRecords[domID] {
+				if r.Provider != a.Provider {
+					kept = append(kept, r)
+				}
+			}
+			m.dnsRecords[domID] = kept
+			d.Provider = ""
+			d.ProviderZoneID = ""
+			d.ProviderAccountID = ""
+			d.ProviderAccountName = ""
+			d.RecordCount = len(kept)
+			m.domains[domID] = d
+		}
+	}
+	delete(m.dnsAccounts, id)
+	return nil
+}
+
+func (m *MemStore) BackfillLegacyDomainAccount(_ context.Context, provider, accountID, accountName string, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, d := range m.domains {
+		if d.Provider == provider && d.ProviderAccountID == "" {
+			d.ProviderAccountID = accountID
+			d.ProviderAccountName = accountName
+			m.domains[id] = d
+		}
+	}
+	return nil
 }

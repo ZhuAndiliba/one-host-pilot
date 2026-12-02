@@ -628,7 +628,7 @@ function firewallPolicyVariant(types?: string) {
           </label>
 
           <label class="space-y-1 text-[11px] text-ink-muted">
-            <span>API 密钥（AES-256-GCM 加密存储，绝不回传明文）</span>
+            <span>API 密钥（加密存储）</span>
             <Input
               v-model="formApiKey"
               type="password"
@@ -636,7 +636,7 @@ function firewallPolicyVariant(types?: string) {
               mono
               :placeholder="
                 isBound && binding?.apiKeyMasked
-                  ? `已配置 ${binding.apiKeyMasked}（留空保持原密钥不变）`
+                  ? `已配置 ${binding.apiKeyMasked}（留空保持不变）`
                   : '在宝塔「面板设置 -> API 接口」获取密钥'
               "
             />
@@ -705,7 +705,7 @@ function firewallPolicyVariant(types?: string) {
     >
       <div class="flex items-center gap-2 text-xs text-ink-muted">
         <RefreshCw class="h-3.5 w-3.5 animate-spin text-marker" />
-        <span>正在从宝塔面板拉取站点、防火墙、计划任务与数据库列表…</span>
+        <span>加载宝塔面板数据中…</span>
       </div>
     </InkCard>
 

@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Box,
   Cog,
+  Cpu,
   Crosshair,
   Globe,
   HardDrive,
@@ -27,6 +28,7 @@ import HostHeaderBar from '@/components/host/HostHeaderBar.vue'
 import HostTabDisabledCard from '@/components/host/HostTabDisabledCard.vue'
 import HostProjectsTab from '@/components/host/HostProjectsTab.vue'
 import HostDisksTab from '@/components/host/HostDisksTab.vue'
+import HostProcessesTab from '@/components/host/HostProcessesTab.vue'
 import HostSystemdTab from '@/components/host/HostSystemdTab.vue'
 import HostDockerTab from '@/components/host/HostDockerTab.vue'
 import HostNetworkTab from '@/components/host/HostNetworkTab.vue'
@@ -50,6 +52,7 @@ const pluginStore = usePluginStore()
 const TAB_ICONS: Record<HostDetailTabId, Component> = {
   projects: Layers,
   disks: HardDrive,
+  processes: Cpu,
   systemd: Cog,
   docker: Box,
   network: Shield,
@@ -144,8 +147,16 @@ const focusDisplayLabel = computed<string>(() => {
   const site = detail.value.nginxSites.find((s) => s.id === id || s.name === id)
   if (site) return site.name
 
-  const port = detail.value.listeningPorts.find((p) => p.id === id)
-  if (port) return `${port.proto}:${port.port} (${port.processName})`
+  const port = detail.value.listeningPorts.find(
+    (p) => p.id === id || `port-${p.proto}-${p.port}` === id || `port-${p.port}` === id,
+  )
+  if (port) return `${port.proto}:${port.port}${port.processName ? ` (${port.processName})` : ''}`
+
+  if (id.startsWith('pid-')) {
+    const pidNum = Number.parseInt(id.slice(4), 10)
+    const proc = detail.value.processes?.find((p) => p.pid === pidNum)
+    return proc ? `${proc.name} (PID ${proc.pid})` : `PID ${id.slice(4)}`
+  }
 
   const fw = detail.value.firewallRules.find((r) => r.id === id)
   if (fw) return `${fw.engine} ${fw.portProto}`
@@ -169,6 +180,7 @@ const tabCounters = computed<
     return {
       projects: { count: 0, alert: false },
       disks: { count: 0, alert: false },
+      processes: { count: 0, alert: false },
       systemd: { count: 0, alert: false },
       docker: { count: 0, alert: false },
       network: { count: 0, alert: false },
@@ -205,6 +217,10 @@ const tabCounters = computed<
     disks: {
       count: d.disks.length,
       alert: badDisks > 0 || h.probeStatus === 'stale',
+    },
+    processes: {
+      count: d.processes?.length ?? 0,
+      alert: (d.processes ?? []).some((p) => p.state?.startsWith('Z')),
     },
     systemd: {
       count: d.systemdUnits.length,
@@ -512,6 +528,13 @@ function clearFocus() {
             :focus-id="focusId"
           />
 
+          <HostProcessesTab
+            v-else-if="activeTab === 'processes'"
+            :host="host"
+            :focus-id="focusId"
+            @focus-object="handleFocusObject"
+          />
+
           <HostSystemdTab
             v-else-if="activeTab === 'systemd'"
             :host="host"
@@ -536,6 +559,7 @@ function clearFocus() {
             :network-collector-state="detail.collectorStatus?.network"
             :firewall-collector-state="detail.collectorStatus?.firewall"
             :focus-id="focusId"
+            @focus-object="handleFocusObject"
           />
 
           <HostNginxTab
