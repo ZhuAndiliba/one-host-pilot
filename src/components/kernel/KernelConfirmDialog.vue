@@ -35,10 +35,11 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   endpoint: '主机名入口',
   plugin: '内置插件',
   claude: 'Claude 只读助手',
+  bt_panel: '宝塔面板',
 }
 
 function handleConfirm() {
-  opsStore.confirmPendingAction()
+  void opsStore.confirmPendingAction()
 }
 
 function handleCancel() {
@@ -54,6 +55,8 @@ function handleCancel() {
     :tone="dialogTone"
     size="md"
     :confirm-text="action?.confirmButtonText || '确认执行'"
+    :confirm-loading="opsStore.isExecutingAction.value"
+    :prevent-close="opsStore.isExecutingAction.value"
     cancel-text="取消"
     audit-note="微内核安全护栏：该变更经二次确认后生效，结果（含拦截）强制写入全局与单机审计日志"
     @confirm="handleConfirm"
@@ -67,7 +70,7 @@ function handleCancel() {
           <dd class="flex flex-wrap items-center gap-1.5 font-medium text-ink">
             <span class="font-mono-num break-all">{{ action.targetLabel }}</span>
             <Badge variant="outline" size="xs">
-              {{ TARGET_TYPE_LABELS[action.targetType] }}
+              {{ TARGET_TYPE_LABELS[action.targetType] ?? action.targetType }}
             </Badge>
           </dd>
 

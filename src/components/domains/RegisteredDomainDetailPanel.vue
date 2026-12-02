@@ -19,8 +19,12 @@ import { usePluginStore } from '@/stores/plugins'
 import type { RegisteredDomain } from '@/types/domain'
 import {
   formatHttpSummary,
+  formatTlsDaysLeft,
   getEndpointHealthMeta,
   getRegisteredDomainMeta,
+  hasKnownDomainExpiry,
+  isDomainExpiringSoon,
+  PENDING_REGISTRAR_HINT,
 } from './domainFormat'
 
 const props = defineProps<{
@@ -40,16 +44,17 @@ const claudeStore = useClaudeStore()
 const childEndpoints = computed(() => opsStore.getEndpointsByDomain(props.domain.id))
 const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
 const domainMeta = computed(() => getRegisteredDomainMeta(props.domain))
-const isExpiringUrgent = computed(
-  () => props.domain.status === 'expiring_soon' || props.domain.daysUntilExpiry <= 30,
-)
+const hasExpiry = computed(() => hasKnownDomainExpiry(props.domain))
+const isExpiringUrgent = computed(() => isDomainExpiringSoon(props.domain))
 
 function openClaudeForDomain() {
   claudeStore.openWithScope({
     type: 'domain',
     targetId: props.domain.id,
     label: `注册域：${props.domain.domain}`,
-    sublabel: `${props.domain.registrar} · 剩余 ${props.domain.daysUntilExpiry} 天`,
+    sublabel: hasExpiry.value
+      ? `${props.domain.registrar || '未接入域名商'} · 剩余 ${props.domain.daysUntilExpiry} 天`
+      : `${props.domain.registrar || '待接入域名商插件'} · 下属 ${childEndpoints.value.length} 个入口`,
     routePath: route.fullPath,
   })
 }
@@ -77,7 +82,7 @@ function openClaudeForDomain() {
           <InkBadge :status="domainMeta.badgeStatus" :label="domainMeta.label" size="xs" />
         </div>
         <p class="mt-1 text-xs text-ink-muted">
-          注册商：{{ domain.registrar }} · 下属 {{ childEndpoints.length }} 个主机名入口
+          注册商：{{ domain.registrar || '待接入域名商插件' }} · 下属 {{ childEndpoints.length }} 个主机名入口
         </p>
       </div>
 
@@ -118,26 +123,31 @@ function openClaudeForDomain() {
         <div class="grid grid-cols-2 gap-2">
           <div class="rounded-[4px] bg-paper-2/60 px-2.5 py-1.5">
             <div class="text-[10px] text-ink-muted">注册商</div>
-            <div class="mt-0.5 text-xs font-medium text-ink">{{ domain.registrar }}</div>
+            <div class="mt-0.5 text-xs font-medium text-ink">
+              {{ domain.registrar || '未接入域名商插件' }}
+            </div>
           </div>
 
           <div class="rounded-[4px] bg-paper-2/60 px-2.5 py-1.5">
             <div class="text-[10px] text-ink-muted">续费方式</div>
-            <div class="mt-0.5 flex items-center gap-1.5">
-              <Badge :variant="domain.autoRenew ? 'ok' : 'danger'" size="xs">
-                {{ domain.autoRenew ? '自动续费' : '手动续费' }}
-              </Badge>
-              <Badge :variant="domain.dnssec ? 'outline' : 'secondary'" size="xs">
-                <ShieldCheck v-if="domain.dnssec" class="h-3 w-3 text-status-ok" />
-                DNSSEC {{ domain.dnssec ? '已启' : '未启' }}
-              </Badge>
+            <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
+              <template v-if="hasExpiry">
+                <Badge :variant="domain.autoRenew ? 'ok' : 'danger'" size="xs">
+                  {{ domain.autoRenew ? '自动续费' : '手动续费' }}
+                </Badge>
+                <Badge :variant="domain.dnssec ? 'outline' : 'secondary'" size="xs">
+                  <ShieldCheck v-if="domain.dnssec" class="h-3 w-3 text-status-ok" />
+                  DNSSEC {{ domain.dnssec ? '已启' : '未启' }}
+                </Badge>
+              </template>
+              <span v-else class="text-[11px] text-ink-muted">待同步</span>
             </div>
           </div>
 
           <div class="rounded-[4px] bg-paper-2/60 px-2.5 py-1.5">
             <div class="text-[10px] text-ink-muted">注册日期</div>
             <div class="font-mono-num mt-0.5 text-xs font-medium text-ink">
-              {{ domain.registeredAt }}
+              {{ domain.registeredAt || '—' }}
             </div>
           </div>
 
@@ -146,7 +156,7 @@ function openClaudeForDomain() {
               <CalendarClock class="h-3 w-3" />
               <span>到期时间</span>
             </div>
-            <div class="mt-0.5 flex items-baseline gap-1.5">
+            <div v-if="hasExpiry" class="mt-0.5 flex items-baseline gap-1.5">
               <span
                 class="font-mono-num text-xs font-semibold"
                 :class="isExpiringUrgent ? 'text-status-danger' : 'text-ink'"
@@ -160,13 +170,16 @@ function openClaudeForDomain() {
                 (剩 {{ domain.daysUntilExpiry }} 天)
               </span>
             </div>
+            <div v-else class="mt-0.5 text-[11px] leading-snug text-ink-muted">
+              {{ PENDING_REGISTRAR_HINT }}
+            </div>
           </div>
         </div>
 
         <!-- 权威 NS 列表 -->
         <div class="border-t border-ink-border-subtle pt-2">
           <div class="mb-1 text-[11px] font-medium text-ink-muted">权威名称服务器 (NS)</div>
-          <div class="flex flex-wrap gap-1.5">
+          <div v-if="domain.nameservers.length > 0" class="flex flex-wrap gap-1.5">
             <span
               v-for="ns in domain.nameservers"
               :key="ns"
@@ -176,6 +189,7 @@ function openClaudeForDomain() {
               {{ ns }}
             </span>
           </div>
+          <p v-else class="text-[11px] text-ink-faint">待接入域名商插件后自动同步权威 NS 记录</p>
         </div>
 
         <p v-if="domain.ownerNote" class="border-t border-ink-border-subtle pt-2 text-xs leading-relaxed text-ink-2">
@@ -219,7 +233,7 @@ function openClaudeForDomain() {
             <div class="font-mono-num mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-muted">
               <span>DNS {{ ep.dnsMatch ? '匹配' : '偏差' }}</span>
               <span>·</span>
-              <span>TLS {{ ep.tlsDaysLeft !== null ? `${ep.tlsDaysLeft}天` : '缺测' }}</span>
+              <span>TLS {{ formatTlsDaysLeft(ep.tlsDaysLeft) }}</span>
               <span>·</span>
               <span
                 :class="

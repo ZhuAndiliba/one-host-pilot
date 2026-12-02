@@ -1,0 +1,861 @@
+package ohpd
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"one-host-pilot/backend/internal/protocol"
+)
+
+type memHost struct {
+	ID                  string
+	Name                string
+	Hostname            string
+	Region              string
+	Provider            string
+	OS                  string
+	Kernel              string
+	IP                  string
+	Role                string
+	ProbeStatus         protocol.ProbeStatus
+	LastSampleAt        *time.Time
+	LastSampleChangedAt *time.Time
+	LastPayloadDigest   string
+	IsRepeatedSample    bool
+	ProbeVersion        string
+	BootID              string
+	LastSeq             int64
+	ProbeNote           string
+	CreatedAt           time.Time
+}
+
+type memCred struct {
+	CredentialID string
+	HostID       string
+	TokenHash    string
+	CreatedAt    time.Time
+	LastUsedAt   *time.Time
+	RevokedAt    *time.Time
+}
+
+type memMetricSnapshot struct {
+	HostID           string
+	CollectedAt      time.Time
+	ReceivedAt       time.Time
+	PayloadDigest    string
+	IsRepeatedSample bool
+	Metrics          protocol.ProbeMetrics
+}
+
+type memInventory struct {
+	Disks             []protocol.ProbeDisk
+	SystemdUnits      []protocol.ProbeSystemdUnit
+	DockerContainers  []protocol.ProbeDockerContainer
+	ListeningPorts    []protocol.ProbeListeningPort
+	FirewallRules     []protocol.ProbeFirewallRule
+	NginxSites        []protocol.ProbeNginxSite
+	SSHKeys           []protocol.ProbeSSHKey
+	SSHPolicy         *protocol.ProbeSSHPolicy
+	CollectorStatuses map[string]protocol.CollectorState
+}
+
+type memAnomaly struct {
+	ID                        string
+	HostID                    string
+	Severity                  protocol.AnomalySeverity
+	Title                     string
+	Brief                     string
+	PluginID                  string
+	TargetTab                 string
+	TargetObjectID            string
+	TargetLabel               string
+	DetectedAt                time.Time
+	LastSeenAt                time.Time
+	AcknowledgedAt            *time.Time
+	ResolvedAt                *time.Time
+	PersistedBeforeDisconnect bool
+}
+
+// MemStore is an in-memory Store implementation for fast, deterministic unit tests.
+type MemStore struct {
+	mu          sync.Mutex
+	hosts       map[string]*memHost
+	creds       map[string]*memCred
+	snapshots   map[string][]memMetricSnapshot
+	inventories map[string]*memInventory
+	btBindings  map[string]*BtBindingRecord
+	projects    map[string]protocol.Project
+	services    map[string]protocol.BusinessService
+	instances   map[string]protocol.DeploymentInstance
+	domains     map[string]protocol.RegisteredDomain
+	endpoints   map[string]protocol.HostnameEndpoint
+	anomalies   []*memAnomaly
+	plugins     []protocol.PluginConfig
+	audits      []protocol.AuditLogEntry
+	pingErr     error
+}
+
+func NewMemStore() *MemStore {
+	return &MemStore{
+		hosts:       make(map[string]*memHost),
+		creds:       make(map[string]*memCred),
+		snapshots:   make(map[string][]memMetricSnapshot),
+		inventories: make(map[string]*memInventory),
+		btBindings:  make(map[string]*BtBindingRecord),
+		projects:    make(map[string]protocol.Project),
+		services:    make(map[string]protocol.BusinessService),
+		instances:   make(map[string]protocol.DeploymentInstance),
+		domains:     make(map[string]protocol.RegisteredDomain),
+		endpoints:   make(map[string]protocol.HostnameEndpoint),
+		plugins:     defaultTestPlugins(),
+	}
+}
+
+func defaultTestPlugins() []protocol.PluginConfig {
+	return []protocol.PluginConfig{
+		{ID: "monitoring", Name: "监控与磁盘", Category: "observability", CategoryLabel: "可观测性", DefaultEnabled: true, Enabled: true},
+		{ID: "systemd", Name: "systemd 服务", Category: "runtime", CategoryLabel: "运行时", DefaultEnabled: true, Enabled: true},
+		{ID: "docker", Name: "Docker 容器", Category: "runtime", CategoryLabel: "运行时", DefaultEnabled: true, Enabled: true},
+		{ID: "network", Name: "网络与防火墙", Category: "edge", CategoryLabel: "网络与边缘", DefaultEnabled: true, Enabled: true},
+		{ID: "nginx", Name: "Nginx 站点", Category: "edge", CategoryLabel: "网络与边缘", DefaultEnabled: true, Enabled: true},
+		{ID: "domains", Name: "域名资产", Category: "edge", CategoryLabel: "网络与边缘", DefaultEnabled: true, Enabled: true},
+		{ID: "ssh", Name: "SSH 与公钥", Category: "security", CategoryLabel: "安全基线", DefaultEnabled: true, Enabled: true},
+		{ID: "claude", Name: "Claude 只读排查", Category: "assistant", CategoryLabel: "辅助排查", DefaultEnabled: true, Enabled: true},
+		{ID: "looseleaf-theme", Name: "Looseleaf 纸墨手绘主题", Category: "appearance", CategoryLabel: "外观主题", DefaultEnabled: false, Enabled: false},
+		{ID: "bt-panel", Name: "宝塔面板桥接", Category: "integration", CategoryLabel: "第三方桥接", DefaultEnabled: false, Enabled: false},
+	}
+}
+
+func (m *MemStore) Ping(_ context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pingErr
+}
+
+func (m *MemStore) RegisterHost(_ context.Context, req protocol.RegisterHostRequest, cred GeneratedCredential, now time.Time) (protocol.RegisterHostResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	h, ok := m.hosts[req.ID]
+	if !ok {
+		h = &memHost{
+			ID:          req.ID,
+			ProbeStatus: protocol.ProbeStatusDisconnected,
+			CreatedAt:   now.UTC(),
+		}
+		m.hosts[req.ID] = h
+	}
+	h.Name = req.Name
+	if req.Hostname != "" {
+		h.Hostname = req.Hostname
+	} else if h.Hostname == "" {
+		h.Hostname = req.ID
+	}
+	if req.Region != "" {
+		h.Region = req.Region
+	}
+	if req.Provider != "" {
+		h.Provider = req.Provider
+	}
+	if req.OS != "" {
+		h.OS = req.OS
+	}
+	if req.Kernel != "" {
+		h.Kernel = req.Kernel
+	}
+	if req.IP != "" {
+		h.IP = req.IP
+	}
+	if req.Role != "" {
+		h.Role = req.Role
+	}
+
+	m.creds[cred.CredentialID] = &memCred{
+		CredentialID: cred.CredentialID,
+		HostID:       req.ID,
+		TokenHash:    cred.TokenHash,
+		CreatedAt:    now.UTC(),
+	}
+
+	actor := req.Actor
+	if actor == "" {
+		actor = "ohpd-cli"
+	}
+	m.audits = append(m.audits, protocol.AuditLogEntry{
+		ID:              NewID("aud"),
+		Timestamp:       now.UTC().Format(time.RFC3339),
+		Actor:           actor,
+		HostID:          req.ID,
+		TargetType:      "host",
+		TargetLabel:     fmt.Sprintf("%s (%s)", req.Name, req.ID),
+		Action:          "register_host",
+		Result:          protocol.AuditResultSuccess,
+		Detail:          "registered host with per-host credential " + cred.CredentialID,
+		ViaConfirmation: false,
+	})
+
+	return protocol.RegisterHostResponse{
+		HostID:       req.ID,
+		Name:         req.Name,
+		CredentialID: cred.CredentialID,
+		Token:        cred.Token,
+	}, nil
+}
+
+func (m *MemStore) AuthenticateProbe(_ context.Context, hostID, credID, bearerToken string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	c, ok := m.creds[credID]
+	if !ok || c.HostID != hostID || c.RevokedAt != nil {
+		return ErrUnauthorized
+	}
+	if !VerifyTokenHash(c.TokenHash, bearerToken) {
+		return ErrUnauthorized
+	}
+	t := now.UTC()
+	c.LastUsedAt = &t
+	return nil
+}
+
+func (m *MemStore) RevokeCredential(_ context.Context, credID, actor string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	c, ok := m.creds[credID]
+	if !ok {
+		return ErrNotFound
+	}
+	t := now.UTC()
+	if c.RevokedAt == nil {
+		c.RevokedAt = &t
+	}
+	if actor == "" {
+		actor = "lin-admin"
+	}
+	m.audits = append(m.audits, protocol.AuditLogEntry{
+		ID:              NewID("aud"),
+		Timestamp:       t.Format(time.RFC3339),
+		Actor:           actor,
+		HostID:          c.HostID,
+		TargetType:      "host",
+		TargetLabel:     credID,
+		Action:          "revoke_credential",
+		Result:          protocol.AuditResultSuccess,
+		Detail:          "revoked credential " + credID,
+		ViaConfirmation: true,
+	})
+	return nil
+}
+
+func (m *MemStore) IngestProbeReport(_ context.Context, params IngestReportParams) (IngestReportResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	h, ok := m.hosts[params.HostID]
+	if !ok {
+		return IngestReportResult{}, ErrNotFound
+	}
+
+	now := params.ReceivedAt.UTC()
+	newLastChanged, isRepeated, status := ComputeFreshnessTransition(
+		h.LastSampleChangedAt,
+		h.LastPayloadDigest,
+		params.Digest,
+		now,
+		params.StaleThreshold,
+	)
+
+	h.ProbeStatus = status
+	h.LastSampleAt = &now
+	changedCopy := newLastChanged.UTC()
+	h.LastSampleChangedAt = &changedCopy
+	h.LastPayloadDigest = params.Digest
+	h.IsRepeatedSample = isRepeated
+	if params.Report.ProbeVersion != "" {
+		h.ProbeVersion = params.Report.ProbeVersion
+	}
+	if params.Report.BootID != "" {
+		h.BootID = params.Report.BootID
+	}
+	if params.Report.Seq > 0 {
+		h.LastSeq = params.Report.Seq
+	}
+	if params.Report.HostMeta != nil {
+		if params.Report.HostMeta.Hostname != "" {
+			h.Hostname = params.Report.HostMeta.Hostname
+		}
+		if params.Report.HostMeta.OS != "" {
+			h.OS = params.Report.HostMeta.OS
+		}
+		if params.Report.HostMeta.Kernel != "" {
+			h.Kernel = params.Report.HostMeta.Kernel
+		}
+		if params.Report.HostMeta.IP != "" {
+			h.IP = params.Report.HostMeta.IP
+		}
+	}
+
+	collectedAt := params.Report.CollectedAt.UTC()
+	if collectedAt.IsZero() {
+		collectedAt = now
+	}
+	m.snapshots[params.HostID] = append(m.snapshots[params.HostID], memMetricSnapshot{
+		HostID:           params.HostID,
+		CollectedAt:      collectedAt,
+		ReceivedAt:       now,
+		PayloadDigest:    params.Digest,
+		IsRepeatedSample: isRepeated,
+		Metrics:          params.Report.Metrics,
+	})
+
+	inv, ok := m.inventories[params.HostID]
+	if !ok {
+		inv = &memInventory{}
+		m.inventories[params.HostID] = inv
+	}
+	if params.Report.Disks != nil {
+		inv.Disks = params.Report.Disks
+	}
+	if params.Report.Inventory != nil {
+		ri := params.Report.Inventory
+		if ri.SystemdUnits != nil {
+			inv.SystemdUnits = ri.SystemdUnits
+		}
+		if ri.DockerContainers != nil {
+			inv.DockerContainers = ri.DockerContainers
+		}
+		if ri.ListeningPorts != nil {
+			inv.ListeningPorts = ri.ListeningPorts
+		}
+		if ri.FirewallRules != nil {
+			inv.FirewallRules = ri.FirewallRules
+		}
+		if ri.NginxSites != nil {
+			inv.NginxSites = ri.NginxSites
+		}
+		if ri.SSHKeys != nil {
+			inv.SSHKeys = ri.SSHKeys
+		}
+		if ri.SSHPolicy != nil {
+			inv.SSHPolicy = ri.SSHPolicy
+		}
+		if ri.CollectorStatuses != nil {
+			cp := make(map[string]protocol.CollectorState, len(ri.CollectorStatuses))
+			for k, v := range ri.CollectorStatuses {
+				cp[k] = v
+			}
+			inv.CollectorStatuses = cp
+		}
+	}
+
+	for _, cand := range params.AnomalyEval.Active {
+		var existing *memAnomaly
+		for _, a := range m.anomalies {
+			if a.HostID == params.HostID && a.TargetTab == cand.TargetTab && a.TargetObjectID == cand.TargetObjectID && a.ResolvedAt == nil {
+				existing = a
+				break
+			}
+		}
+		if existing != nil {
+			existing.Severity = cand.Severity
+			existing.Title = cand.Title
+			existing.Brief = cand.Brief
+			existing.PluginID = cand.PluginID
+			existing.TargetLabel = cand.TargetLabel
+			existing.LastSeenAt = now
+		} else {
+			m.anomalies = append(m.anomalies, &memAnomaly{
+				ID:             NewID("anom"),
+				HostID:         params.HostID,
+				Severity:       cand.Severity,
+				Title:          cand.Title,
+				Brief:          cand.Brief,
+				PluginID:       cand.PluginID,
+				TargetTab:      cand.TargetTab,
+				TargetObjectID: cand.TargetObjectID,
+				TargetLabel:    cand.TargetLabel,
+				DetectedAt:     now,
+				LastSeenAt:     now,
+			})
+		}
+	}
+
+	if !isRepeated {
+		for _, target := range params.AnomalyEval.Resolved {
+			for _, a := range m.anomalies {
+				if a.HostID == params.HostID && a.TargetTab == target.TargetTab && a.TargetObjectID == target.TargetObjectID && a.ResolvedAt == nil {
+					t := now
+					a.ResolvedAt = &t
+				}
+			}
+		}
+	}
+
+	return IngestReportResult{
+		ProbeStatus:         status,
+		IsRepeatedSample:    isRepeated,
+		LastSampleAt:        now,
+		LastSampleChangedAt: newLastChanged,
+	}, nil
+}
+
+func (m *MemStore) SweepDisconnectedHosts(_ context.Context, now time.Time, disconnectThreshold time.Duration) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cutoff := now.UTC().Add(-disconnectThreshold)
+	count := 0
+	for _, h := range m.hosts {
+		if h.ProbeStatus != protocol.ProbeStatusDisconnected && h.LastSampleAt != nil && h.LastSampleAt.Before(cutoff) {
+			h.ProbeStatus = protocol.ProbeStatusDisconnected
+			count++
+			for _, a := range m.anomalies {
+				if a.HostID == h.ID && a.ResolvedAt == nil {
+					a.PersistedBeforeDisconnect = true
+				}
+			}
+		}
+	}
+	return count, nil
+}
+
+func (m *MemStore) buildServerNodeLocked(h *memHost, now time.Time) protocol.ServerNode {
+	var metrics protocol.ServerMetrics
+	if snaps := m.snapshots[h.ID]; len(snaps) > 0 {
+		last := snaps[len(snaps)-1].Metrics
+		metrics = protocol.ServerMetrics{
+			CPUPct:     last.CPUPct,
+			MemUsedGB:  last.MemUsedGB,
+			MemTotalGB: last.MemTotalGB,
+			Load1:      last.Load1,
+			DiskMaxPct: last.DiskMaxPct,
+			NetRxMbps:  last.NetRxMbps,
+			NetTxMbps:  last.NetTxMbps,
+			UptimeDays: last.UptimeDays,
+		}
+	}
+
+	var credID string
+	var latestCredTime time.Time
+	for _, c := range m.creds {
+		if c.HostID == h.ID && c.RevokedAt == nil && (credID == "" || c.CreatedAt.After(latestCredTime)) {
+			credID = c.CredentialID
+			latestCredTime = c.CreatedAt
+		}
+	}
+
+	anoms := make([]protocol.HostAnomaly, 0)
+	for _, a := range m.anomalies {
+		if a.HostID == h.ID && a.ResolvedAt == nil {
+			anoms = append(anoms, protocol.HostAnomaly{
+				ID:                        a.ID,
+				Severity:                  a.Severity,
+				Title:                     a.Title,
+				Brief:                     a.Brief,
+				PluginID:                  a.PluginID,
+				TargetTab:                 a.TargetTab,
+				TargetObjectID:            a.TargetObjectID,
+				TargetLabel:               a.TargetLabel,
+				DetectedAt:                a.DetectedAt.UTC().Format(time.RFC3339),
+				Acknowledged:              a.AcknowledgedAt != nil,
+				PersistedBeforeDisconnect: a.PersistedBeforeDisconnect,
+			})
+		}
+	}
+
+	projSet := make(map[string]struct{})
+	for _, inst := range m.instances {
+		if inst.HostID == h.ID {
+			if svc, ok := m.services[inst.ServiceID]; ok && svc.ProjectID != "" {
+				projSet[svc.ProjectID] = struct{}{}
+			}
+		}
+	}
+	hostedProjs := make([]string, 0, len(projSet))
+	for pid := range projSet {
+		hostedProjs = append(hostedProjs, pid)
+	}
+	sort.Strings(hostedProjs)
+
+	return protocol.ServerNode{
+		ID:                  h.ID,
+		Name:                h.Name,
+		Hostname:            h.Hostname,
+		Region:              h.Region,
+		Provider:            h.Provider,
+		OS:                  h.OS,
+		Kernel:              h.Kernel,
+		IP:                  h.IP,
+		Role:                h.Role,
+		ProbeStatus:         h.ProbeStatus,
+		LastSampleAt:        formatTimestamp(h.LastSampleAt),
+		LastSampleChangedAt: formatTimestamp(h.LastSampleChangedAt),
+		IsRepeatedSample:    h.IsRepeatedSample,
+		SampleAgeSec:        computeSampleAgeSec(now, h.LastSampleChangedAt),
+		ProbeVersion:        h.ProbeVersion,
+		CredentialID:        credID,
+		HostedProjectIDs:    hostedProjs,
+		ProjectCount:        len(hostedProjs),
+		Metrics:             metrics,
+		Anomalies:           anoms,
+		ProbeNote:           h.ProbeNote,
+	}
+}
+
+func (m *MemStore) ListHosts(_ context.Context, now time.Time) ([]protocol.ServerNode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	ids := make([]string, 0, len(m.hosts))
+	for id := range m.hosts {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	nodes := make([]protocol.ServerNode, 0, len(ids))
+	for _, id := range ids {
+		nodes = append(nodes, m.buildServerNodeLocked(m.hosts[id], now))
+	}
+	return nodes, nil
+}
+
+func (m *MemStore) GetHost(_ context.Context, hostID string, now time.Time) (*protocol.ServerNode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	h, ok := m.hosts[hostID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	node := m.buildServerNodeLocked(h, now)
+	return &node, nil
+}
+
+func (m *MemStore) GetHostDetail(_ context.Context, hostID string, now time.Time, historyLimit int) (*protocol.HostDetailBundle, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	h, ok := m.hosts[hostID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	node := m.buildServerNodeLocked(h, now)
+
+	snaps := m.snapshots[hostID]
+	if historyLimit > 0 && len(snaps) > historyLimit {
+		snaps = snaps[len(snaps)-historyLimit:]
+	}
+	history := make([]protocol.ProbeSamplePoint, 0, len(snaps))
+	for _, s := range snaps {
+		history = append(history, protocol.ProbeSamplePoint{
+			At:         s.CollectedAt.UTC().Format(time.RFC3339),
+			CPUPct:     s.Metrics.CPUPct,
+			MemPct:     ComputeMemPct(s.Metrics.MemUsedGB, s.Metrics.MemTotalGB),
+			NetRxMbps:  s.Metrics.NetRxMbps,
+			NetTxMbps:  s.Metrics.NetTxMbps,
+			IsRepeated: s.IsRepeatedSample,
+		})
+	}
+
+	bundle := &protocol.HostDetailBundle{
+		HostID:           hostID,
+		Host:             &node,
+		SampleHistory:    history,
+		SystemdUnits:     []protocol.SystemdUnit{},
+		Disks:            []protocol.DiskMount{},
+		DockerContainers: []protocol.DockerContainer{},
+		ListeningPorts:   []protocol.ListeningPort{},
+		FirewallRules:    []protocol.FirewallRule{},
+		NginxSites:       []protocol.NginxSite{},
+		SSHKeys:          []protocol.SshKey{},
+		SSHPolicy:        protocol.SshPolicy{},
+		AuditLogs:        []protocol.AuditLogEntry{},
+	}
+
+	if inv, ok := m.inventories[hostID]; ok {
+		bundle.Disks = ConvertProbeDisks(hostID, inv.Disks)
+		bundle.SystemdUnits = ConvertProbeSystemdUnits(hostID, inv.SystemdUnits, nil)
+		bundle.DockerContainers = ConvertProbeDockerContainers(hostID, inv.DockerContainers, nil)
+		bundle.ListeningPorts = ConvertProbeListeningPorts(hostID, inv.ListeningPorts)
+		bundle.FirewallRules = ConvertProbeFirewallRules(hostID, inv.FirewallRules)
+		bundle.NginxSites = ConvertProbeNginxSites(hostID, inv.NginxSites, nil, nil)
+		bundle.SSHKeys = ConvertProbeSSHKeys(hostID, inv.SSHKeys)
+		bundle.SSHPolicy = ConvertProbeSSHPolicy(inv.SSHPolicy)
+		if len(inv.CollectorStatuses) > 0 {
+			cp := make(map[string]protocol.CollectorState, len(inv.CollectorStatuses))
+			for k, v := range inv.CollectorStatuses {
+				cp[k] = v
+			}
+			bundle.CollectorStatuses = cp
+		}
+	}
+
+	for i := len(m.audits) - 1; i >= 0; i-- {
+		if m.audits[i].HostID == hostID {
+			bundle.AuditLogs = append(bundle.AuditLogs, m.audits[i])
+		}
+	}
+
+	return bundle, nil
+}
+
+func (m *MemStore) ListPlugins(_ context.Context) ([]protocol.PluginConfig, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]protocol.PluginConfig, len(m.plugins))
+	copy(out, m.plugins)
+	return out, nil
+}
+
+func (m *MemStore) IsPluginEnabled(_ context.Context, pluginID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.plugins {
+		if p.ID == pluginID {
+			return p.Enabled, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *MemStore) GetBtBinding(_ context.Context, hostID string) (*BtBindingRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.btBindings[hostID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (m *MemStore) UpsertBtBinding(_ context.Context, rec BtBindingRecord, _ time.Time) (*BtBindingRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := rec
+	m.btBindings[rec.HostID] = &cp
+	out := cp
+	return &out, nil
+}
+
+func (m *MemStore) DeleteBtBinding(_ context.Context, hostID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.btBindings[hostID]; !ok {
+		return ErrNotFound
+	}
+	delete(m.btBindings, hostID)
+	return nil
+}
+
+func (m *MemStore) UpdateBtBindingStatus(_ context.Context, hostID, btVersion, lastStatus, lastError string, checkedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.btBindings[hostID]
+	if !ok {
+		return ErrNotFound
+	}
+	if btVersion != "" {
+		rec.BtVersion = btVersion
+	}
+	rec.LastStatus = lastStatus
+	rec.LastError = lastError
+	t := checkedAt.UTC()
+	rec.LastCheckedAt = &t
+	return nil
+}
+
+func (m *MemStore) SetPluginEnabled(_ context.Context, pluginID string, enabled bool, actor string, now time.Time) (*protocol.PluginConfig, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for i := range m.plugins {
+		if m.plugins[i].ID == pluginID {
+			m.plugins[i].Enabled = enabled
+			m.plugins[i].UpdatedAt = now.UTC().Format(time.RFC3339)
+			if strings.TrimSpace(actor) == "" {
+				actor = "lin-admin"
+			}
+			action := "启用内置插件"
+			if !enabled {
+				action = "停用内置插件"
+			}
+			m.audits = append(m.audits, protocol.AuditLogEntry{
+				ID:              NewID("aud"),
+				Timestamp:       now.UTC().Format(time.RFC3339),
+				Actor:           actor,
+				TargetType:      "plugin",
+				TargetLabel:     fmt.Sprintf("%s (%s)", m.plugins[i].Name, m.plugins[i].ID),
+				Action:          action,
+				Result:          protocol.AuditResultSuccess,
+				Detail:          "toggled plugin state without deleting data",
+				ViaConfirmation: false,
+			})
+			cp := m.plugins[i]
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) AppendAuditLog(_ context.Context, in AuditLogInput) (protocol.AuditLogEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	id := in.ID
+	if id == "" {
+		id = NewID("aud")
+	}
+	entry := protocol.AuditLogEntry{
+		ID:              id,
+		Timestamp:       in.CreatedAt.UTC().Format(time.RFC3339),
+		Actor:           in.Actor,
+		HostID:          in.HostID,
+		TargetType:      in.TargetType,
+		TargetLabel:     in.TargetLabel,
+		Action:          in.Action,
+		Result:          in.Result,
+		Detail:          in.Detail,
+		ViaConfirmation: in.ViaConfirmation,
+	}
+	m.audits = append(m.audits, entry)
+	return entry, nil
+}
+
+func (m *MemStore) ListAuditLogs(_ context.Context, hostID string, limit int) ([]protocol.AuditLogEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]protocol.AuditLogEntry, 0)
+	for i := len(m.audits) - 1; i >= 0; i-- {
+		if hostID != "" && m.audits[i].HostID != hostID {
+			continue
+		}
+		out = append(out, m.audits[i])
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) ListServices(_ context.Context) (protocol.ServicesPayload, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	projects := make([]protocol.Project, 0, len(m.projects))
+	for _, p := range m.projects {
+		projects = append(projects, p)
+	}
+	sort.Slice(projects, func(i, j int) bool { return projects[i].ID < projects[j].ID })
+
+	services := make([]protocol.BusinessService, 0, len(m.services))
+	for _, s := range m.services {
+		s.Instances = []protocol.DeploymentInstance{}
+		for _, inst := range m.instances {
+			if inst.ServiceID == s.ID {
+				s.Instances = append(s.Instances, inst)
+			}
+		}
+		sort.Slice(s.Instances, func(i, j int) bool { return s.Instances[i].ID < s.Instances[j].ID })
+		s.LinkedEndpointIDs = []string{}
+		for _, ep := range m.endpoints {
+			if ep.LinkedServiceID == s.ID {
+				s.LinkedEndpointIDs = append(s.LinkedEndpointIDs, ep.ID)
+			}
+		}
+		sort.Strings(s.LinkedEndpointIDs)
+		if len(s.Instances) > 0 {
+			s.RuntimeRollupStatus = ComputeServiceRollupStatus(s.Instances)
+		}
+		services = append(services, s)
+	}
+	sort.Slice(services, func(i, j int) bool { return services[i].ID < services[j].ID })
+
+	return protocol.ServicesPayload{
+		Projects: projects,
+		Services: services,
+	}, nil
+}
+
+func (m *MemStore) ListDomains(_ context.Context, _ time.Time) (protocol.DomainsPayload, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	domains := make([]protocol.RegisteredDomain, 0, len(m.domains))
+	for _, d := range m.domains {
+		domains = append(domains, d)
+	}
+	sort.Slice(domains, func(i, j int) bool { return domains[i].Domain < domains[j].Domain })
+
+	endpoints := make([]protocol.HostnameEndpoint, 0, len(m.endpoints))
+	for _, ep := range m.endpoints {
+		endpoints = append(endpoints, ep)
+	}
+	sort.Slice(endpoints, func(i, j int) bool { return endpoints[i].FQDN < endpoints[j].FQDN })
+
+	return protocol.DomainsPayload{
+		Domains:   domains,
+		Endpoints: endpoints,
+	}, nil
+}
+
+func (m *MemStore) GetDeploymentInstance(_ context.Context, instanceID string) (*protocol.DeploymentInstance, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inst, ok := m.instances[instanceID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := inst
+	return &cp, nil
+}
+
+func (m *MemStore) UpdateDeploymentInstanceStatus(_ context.Context, instanceID, status string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inst, ok := m.instances[instanceID]
+	if !ok {
+		return ErrNotFound
+	}
+	inst.Status = status
+	inst.UpdatedAt = now.UTC().Format(time.RFC3339)
+	m.instances[instanceID] = inst
+	return nil
+}
+
+func (m *MemStore) ApplyDiscoveryPlan(_ context.Context, _ string, plan DiscoveryPlan, _ time.Time) (DiscoveryApplyStats, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var stats DiscoveryApplyStats
+	for _, p := range plan.Projects {
+		m.projects[p.ID] = p
+		stats.ProjectsUpserted++
+	}
+	for _, s := range plan.Services {
+		m.services[s.ID] = s
+		stats.ServicesUpserted++
+	}
+	for _, inst := range plan.Instances {
+		m.instances[inst.ID] = inst
+		stats.InstancesUpserted++
+	}
+	for _, d := range plan.Domains {
+		m.domains[d.ID] = d
+		stats.DomainsUpserted++
+	}
+	for _, ep := range plan.Endpoints {
+		m.endpoints[ep.ID] = ep
+		stats.EndpointsUpserted++
+		if ep.LinkedServiceID != "" {
+			stats.LinkedEndpoints++
+		}
+	}
+	return stats, nil
+}

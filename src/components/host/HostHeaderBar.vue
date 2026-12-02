@@ -4,11 +4,12 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   ArrowUpRight,
   Check,
   Clock,
-  KeyRound,
   MessageSquare,
   Server,
   ShieldAlert,
@@ -18,11 +19,13 @@ import type { HostAnomaly, ServerNode } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useClaudeStore } from '@/stores/claude'
-import { InkBadge, InkCard, MetricReading } from '@/components/looseleaf'
+import { useThemeStore } from '@/stores/theme'
+import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
 import {
   anomalyTabToDetailTab,
   formatClockOnly,
+  formatFullLocalTime,
   formatSampleAge,
   type HostDetailTabId,
 } from './hostFormat'
@@ -43,6 +46,7 @@ const router = useRouter()
 const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 const claudeStore = useClaudeStore()
+const { isLooseleaf } = useThemeStore()
 
 const isStale = computed(
   () => props.host.probeStatus === 'stale' || props.host.isRepeatedSample,
@@ -60,7 +64,7 @@ const probeBadgeStatus = computed(() => {
 const probeBadgeLabel = computed(() => {
   if (props.host.probeStatus === 'disconnected') return '探针断联'
   if (props.host.probeStatus === 'stale' || props.host.isRepeatedSample) return '重复旧样本'
-  return '探针在线'
+  return '在线'
 })
 
 const memPercent = computed<number | null>(() => {
@@ -72,7 +76,7 @@ const memPercent = computed<number | null>(() => {
 const memSecondary = computed<string | null>(() => {
   const { memUsedGb, memTotalGb } = props.host.metrics
   if (memUsedGb === null || memTotalGb === null) return null
-  return `${memUsedGb}/${memTotalGb}G`
+  return `${memUsedGb.toFixed(1)}/${memTotalGb.toFixed(1)}G`
 })
 
 const headerCardStatus = computed(() => {
@@ -82,6 +86,24 @@ const headerCardStatus = computed(() => {
   if (props.host.anomalies.length > 0) return 'warn'
   return 'ok'
 })
+
+function fmtPct(v: number | null): string {
+  if (v === null || !Number.isFinite(v)) return '缺测'
+  return `${Number.isInteger(v) ? v : v.toFixed(1)}%`
+}
+
+function fmtNum(v: number | null, digits = 2): string {
+  if (v === null || !Number.isFinite(v)) return '缺测'
+  return v.toFixed(digits)
+}
+
+function pctToneClass(v: number | null, warnAt = 75, dangerAt = 90): string {
+  if (v === null) return 'text-ink-faint'
+  if (isStale.value || isDisconnected.value) return 'text-status-stale'
+  if (v >= dangerAt) return 'text-status-danger'
+  if (v >= warnAt) return 'text-status-warn'
+  return 'text-ink'
+}
 
 function onHostSelectChange(event: Event) {
   const nextId = (event.target as HTMLSelectElement).value
@@ -118,41 +140,34 @@ function toggleAck(anomaly: HostAnomaly) {
 
 <template>
   <div class="space-y-2">
-    <!-- 顶部粘性紧凑主机身份条 -->
-    <div class="sticky top-[var(--sc-topbar-h,3rem)] z-20 -mx-1 bg-paper/86 px-1 pt-0.5 pb-1.5 backdrop-blur-[3px]">
+    <!-- 顶部精简主机身份条（桌面端吸顶，移动端自然滚动避免占用首屏高度） -->
+    <div class="lg:sticky lg:top-[var(--sc-topbar-h,3rem)] lg:z-20 -mx-1 bg-paper/90 px-1 pt-0.5 pb-1 backdrop-blur-[3px]">
       <InkCard
         :seed="`host-identity-${host.id}`"
         :status="headerCardStatus"
         status-position="left"
         density="crisp"
         :stale="isStale"
-        padding="sm"
+        padding="xs"
       >
-        <div class="flex flex-col gap-2">
-          <!-- 第一行：返回、核心身份、状态、右侧快捷切换与 Claude -->
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <div class="flex flex-col gap-1.5 px-1 py-0.5">
+          <!-- 第一行：返回 + 身份 + 元数据摘要 + 右侧操作 -->
+          <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <Button
-                variant="outline"
+                variant="ghost"
                 size="xs"
-                class="shrink-0"
+                class="h-6 shrink-0 px-1.5 text-ink-muted hover:text-ink"
                 @click="goBackOverview"
               >
-                <ArrowLeft class="h-3 w-3" />
-                服务器总览
+                <ArrowLeft class="h-3.5 w-3.5" />
+                <span class="hidden sm:inline">总览</span>
               </Button>
 
-              <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <h1 class="font-hand truncate text-[16.5px] font-semibold tracking-tight text-ink">
-                  {{ host.name }}
-                </h1>
-                <span class="font-mono-num text-xs font-medium text-ink-2">
-                  {{ host.id }}
-                </span>
-                <span class="font-mono-num hidden text-xs text-ink-muted sm:inline">
-                  {{ host.hostname }}
-                </span>
-              </div>
+              <h1 class="font-hand truncate text-[15.5px] font-semibold tracking-tight text-ink">
+                {{ host.name }}
+              </h1>
+              <span class="font-mono-num text-xs text-ink-muted">{{ host.ip }}</span>
 
               <InkBadge
                 :status="probeBadgeStatus"
@@ -160,17 +175,50 @@ function toggleAck(anomaly: HostAnomaly) {
                 :dashed="isStale"
                 size="xs"
               />
+
+              <span class="hidden items-center gap-1.5 text-[11px] text-ink-muted md:inline-flex">
+                <span>·</span>
+                <span>{{ host.os || '—' }}</span>
+                <span v-if="host.kernel" class="font-mono-num text-ink-faint">
+                  ({{ host.kernel }})
+                </span>
+                <span>·</span>
+                <span
+                  class="font-mono-num inline-flex items-center gap-1"
+                  :title="`最近上报：${formatFullLocalTime(host.lastSampleAt)}${host.lastSampleChangedAt !== host.lastSampleAt ? ` · 内容变化：${formatFullLocalTime(host.lastSampleChangedAt)}` : ''}`"
+                >
+                  <Clock class="h-3 w-3 text-ink-faint" />
+                  <span
+                    :class="
+                      isDisconnected
+                        ? 'text-status-danger'
+                        : isStale
+                          ? 'text-status-stale'
+                          : 'text-ink-2'
+                    "
+                  >
+                    {{ formatSampleAge(host.sampleAgeSec) }}
+                  </span>
+                </span>
+              </span>
             </div>
 
-            <!-- 右侧操作：快捷切换主机 + 问 Claude -->
-            <div class="flex flex-wrap items-center gap-1.5">
-              <label class="inline-flex items-center gap-1 text-xs text-ink-muted">
+            <!-- 右侧操作：多机时显示切换器 + 问 Claude -->
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+              <label
+                v-if="allServers.length > 1"
+                class="inline-flex items-center gap-1 text-xs text-ink-muted"
+              >
                 <Server class="h-3.5 w-3.5 shrink-0 text-ink-faint" />
                 <span class="sr-only">快速切换主机</span>
                 <select
                   :value="host.id"
                   aria-label="切换管理的主机"
-                  class="ll-ink-shadow-sm h-7 max-w-[185px] rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2 pr-6 text-xs text-ink focus:border-[var(--ll-marker)] focus:outline-none focus:ring-2 focus:ring-[var(--ll-marker-soft)]"
+                  :class="
+                    isLooseleaf
+                      ? 'll-ink-shadow-sm h-6 max-w-[175px] rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2 pr-5 text-xs text-ink focus:border-[var(--ll-marker)] focus:outline-none'
+                      : 'h-6 max-w-[175px] rounded-md border border-border bg-card px-2 pr-5 text-xs text-foreground focus:border-ring focus:outline-none'
+                  "
                   @change="onHostSelectChange"
                 >
                   <option
@@ -187,134 +235,82 @@ function toggleAck(anomaly: HostAnomaly) {
               <Button
                 v-if="claudeEnabled"
                 size="xs"
-                variant="default"
+                variant="outline"
+                class="h-6 px-2 text-[11px]"
                 @click="openClaudeForHost"
               >
                 <MessageSquare class="h-3 w-3" />
-                问 Claude 排查此主机
+                <span>问 Claude</span>
               </Button>
             </div>
           </div>
 
-          <!-- 第二行：主机元数据（地域、系统与内核、IP、独立探针凭据、采样新鲜度） -->
+          <!-- 第二行：超紧凑单行内联资源读数条 -->
           <div
-            class="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-t border-ink-border-subtle pt-1.5 text-[11px] text-ink-2"
+            v-if="monitoringEnabled"
+            class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/70 pt-1.5 text-[11.5px]"
           >
-            <span class="inline-flex items-center gap-1">
-              <span class="text-ink-muted">地域</span>
-              <span class="font-medium text-ink">{{ host.region }}</span>
-              <span class="text-ink-faint">({{ host.provider }})</span>
+            <span class="inline-flex items-baseline gap-1">
+              <span class="text-ink-muted">CPU</span>
+              <span class="font-mono-num font-semibold" :class="pctToneClass(host.metrics.cpuPct)">
+                {{ fmtPct(host.metrics.cpuPct) }}
+              </span>
             </span>
 
-            <span class="inline-flex items-center gap-1">
-              <span class="text-ink-muted">系统</span>
-              <span>{{ host.os }}</span>
-              <span class="font-mono-num text-ink-muted">kernel {{ host.kernel }}</span>
+            <span class="inline-flex items-baseline gap-1">
+              <span class="text-ink-muted">内存</span>
+              <span class="font-mono-num font-semibold" :class="pctToneClass(memPercent)">
+                {{ fmtPct(memPercent) }}
+              </span>
+              <span v-if="memSecondary" class="font-mono-num text-[10.5px] text-ink-muted">
+                ({{ memSecondary }})
+              </span>
             </span>
 
-            <span class="inline-flex items-center gap-1">
-              <span class="text-ink-muted">IP</span>
-              <span class="font-mono-num font-medium text-ink">{{ host.ip }}</span>
+            <span class="inline-flex items-baseline gap-1">
+              <span class="text-ink-muted">磁盘峰值</span>
+              <span
+                class="font-mono-num font-semibold"
+                :class="pctToneClass(host.metrics.diskMaxPct, 80, 90)"
+              >
+                {{ fmtPct(host.metrics.diskMaxPct) }}
+              </span>
+            </span>
+
+            <span class="inline-flex items-baseline gap-1">
+              <span class="text-ink-muted">Load</span>
+              <span class="font-mono-num font-medium text-ink">
+                {{ fmtNum(host.metrics.load1, 2) }}
+              </span>
+            </span>
+
+            <span class="inline-flex items-center gap-1.5">
+              <span class="text-ink-muted">网络</span>
+              <span class="font-mono-num inline-flex items-center gap-0.5 text-ink">
+                <ArrowDown class="h-2.5 w-2.5 text-ink-muted" />
+                {{ host.metrics.netRxMbps !== null ? `${host.metrics.netRxMbps.toFixed(1)}` : '缺测' }}
+              </span>
+              <span class="text-ink-faint">/</span>
+              <span class="font-mono-num inline-flex items-center gap-0.5 text-ink">
+                <ArrowUp class="h-2.5 w-2.5 text-ink-muted" />
+                {{ host.metrics.netTxMbps !== null ? `${host.metrics.netTxMbps.toFixed(1)}` : '缺测' }}
+              </span>
+              <span class="font-mono-num text-[10px] text-ink-muted">Mbps</span>
             </span>
 
             <span
-              class="inline-flex items-center gap-1"
-              title="每台服务器独立的只读探针凭据标识"
+              v-if="host.metrics.uptimeDays !== null"
+              class="font-mono-num hidden text-[11px] text-ink-muted sm:inline"
             >
-              <KeyRound class="h-3 w-3 text-ink-faint" />
-              <span class="text-ink-muted">探针凭据</span>
-              <span class="font-mono-num text-ink">{{ host.credentialId }}</span>
-            </span>
-
-            <span class="inline-flex items-center gap-1">
-              <Clock class="h-3 w-3 text-ink-faint" />
-              <span class="text-ink-muted">新鲜度</span>
-              <span
-                class="font-mono-num font-medium"
-                :class="
-                  isDisconnected
-                    ? 'text-status-danger'
-                    : isStale
-                      ? 'text-status-stale'
-                      : 'text-status-ok'
-                "
-              >
-                {{ formatSampleAge(host.sampleAgeSec) }}
-              </span>
-              <span class="font-mono-num text-ink-muted">
-                (上报 {{ formatClockOnly(host.lastSampleAt) }}
-                <template v-if="host.lastSampleChangedAt !== host.lastSampleAt">
-                  · 变更 {{ formatClockOnly(host.lastSampleChangedAt) }}
-                </template>)
-              </span>
+              运行 {{ Math.floor(host.metrics.uptimeDays) }} 天
             </span>
           </div>
 
-          <!-- 第三行：紧凑实时资源读数（受 monitoring 插件开关控制） -->
-          <div
-            v-if="monitoringEnabled"
-            class="grid grid-cols-2 gap-x-4 gap-y-1.5 border-t border-ink-border-subtle pt-1.5 sm:grid-cols-3 lg:grid-cols-6"
-          >
-            <MetricReading
-              label="CPU"
-              :value="host.metrics.cpuPct"
-              unit="%"
-              :stale="isStale || isDisconnected"
-              :stale-text="isDisconnected ? '断联前' : '旧'"
-              layout="stacked"
-            />
-            <MetricReading
-              label="内存"
-              :value="memPercent"
-              unit="%"
-              :secondary="memSecondary"
-              :stale="isStale || isDisconnected"
-              :stale-text="isDisconnected ? '断联前' : '旧'"
-              layout="stacked"
-            />
-            <MetricReading
-              label="最高磁盘"
-              :value="host.metrics.diskMaxPct"
-              unit="%"
-              :warn-at="80"
-              :danger-at="90"
-              :stale="isStale || isDisconnected"
-              :stale-text="isDisconnected ? '断联前' : '旧'"
-              layout="stacked"
-            />
-            <MetricReading
-              label="Load 1m"
-              :value="host.metrics.load1"
-              :decimals="2"
-              :show-bar="false"
-              :stale="isStale || isDisconnected"
-              :stale-text="isDisconnected ? '断联前' : '旧'"
-              layout="stacked"
-            />
-            <MetricReading
-              label="网络入站"
-              :value="host.metrics.netRxMbps"
-              unit=" Mbps"
-              :show-bar="false"
-              :stale="isStale || isDisconnected"
-              :stale-text="isDisconnected ? '断联前' : '旧'"
-              layout="stacked"
-            />
-            <MetricReading
-              label="网络出站"
-              :value="host.metrics.netTxMbps"
-              unit=" Mbps"
-              :show-bar="false"
-              :stale="isStale || isDisconnected"
-              :stale-text="isDisconnected ? '断联前' : '旧'"
-              layout="stacked"
-            />
-          </div>
           <div
             v-else
-            class="flex items-center justify-between gap-2 border-t border-ink-border-subtle pt-1.5 text-[11px] text-ink-muted"
+            class="flex items-center justify-between gap-2 border-t border-border/70 pt-1 text-[11px] text-ink-muted"
           >
-            <span>「监控与磁盘」插件已停用，顶部指标读数摘要已隐藏（历史采集数据已保留）。</span>
+            <span>「监控与磁盘」插件已停用，顶部指标摘要已隐藏。</span>
             <router-link
               to="/plugins?highlight=monitoring"
               class="shrink-0 font-medium text-marker underline-offset-2 hover:underline"
@@ -326,10 +322,14 @@ function toggleAck(anomaly: HostAnomaly) {
       </InkCard>
     </div>
 
-    <!-- 断联 / 重复旧样本 / 部分缺测 纸墨警示条 -->
+    <!-- 断联 / 重复旧样本 / 探针说明提示条 -->
     <div
       v-if="isDisconnected"
-      class="ll-ink-shadow-sm flex items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] border-l-[4px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-ink"
+      :class="
+        isLooseleaf
+          ? 'll-ink-shadow-sm flex items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] border-l-[4px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-ink'
+          : 'flex items-start gap-2.5 rounded-md border border-l-[3px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-ink'
+      "
       role="alert"
     >
       <WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-status-danger" />
@@ -348,7 +348,11 @@ function toggleAck(anomaly: HostAnomaly) {
 
     <div
       v-else-if="isStale"
-      class="ll-stale-hatch ll-ink-shadow-sm flex items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-ink"
+      :class="
+        isLooseleaf
+          ? 'll-stale-hatch ll-ink-shadow-sm flex items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-ink'
+          : 'flex items-start gap-2.5 rounded-md border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-ink'
+      "
       role="status"
     >
       <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-status-stale" />
@@ -367,7 +371,7 @@ function toggleAck(anomaly: HostAnomaly) {
 
     <div
       v-else-if="host.probeNote"
-      class="ll-ink-shadow-sm flex items-start gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2 px-3 py-1.5 text-xs text-ink-2"
+      class="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-ink-2"
     >
       <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
       <p class="leading-relaxed">
@@ -378,7 +382,11 @@ function toggleAck(anomaly: HostAnomaly) {
     <!-- 紧凑异常直达条 -->
     <div
       v-if="host.anomalies.length > 0"
-      class="ll-ink-shadow rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-3 py-2"
+      :class="
+        isLooseleaf
+          ? 'll-ink-shadow rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-3 py-2'
+          : 'rounded-lg border border-border bg-card px-3 py-2'
+      "
     >
       <div class="mb-1.5 flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5 text-xs font-medium text-ink">
@@ -395,13 +403,13 @@ function toggleAck(anomaly: HostAnomaly) {
         <div
           v-for="anom in host.anomalies"
           :key="anom.id"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-l-[3.5px] px-2.5 py-1.5 text-xs transition-all"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-l-[3px] px-2.5 py-1.5 text-xs transition-all"
           :class="[
             anom.acknowledged
-              ? 'border-[var(--ll-border-subtle)] border-l-[var(--ll-muted-state-bar)] bg-paper opacity-75'
+              ? 'border-border border-l-[var(--ll-muted-state-bar)] bg-muted/30 opacity-75'
               : anom.severity === 'critical'
-                ? 'll-ink-shadow-sm border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg/70'
-                : 'll-ink-shadow-sm border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] bg-status-warn-bg/70',
+                ? 'border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg/70'
+                : 'border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] bg-status-warn-bg/70',
           ]"
         >
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -411,11 +419,7 @@ function toggleAck(anomaly: HostAnomaly) {
               size="xs"
             />
             <span class="font-medium text-ink">{{ anom.title }}</span>
-            <Badge
-              v-if="anom.persistedBeforeDisconnect"
-              variant="danger"
-              size="xs"
-            >
+            <Badge v-if="anom.persistedBeforeDisconnect" variant="danger" size="xs">
               断联前遗留
             </Badge>
             <Badge v-if="anom.acknowledged" variant="muted" size="xs">

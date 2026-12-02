@@ -1,7 +1,9 @@
 import type { InkBadgeStatus, InkCardStatus } from '@/components/looseleaf'
+import type { HostDetailTabId } from '@/components/host/hostFormat'
 import type {
   BusinessService,
   DeploymentInstance,
+  PluginId,
   Project,
   ServerNode,
   ServiceEntryCheck,
@@ -18,6 +20,79 @@ export const ENV_LABELS: Record<Project['environment'], string> = {
   production: '生产环境',
   staging: '预发环境',
   'shared-infra': '基础设施',
+}
+
+export interface RuntimeProviderMeta {
+  label: string
+  shortLabel: string
+  pluginId: PluginId
+  hostTab: HostDetailTabId
+  targetObjectLabel: string
+  badgeVariant: 'default' | 'secondary' | 'outline'
+}
+
+export function getManagingPluginId(inst: DeploymentInstance): PluginId {
+  const managed = inst.managedBy?.trim()
+  if (managed === 'bt-panel' || managed === 'docker' || managed === 'systemd') {
+    return managed
+  }
+  if (inst.runtimeType === 'bt-project' || inst.runtimeType === 'bt-site') {
+    return 'bt-panel'
+  }
+  if (inst.runtimeType === 'docker') return 'docker'
+  return 'systemd'
+}
+
+export function getRuntimeProviderMeta(inst: DeploymentInstance): RuntimeProviderMeta {
+  if (inst.runtimeType === 'docker') {
+    return {
+      label: 'Docker',
+      shortLabel: 'Docker',
+      pluginId: 'docker',
+      hostTab: 'docker',
+      targetObjectLabel: '容器',
+      badgeVariant: 'default',
+    }
+  }
+  if (inst.runtimeType === 'bt-project') {
+    const rawType = (inst.providerMeta?.projectType || '').trim()
+    const normalized = rawType.toLowerCase()
+    const lang =
+      normalized === 'node' || normalized === 'nodejs'
+        ? 'Node'
+        : normalized === 'go' || normalized === 'golang'
+          ? 'Go'
+          : normalized === 'python'
+            ? 'Python'
+            : rawType
+    const label = lang ? `宝塔 ${lang}` : '宝塔项目'
+    return {
+      label,
+      shortLabel: label,
+      pluginId: 'bt-panel',
+      hostTab: 'bt-panel',
+      targetObjectLabel: '宝塔项目',
+      badgeVariant: 'outline',
+    }
+  }
+  if (inst.runtimeType === 'bt-site') {
+    return {
+      label: '宝塔站点',
+      shortLabel: '宝塔站点',
+      pluginId: 'bt-panel',
+      hostTab: 'bt-panel',
+      targetObjectLabel: '宝塔站点',
+      badgeVariant: 'outline',
+    }
+  }
+  return {
+    label: 'systemd',
+    shortLabel: 'systemd',
+    pluginId: 'systemd',
+    hostTab: 'systemd',
+    targetObjectLabel: '单元',
+    badgeVariant: 'secondary',
+  }
 }
 
 export function getRollupMeta(status: BusinessService['runtimeRollupStatus']): {
@@ -37,7 +112,10 @@ export function getRollupMeta(status: BusinessService['runtimeRollupStatus']): {
   }
 }
 
-export function getEntryCheckMeta(status: ServiceEntryCheck['status']): {
+export function getEntryCheckMeta(
+  status: ServiceEntryCheck['status'],
+  check?: ServiceEntryCheck,
+): {
   label: string
   badgeStatus: InkBadgeStatus
 } {
@@ -48,8 +126,13 @@ export function getEntryCheckMeta(status: ServiceEntryCheck['status']): {
       return { label: '入口告警', badgeStatus: 'warn' }
     case 'fail':
       return { label: '入口异常', badgeStatus: 'danger' }
-    default:
-      return { label: '探测超时', badgeStatus: 'unknown' }
+    default: {
+      const looksTimeout = Boolean(check?.note && /超时|timeout/i.test(check.note))
+      return {
+        label: looksTimeout ? '探测超时' : '未探测',
+        badgeStatus: looksTimeout ? 'unknown' : 'muted',
+      }
+    }
   }
 }
 
@@ -62,13 +145,13 @@ export function getInstanceStatusMeta(status: DeploymentInstance['status']): {
     case 'running':
       return { label: '运行中', badgeStatus: 'ok', dotClass: 'bg-status-ok' }
     case 'exited':
-      return { label: '已退出', badgeStatus: 'danger', dotClass: 'bg-status-danger' }
+      return { label: '已停止', badgeStatus: 'danger', dotClass: 'bg-status-danger' }
     case 'failed':
       return { label: '已失败', badgeStatus: 'danger', dotClass: 'bg-status-danger' }
     case 'restarting':
-      return { label: '重启循环', badgeStatus: 'warn', dotClass: 'bg-status-warn' }
+      return { label: '重启中', badgeStatus: 'warn', dotClass: 'bg-status-warn' }
     default:
-      return { label: '未知/旧样本', badgeStatus: 'stale', dotClass: 'bg-status-stale' }
+      return { label: '状态未知', badgeStatus: 'stale', dotClass: 'bg-status-stale' }
   }
 }
 
@@ -79,7 +162,7 @@ export function getServiceCardStatus(service: BusinessService): InkCardStatus {
   if (service.runtimeRollupStatus === 'degraded' || service.entryCheck.status === 'warn') {
     return 'degraded'
   }
-  if (service.runtimeRollupStatus === 'unknown' || service.entryCheck.status === 'unknown') {
+  if (service.runtimeRollupStatus === 'unknown') {
     return 'stale'
   }
   return 'ok'
@@ -93,8 +176,12 @@ export function getRunningRatioText(service: BusinessService): string {
 
 export function getEntrySummaryText(check: ServiceEntryCheck): string {
   if (check.httpCode === null) {
+    if (!check.url) return '未配置入口'
     if (check.url.startsWith('tcp://')) {
-      return check.latencyMs !== null ? `TCP 连通 · ${check.latencyMs}ms` : 'TCP 探测超时'
+      return check.latencyMs !== null ? `TCP 连通 · ${check.latencyMs}ms` : '未探测'
+    }
+    if (check.status === 'unknown') {
+      return check.note && /超时|timeout/i.test(check.note) ? '超时 / 缺测' : '未探测'
     }
     return '超时 / 缺测'
   }

@@ -10,6 +10,8 @@ import {
   HardDrive,
   KeyRound,
   Layers,
+  Plug,
+  RefreshCw,
   ScrollText,
   ServerOff,
   Shield,
@@ -29,6 +31,7 @@ import HostDockerTab from '@/components/host/HostDockerTab.vue'
 import HostNetworkTab from '@/components/host/HostNetworkTab.vue'
 import HostNginxTab from '@/components/host/HostNginxTab.vue'
 import HostSshTab from '@/components/host/HostSshTab.vue'
+import HostBtPanelTab from '@/components/host/HostBtPanelTab.vue'
 import HostAuditTab from '@/components/host/HostAuditTab.vue'
 import {
   HOST_TAB_DEFINITIONS,
@@ -50,6 +53,7 @@ const TAB_ICONS: Record<HostDetailTabId, Component> = {
   network: Shield,
   nginx: Globe,
   ssh: KeyRound,
+  'bt-panel': Plug,
   audit: ScrollText,
 }
 
@@ -61,11 +65,36 @@ const hostId = computed<string>(() => {
 const host = computed(() => opsStore.serverById(hostId.value))
 const detail = computed(() => opsStore.hostDetailById(hostId.value))
 const allServers = computed(() => opsStore.servers.value)
+const isDetailLoading = computed(
+  () =>
+    !detail.value &&
+    (!opsStore.hasInitialized.value || opsStore.isLoadingHostDetail(hostId.value)),
+)
+const detailError = computed(() => opsStore.getHostDetailError(hostId.value))
 
-/** 当前解析后的目标栏目（兼容 tab=monitoring 与 tab=disks） */
+watch(
+  hostId,
+  (id) => {
+    opsStore.setActiveHostDetailId(id || null)
+    if (id) {
+      void opsStore.fetchHostDetail(id)
+    }
+  },
+  { immediate: true },
+)
+
+/** 当前解析后的目标栏目（无 ?tab= 时：0 绑定项目默认进入监控与磁盘，否则进入部署项目） */
 const activeTab = computed<HostDetailTabId>(() => {
   const normalized = normalizeHostTab(route.query.tab)
-  return normalized ?? 'projects'
+  if (normalized) return normalized
+  const h = host.value
+  const hasProjects =
+    (h?.hostedProjectIds.length ?? 0) > 0 ||
+    (h ? opsStore.getHostServices(h.id).length > 0 : false)
+  if (!hasProjects && pluginStore.isEnabled('monitoring')) {
+    return 'disks'
+  }
+  return 'projects'
 })
 
 const activeTabDef = computed(() => getTabDefinition(activeTab.value))
@@ -129,7 +158,7 @@ const focusDisplayLabel = computed<string>(() => {
 
 /** 各栏目的角标计数与告警态 */
 const tabCounters = computed<
-  Record<HostDetailTabId, { count: number; alert: boolean }>
+  Record<HostDetailTabId, { count: number; alert: boolean; missing?: boolean }>
 >(() => {
   const h = host.value
   const d = detail.value
@@ -142,9 +171,13 @@ const tabCounters = computed<
       network: { count: 0, alert: false },
       nginx: { count: 0, alert: false },
       ssh: { count: 0, alert: false },
+      'bt-panel': { count: 0, alert: false },
       audit: { count: 0, alert: false },
     }
   }
+
+  const cs = d.collectorStatus
+  const isMissing = (key: string) => Boolean(cs?.[key] && cs[key]!.status !== 'ok')
 
   const hostSvcs = opsStore.getHostServices(h.id)
   const failedUnits = d.systemdUnits.filter((u) => u.activeState !== 'active').length
@@ -152,7 +185,9 @@ const tabCounters = computed<
     (c) => c.state !== 'running' || c.health === 'unhealthy',
   ).length
   const badDisks = d.disks.filter((dk) => (dk.usedPct ?? 0) >= 90).length
-  const badSites = d.nginxSites.filter((s) => s.status !== 'ok').length
+  const badSites = d.nginxSites.filter(
+    (s) => s.status === 'error' || s.status === 'warn',
+  ).length
   const activeKeys = d.sshKeys.filter((k) => k.status === 'active').length
   const hostAudits = opsStore.getHostAuditLogs(h.id).length
 
@@ -170,22 +205,31 @@ const tabCounters = computed<
     systemd: {
       count: d.systemdUnits.length,
       alert: failedUnits > 0,
+      missing: isMissing('systemd'),
     },
     docker: {
       count: d.dockerContainers.length,
       alert: badCtrs > 0,
+      missing: isMissing('docker'),
     },
     network: {
       count: d.listeningPorts.length,
       alert: false,
+      missing: isMissing('network') || isMissing('firewall'),
     },
     nginx: {
       count: d.nginxSites.length,
       alert: badSites > 0,
+      missing: isMissing('nginx'),
     },
     ssh: {
       count: activeKeys,
-      alert: d.sshPolicy.passwordAuth || d.sshPolicy.permitRootLogin === 'yes',
+      alert: false,
+      missing: isMissing('ssh'),
+    },
+    'bt-panel': {
+      count: 0,
+      alert: false,
     },
     audit: {
       count: hostAudits,
@@ -220,7 +264,7 @@ function scrollToFocusedObject() {
 }
 
 watch(
-  [hostId, activeTab, focusId, disabledPluginId],
+  [hostId, activeTab, focusId, disabledPluginId, detail],
   () => {
     scrollToFocusedObject()
   },
@@ -228,11 +272,18 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  opsStore.setActiveHostDetailId(null)
   if (scrollTimer) {
     clearTimeout(scrollTimer)
     scrollTimer = null
   }
 })
+
+function retryLoadDetail() {
+  if (hostId.value) {
+    void opsStore.fetchHostDetail(hostId.value)
+  }
+}
 
 function selectTab(nextTab: string | number) {
   const normalized = normalizeHostTab(String(nextTab)) ?? 'projects'
@@ -274,8 +325,51 @@ function clearFocus() {
 
 <template>
   <div class="mx-auto w-full max-w-[1360px] space-y-3 pb-8">
-    <!-- 未找到主机时的兜底卡片 -->
-    <InkCard v-if="!host || !detail" seed="host-not-found" status="warn" density="crisp" padding="md">
+    <!-- 加载中 / 连接异常 / 未找到主机的兜底卡片 -->
+    <InkCard
+      v-if="isDetailLoading"
+      seed="host-detail-loading"
+      status="muted"
+      density="crisp"
+      padding="md"
+    >
+      <div class="flex items-center gap-2 text-xs text-ink-muted">
+        <RefreshCw class="h-4 w-4 animate-spin text-marker" />
+        <span class="font-hand text-sm font-semibold text-ink">
+          正在从 ohpd 加载主机 <span class="font-mono-num">{{ hostId }}</span> 的实时快照…
+        </span>
+      </div>
+    </InkCard>
+
+    <InkCard
+      v-else-if="(!host || !detail) && opsStore.dataMode.value === 'error' && detailError"
+      seed="host-detail-error"
+      status="danger"
+      density="crisp"
+      padding="md"
+    >
+      <div class="space-y-3">
+        <div class="flex items-center gap-2">
+          <ServerOff class="h-5 w-5 text-status-danger" />
+          <h1 class="font-hand text-base font-semibold text-ink">
+            加载主机 <span class="font-mono-num text-sm">{{ hostId }}</span> 失败
+          </h1>
+        </div>
+        <p class="font-mono-num text-xs text-ink-muted">{{ detailError }}</p>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <Button size="sm" variant="outline" @click="retryLoadDetail">
+            <RefreshCw class="h-3.5 w-3.5" />
+            重试加载
+          </Button>
+          <Button size="sm" @click="router.push('/')">
+            <ArrowLeft class="h-3.5 w-3.5" />
+            返回服务器总览
+          </Button>
+        </div>
+      </div>
+    </InkCard>
+
+    <InkCard v-else-if="!host || !detail" seed="host-not-found" status="warn" density="crisp" padding="md">
       <div class="space-y-3">
         <div class="flex items-center gap-2">
           <ServerOff class="h-5 w-5 text-status-warn" />
@@ -333,7 +427,15 @@ function clearFocus() {
               <component :is="TAB_ICONS[tab.id]" class="h-3.5 w-3.5 shrink-0" />
               <span class="font-hand">{{ tab.label }}</span>
               <Badge
-                v-if="tabCounters[tab.id].count > 0 || tabCounters[tab.id].alert"
+                v-if="tabCounters[tab.id].missing && tabCounters[tab.id].count === 0"
+                variant="warn"
+                size="xs"
+                class="h-4 px-1 text-[10px]"
+              >
+                缺测
+              </Badge>
+              <Badge
+                v-else-if="tabCounters[tab.id].count > 0 || tabCounters[tab.id].alert"
                 :variant="tabCounters[tab.id].alert ? 'danger' : 'secondary'"
                 size="xs"
                 mono
@@ -406,6 +508,7 @@ function clearFocus() {
             v-else-if="activeTab === 'systemd'"
             :host="host"
             :units="detail.systemdUnits"
+            :collector-state="detail.collectorStatus?.systemd"
             :focus-id="focusId"
           />
 
@@ -413,6 +516,7 @@ function clearFocus() {
             v-else-if="activeTab === 'docker'"
             :host="host"
             :containers="detail.dockerContainers"
+            :collector-state="detail.collectorStatus?.docker"
             :focus-id="focusId"
           />
 
@@ -421,6 +525,8 @@ function clearFocus() {
             :host="host"
             :ports="detail.listeningPorts"
             :rules="detail.firewallRules"
+            :network-collector-state="detail.collectorStatus?.network"
+            :firewall-collector-state="detail.collectorStatus?.firewall"
             :focus-id="focusId"
           />
 
@@ -428,6 +534,7 @@ function clearFocus() {
             v-else-if="activeTab === 'nginx'"
             :host="host"
             :sites="detail.nginxSites"
+            :collector-state="detail.collectorStatus?.nginx"
             :focus-id="focusId"
           />
 
@@ -436,6 +543,13 @@ function clearFocus() {
             :host="host"
             :ssh-policy="detail.sshPolicy"
             :ssh-keys="detail.sshKeys"
+            :collector-state="detail.collectorStatus?.ssh"
+            :focus-id="focusId"
+          />
+
+          <HostBtPanelTab
+            v-else-if="activeTab === 'bt-panel'"
+            :host="host"
             :focus-id="focusId"
           />
 

@@ -64,7 +64,11 @@ function goToHost(proc: UnmappedHostProcess) {
         </div>
 
         <!-- 进程条目列表 -->
-        <div class="grid grid-cols-1 gap-2 xl:grid-cols-2">
+        <p v-if="processes.length === 0" class="py-2 text-xs text-ink-muted">
+          当前暂无未归并的同名或独立主机进程记录。
+        </p>
+
+        <div v-else class="grid grid-cols-1 gap-2 xl:grid-cols-2">
           <div
             v-for="proc in processes"
             :key="proc.id"

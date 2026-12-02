@@ -216,13 +216,13 @@ function onInteractOutside(e: Event) {
 
     <DialogPortal>
       <DialogOverlay
-        class="ll-animate-fade-in fixed inset-0 z-50 bg-[var(--ll-scrim)] backdrop-blur-[1px]"
+        class="ll-animate-fade-in fixed inset-0 z-[60] bg-[var(--ll-scrim)] backdrop-blur-[1px]"
       />
       <DialogContent
         ref="contentRef"
         :class="
           cn(
-            'll-animate-dialog-in fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 focus:outline-none',
+            'll-animate-dialog-in fixed left-1/2 top-1/2 z-[60] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 focus:outline-none',
             isLooseleaf
               ? 'll-surface-paper rounded-[var(--ll-radius)] text-ink shadow-[var(--ll-shadow-sheet)]'
               : 'overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-lg',

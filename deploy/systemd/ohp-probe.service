@@ -1,0 +1,39 @@
+[Unit]
+Description=One-Host Pilot Read-Only Outbound Telemetry Probe (ohp-probe)
+Documentation=https://github.com/one-host-pilot/one-host-pilot
+After=network-online.target ohp-docker-ro-proxy.service
+Wants=network-online.target ohp-docker-ro-proxy.service
+
+[Service]
+Type=simple
+User=ohp-probe
+Group=ohp-probe
+# Optional: add SupplementaryGroups=docker only if read-only Docker inventory is desired.
+EnvironmentFile=/etc/ohp/probe.env
+ExecStart=/usr/local/bin/ohp-probe --config /etc/ohp/probe.env
+Restart=always
+RestartSec=5s
+
+# Security Hardening (Read-Only, Zero Inbound Ports, Minimal Privilege)
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadOnlyPaths=/
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

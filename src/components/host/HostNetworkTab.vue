@@ -1,27 +1,59 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Network, Shield, ShieldCheck } from 'lucide-vue-next'
-import type { FirewallRule, ListeningPort, ServerNode } from '@/types/domain'
-import { useOpsStore } from '@/stores/ops'
+import { Info, Network, Search, Shield } from 'lucide-vue-next'
+import type { CollectorState, FirewallRule, ListeningPort, ServerNode } from '@/types/domain'
 import { InkBadge, InkCard } from '@/components/looseleaf'
-import { Badge, Button, Switch } from '@/components/ui'
+import { Badge, Button, Input } from '@/components/ui'
+import CollectorStatusNotice from './CollectorStatusNotice.vue'
 import { focusFrameClass } from './hostFormat'
 
 const props = defineProps<{
   host: ServerNode
   ports: ListeningPort[]
   rules: FirewallRule[]
+  networkCollectorState?: CollectorState
+  firewallCollectorState?: CollectorState
   focusId: string | null
 }>()
 
-const opsStore = useOpsStore()
+const isNetworkDegraded = computed(
+  () => Boolean(props.networkCollectorState && props.networkCollectorState.status !== 'ok'),
+)
+const isFirewallDegraded = computed(
+  () => Boolean(props.firewallCollectorState && props.firewallCollectorState.status !== 'ok'),
+)
 
 type ExposureFilter = 'all' | 'public' | 'private' | 'loopback'
 const exposureFilter = ref<ExposureFilter>('all')
+const searchQuery = ref('')
+
+const hasAnyProcessInfo = computed(() =>
+  props.ports.some((p) => Boolean(p.processName?.trim()) || p.pid !== null),
+)
+
+const hasAnyRuleComment = computed(() =>
+  props.rules.some((r) => Boolean(r.comment?.trim())),
+)
 
 const filteredPorts = computed(() => {
-  if (exposureFilter.value === 'all') return props.ports
-  return props.ports.filter((p) => p.exposure === exposureFilter.value)
+  const kw = searchQuery.value.trim().toLowerCase()
+  return props.ports.filter((p) => {
+    if (exposureFilter.value !== 'all' && p.exposure !== exposureFilter.value) {
+      return false
+    }
+    if (!kw) return true
+    const haystack = `${p.proto} ${p.bindAddr} ${p.port} ${p.processName} ${p.pid ?? ''} ${p.exposure} ${p.firewallAction}`.toLowerCase()
+    return haystack.includes(kw)
+  })
+})
+
+const filteredRules = computed(() => {
+  const kw = searchQuery.value.trim().toLowerCase()
+  if (!kw) return props.rules
+  return props.rules.filter((r) => {
+    const haystack = `${r.engine} ${r.direction} ${r.portProto} ${r.source} ${r.action} ${r.comment}`.toLowerCase()
+    return haystack.includes(kw)
+  })
 })
 
 const publicCount = computed(() => props.ports.filter((p) => p.exposure === 'public').length)
@@ -51,14 +83,28 @@ function fwActionLabel(action: ListeningPort['firewallAction'] | FirewallRule['a
   if (action === 'limit') return '限速 limit'
   return '拒绝 deny'
 }
-
-function requestToggleRule(rule: FirewallRule) {
-  opsStore.requestToggleFirewallRule(props.host.id, rule.id)
-}
 </script>
 
 <template>
   <div class="space-y-4">
+    <!-- 全局搜索框：同时过滤监听端口与防火墙规则 -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="relative w-full sm:w-72">
+        <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+        <Input
+          v-model="searchQuery"
+          size="sm"
+          placeholder="搜索端口号、协议、来源 IP 或规则…"
+          class="pl-8"
+        />
+      </div>
+      <div class="font-mono-num flex items-center gap-2 text-[11px] text-ink-muted">
+        <span>端口 {{ filteredPorts.length }}/{{ ports.length }}</span>
+        <span>·</span>
+        <span>规则 {{ filteredRules.length }}/{{ rules.length }}</span>
+      </div>
+    </div>
+
     <!-- 1. 监听端口暴露面 -->
     <InkCard :seed="`network-ports-${host.id}`" density="crisp" padding="sm">
       <template #header>
@@ -87,6 +133,7 @@ function requestToggleRule(rule: FirewallRule) {
               公网 ({{ publicCount }})
             </Button>
             <Button
+              v-if="privateCount > 0 || exposureFilter === 'private'"
               size="xs"
               :variant="exposureFilter === 'private' ? 'default' : 'outline'"
               @click="exposureFilter = 'private'"
@@ -104,23 +151,38 @@ function requestToggleRule(rule: FirewallRule) {
         </div>
       </template>
 
-      <div v-if="filteredPorts.length === 0" class="py-2 text-xs text-ink-muted">
-        当前暴露面筛选下暂无监听端口。
+      <CollectorStatusNotice
+        v-if="isNetworkDegraded"
+        :state="networkCollectorState"
+        label="监听端口"
+        class="mb-2"
+      />
+
+      <div
+        v-if="ports.length > 0 && !hasAnyProcessInfo"
+        class="mb-2 flex items-center gap-1.5 text-[11px] text-ink-muted"
+      >
+        <Info class="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+        <span>只读非特权探针不越权读取其他用户的进程描述符，因此已省略「进程 / PID」列。</span>
       </div>
 
-      <div v-else class="overflow-x-auto">
-        <table class="w-full min-w-[560px] border-collapse text-left text-xs">
+      <div v-if="filteredPorts.length === 0 && !isNetworkDegraded" class="py-2 text-xs text-ink-muted">
+        当前筛选条件下暂无监听端口。
+      </div>
+
+      <div v-else-if="filteredPorts.length > 0" class="overflow-x-auto">
+        <table class="w-full min-w-[480px] border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-[var(--ll-border)] text-[11px] text-ink-muted">
+            <tr class="border-b border-border text-[11px] text-ink-muted">
               <th class="py-1.5 pr-3 font-medium">协议</th>
               <th class="py-1.5 px-3 font-medium">绑定地址</th>
               <th class="py-1.5 px-3 font-medium">端口</th>
-              <th class="py-1.5 px-3 font-medium">进程 / PID</th>
+              <th v-if="hasAnyProcessInfo" class="py-1.5 px-3 font-medium">进程 / PID</th>
               <th class="py-1.5 px-3 font-medium">暴露面</th>
-              <th class="py-1.5 pl-3 text-right font-medium">防火墙动作</th>
+              <th class="py-1.5 pl-3 text-right font-medium">防火墙策略</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-[var(--ll-border-subtle)]">
+          <tbody class="divide-y divide-border/60">
             <tr
               v-for="item in filteredPorts"
               :key="item.id"
@@ -139,8 +201,8 @@ function requestToggleRule(rule: FirewallRule) {
               <td class="py-1.5 px-3 font-mono-num font-semibold text-ink">
                 :{{ item.port }}
               </td>
-              <td class="py-1.5 px-3 font-mono-num text-ink">
-                {{ item.processName }}
+              <td v-if="hasAnyProcessInfo" class="py-1.5 px-3 font-mono-num text-ink">
+                {{ item.processName || '—' }}
                 <span class="text-ink-muted">({{ item.pid ?? '—' }})</span>
               </td>
               <td class="py-1.5 px-3">
@@ -159,7 +221,7 @@ function requestToggleRule(rule: FirewallRule) {
       </div>
     </InkCard>
 
-    <!-- 2. 防火墙策略规则（交互切换，走内核二次确认） -->
+    <!-- 2. 防火墙策略规则（只读基线展示） -->
     <InkCard :seed="`network-fw-${host.id}`" density="crisp" padding="sm">
       <template #header>
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -171,32 +233,38 @@ function requestToggleRule(rule: FirewallRule) {
             </Badge>
           </div>
           <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
-            <ShieldCheck class="h-3.5 w-3.5 text-marker" />
-            切换规则开关将触发内核二次确认并写入审计日志
+            <Info class="h-3.5 w-3.5 text-ink-faint" />
+            只读审计视图 · 防火墙规则变更待后续接入受控执行器
           </span>
         </div>
       </template>
 
-      <div v-if="rules.length === 0" class="py-2 text-xs text-ink-muted">
-        当前主机未读取到托管防火墙规则。
+      <CollectorStatusNotice
+        v-if="isFirewallDegraded"
+        :state="firewallCollectorState"
+        label="防火墙规则"
+        class="mb-2"
+      />
+
+      <div v-if="filteredRules.length === 0 && !isFirewallDegraded" class="py-2 text-xs text-ink-muted">
+        {{ rules.length === 0 ? '当前主机未读取到托管防火墙规则。' : '当前筛选条件下没有匹配的防火墙规则。' }}
       </div>
 
-      <div v-else class="overflow-x-auto">
-        <table class="w-full min-w-[640px] border-collapse text-left text-xs">
+      <div v-else-if="filteredRules.length > 0" class="overflow-x-auto">
+        <table class="w-full min-w-[520px] border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-[var(--ll-border)] text-[11px] text-ink-muted">
+            <tr class="border-b border-border text-[11px] text-ink-muted">
               <th class="py-1.5 pr-3 font-medium">引擎 / 方向</th>
               <th class="py-1.5 px-3 font-medium">端口与协议</th>
               <th class="py-1.5 px-3 font-medium">来源段</th>
               <th class="py-1.5 px-3 font-medium">动作</th>
-              <th class="py-1.5 px-3 font-medium">规则说明</th>
-              <th class="py-1.5 px-3 font-medium">状态</th>
-              <th class="py-1.5 pl-3 text-right font-medium">启用 / 停用</th>
+              <th v-if="hasAnyRuleComment" class="py-1.5 px-3 font-medium">规则说明</th>
+              <th class="py-1.5 pl-3 text-right font-medium">状态</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-[var(--ll-border-subtle)]">
+          <tbody class="divide-y divide-border/60">
             <tr
-              v-for="rule in rules"
+              v-for="rule in filteredRules"
               :key="rule.id"
               :data-focus-id="rule.id"
               class="transition-colors hover:bg-surface-hover"
@@ -205,7 +273,7 @@ function requestToggleRule(rule: FirewallRule) {
                 focusFrameClass(focusId === rule.id),
               ]"
             >
-              <td class="py-2 pr-3">
+              <td class="py-1.5 pr-3">
                 <div class="flex items-center gap-1">
                   <Badge variant="outline" size="xs" mono>
                     {{ rule.engine }}
@@ -215,36 +283,26 @@ function requestToggleRule(rule: FirewallRule) {
                   </Badge>
                 </div>
               </td>
-              <td class="py-2 px-3 font-mono-num font-semibold text-ink">
+              <td class="py-1.5 px-3 font-mono-num font-semibold text-ink">
                 {{ rule.portProto }}
               </td>
-              <td class="py-2 px-3 font-mono-num text-ink-2">
+              <td class="py-1.5 px-3 font-mono-num text-ink-2">
                 {{ rule.source }}
               </td>
-              <td class="py-2 px-3">
+              <td class="py-1.5 px-3">
                 <Badge :variant="fwActionVariant(rule.action)" size="xs" mono>
                   {{ fwActionLabel(rule.action) }}
                 </Badge>
               </td>
-              <td class="py-2 px-3 text-ink-2">
-                {{ rule.comment }}
+              <td v-if="hasAnyRuleComment" class="py-1.5 px-3 text-ink-2">
+                {{ rule.comment || '—' }}
               </td>
-              <td class="py-2 px-3">
+              <td class="py-1.5 pl-3 text-right">
                 <InkBadge
                   :status="rule.enabled ? 'ok' : 'muted'"
-                  :label="rule.enabled ? '已启用' : '已停用'"
+                  :label="rule.enabled ? '已生效 · 只读' : '未启用 · 只读'"
                   size="xs"
                 />
-              </td>
-              <td class="py-2 pl-3 text-right">
-                <div class="inline-flex items-center justify-end gap-2">
-                  <Switch
-                    :model-value="rule.enabled"
-                    size="sm"
-                    :aria-label="`${rule.enabled ? '停用' : '启用'}规则 ${rule.portProto}`"
-                    @update:model-value="requestToggleRule(rule)"
-                  />
-                </div>
               </td>
             </tr>
           </tbody>

@@ -1,30 +1,26 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { KeyRound, Plus, ShieldCheck, ShieldOff, X } from 'lucide-vue-next'
-import type { ServerNode, SshKey, SshPolicy } from '@/types/domain'
-import { useOpsStore } from '@/stores/ops'
+import { computed, ref } from 'vue'
+import { Info, KeyRound, ShieldCheck } from 'lucide-vue-next'
+import type { CollectorState, ServerNode, SshKey, SshPolicy } from '@/types/domain'
 import { InkBadge, InkCard } from '@/components/looseleaf'
-import { Badge, Button, Input } from '@/components/ui'
-import { focusFrameClass, formatDateShort, formatTimeShort } from './hostFormat'
+import { Badge, Button } from '@/components/ui'
+import CollectorStatusNotice from './CollectorStatusNotice.vue'
+import { focusFrameClass, formatDateShort, formatFullLocalTime, formatTimeShort } from './hostFormat'
 
 const props = defineProps<{
   host: ServerNode
   sshPolicy: SshPolicy
   sshKeys: SshKey[]
+  collectorState?: CollectorState
   focusId: string | null
 }>()
 
-const opsStore = useOpsStore()
+const isCollectorDegraded = computed(
+  () => Boolean(props.collectorState && props.collectorState.status !== 'ok'),
+)
 
 type KeyFilter = 'all' | 'active' | 'revoked'
 const keyFilter = ref<KeyFilter>('all')
-const showAddForm = ref(false)
-
-const newLabel = ref('')
-const newOwner = ref('')
-const newKeyType = ref<SshKey['keyType']>('ssh-ed25519')
-const newPublicKeyPreview = ref('')
-const formError = ref('')
 
 const activeKeysCount = computed(
   () => props.sshKeys.filter((k) => k.status === 'active').length,
@@ -38,49 +34,26 @@ const filteredKeys = computed(() => {
   return props.sshKeys.filter((k) => k.status === keyFilter.value)
 })
 
-// 若内核确认后公钥列表长度增加，说明新增成功，清空并折叠表单
-watch(
-  () => props.sshKeys.length,
-  (nextLen, prevLen) => {
-    if (prevLen !== undefined && nextLen > prevLen) {
-      newLabel.value = ''
-      newOwner.value = ''
-      newKeyType.value = 'ssh-ed25519'
-      newPublicKeyPreview.value = ''
-      formError.value = ''
-      showAddForm.value = false
-    }
-  },
-)
-
 function rootLoginLabel(val: SshPolicy['permitRootLogin']): string {
   if (val === 'no') return '禁止 Root 登录 (no)'
   if (val === 'prohibit-password') return '仅允许密钥 (prohibit-password)'
-  return '允许 Root 登录 (yes)'
+  if (val === 'yes') return '允许 Root 登录 (yes)'
+  return '缺测'
 }
 
-function submitAddKey() {
-  const cleanLabel = newLabel.value.trim()
-  if (!cleanLabel) {
-    formError.value = '请填写公钥名称标识（如 dev-laptop-ed25519）。'
-    return
-  }
-  formError.value = ''
-  opsStore.requestAddSshKey(props.host.id, {
-    label: cleanLabel,
-    owner: newOwner.value.trim() || 'lin-admin',
-    keyType: newKeyType.value,
-    publicKeyPreview: newPublicKeyPreview.value.trim() || undefined,
-  })
-}
-
-function requestRevoke(key: SshKey) {
-  opsStore.requestRevokeSshKey(props.host.id, key.id)
-}
+const isPolicyUnavailable = computed(
+  () => props.sshPolicy.port <= 0 && props.sshPolicy.permitRootLogin === 'unknown',
+)
 </script>
 
 <template>
   <div class="space-y-4">
+    <CollectorStatusNotice
+      v-if="isCollectorDegraded"
+      :state="collectorState"
+      label="SSH 安全基线与授权公钥"
+    />
+
     <!-- 1. sshd 登录安全策略基线 -->
     <InkCard :seed="`ssh-policy-${host.id}`" padding="sm">
       <template #header>
@@ -100,18 +73,26 @@ function requestRevoke(key: SshKey) {
       </template>
 
       <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        <div class="rounded-[4px] border border-ink-border-subtle bg-paper px-2.5 py-1.5">
+        <div class="rounded-md border border-border/70 bg-paper px-2.5 py-1.5">
           <div class="text-[11px] text-ink-muted">SSH 监听端口</div>
           <div class="mt-0.5 font-mono-num text-sm font-semibold text-ink">
-            {{ sshPolicy.port }}
+            {{ sshPolicy.port > 0 ? sshPolicy.port : '缺测' }}
           </div>
         </div>
 
-        <div class="rounded-[4px] border border-ink-border-subtle bg-paper px-2.5 py-1.5">
+        <div class="rounded-md border border-border/70 bg-paper px-2.5 py-1.5">
           <div class="text-[11px] text-ink-muted">Root 登录</div>
           <div class="mt-1">
             <Badge
-              :variant="sshPolicy.permitRootLogin === 'no' ? 'ok' : sshPolicy.permitRootLogin === 'prohibit-password' ? 'warn' : 'danger'"
+              :variant="
+                sshPolicy.permitRootLogin === 'no'
+                  ? 'ok'
+                  : sshPolicy.permitRootLogin === 'prohibit-password'
+                    ? 'warn'
+                    : sshPolicy.permitRootLogin === 'yes'
+                      ? 'danger'
+                      : 'muted'
+              "
               size="xs"
             >
               {{ rootLoginLabel(sshPolicy.permitRootLogin) }}
@@ -119,32 +100,38 @@ function requestRevoke(key: SshKey) {
           </div>
         </div>
 
-        <div class="rounded-[4px] border border-ink-border-subtle bg-paper px-2.5 py-1.5">
+        <div class="rounded-md border border-border/70 bg-paper px-2.5 py-1.5">
           <div class="text-[11px] text-ink-muted">密码登录</div>
           <div class="mt-1">
-            <Badge :variant="sshPolicy.passwordAuth ? 'danger' : 'ok'" size="xs">
-              {{ sshPolicy.passwordAuth ? '已开启 (高风险)' : '已禁用' }}
+            <Badge
+              :variant="isPolicyUnavailable ? 'muted' : sshPolicy.passwordAuth ? 'danger' : 'ok'"
+              size="xs"
+            >
+              {{ isPolicyUnavailable ? '缺测' : sshPolicy.passwordAuth ? '已开启 (高风险)' : '已禁用' }}
             </Badge>
           </div>
         </div>
 
-        <div class="rounded-[4px] border border-ink-border-subtle bg-paper px-2.5 py-1.5">
+        <div class="rounded-md border border-border/70 bg-paper px-2.5 py-1.5">
           <div class="text-[11px] text-ink-muted">公钥认证</div>
           <div class="mt-1">
-            <Badge :variant="sshPolicy.pubkeyAuth ? 'ok' : 'danger'" size="xs">
-              {{ sshPolicy.pubkeyAuth ? '已启用' : '未启用' }}
+            <Badge
+              :variant="isPolicyUnavailable ? 'muted' : sshPolicy.pubkeyAuth ? 'ok' : 'danger'"
+              size="xs"
+            >
+              {{ isPolicyUnavailable ? '缺测' : sshPolicy.pubkeyAuth ? '已启用' : '未启用' }}
             </Badge>
           </div>
         </div>
 
-        <div class="rounded-[4px] border border-ink-border-subtle bg-paper px-2.5 py-1.5">
+        <div class="rounded-md border border-border/70 bg-paper px-2.5 py-1.5">
           <div class="text-[11px] text-ink-muted">最大重试次数</div>
           <div class="mt-0.5 font-mono-num text-sm font-semibold text-ink">
-            {{ sshPolicy.maxAuthTries }} 次
+            {{ sshPolicy.maxAuthTries > 0 ? `${sshPolicy.maxAuthTries} 次` : '缺测' }}
           </div>
         </div>
 
-        <div class="rounded-[4px] border border-ink-border-subtle bg-paper px-2.5 py-1.5">
+        <div class="rounded-md border border-border/70 bg-paper px-2.5 py-1.5">
           <div class="text-[11px] text-ink-muted">fail2ban 封禁</div>
           <div class="mt-0.5 font-mono-num text-sm font-semibold text-ink">
             {{ sshPolicy.fail2banEnabled ? `${sshPolicy.bannedCount} IP` : '未开启' }}
@@ -153,7 +140,7 @@ function requestRevoke(key: SshKey) {
       </div>
     </InkCard>
 
-    <!-- 2. 授权公钥管理（列表 + 添加表单） -->
+    <!-- 2. 授权公钥审计清单（只读视图） -->
     <InkCard :seed="`ssh-keys-${host.id}`" density="crisp" padding="sm">
       <template #header>
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -166,7 +153,7 @@ function requestRevoke(key: SshKey) {
               </Badge>
             </div>
 
-            <div class="flex items-center gap-1">
+            <div v-if="revokedKeysCount > 0" class="flex items-center gap-1">
               <Button
                 size="xs"
                 :variant="keyFilter === 'all' ? 'default' : 'outline'"
@@ -191,146 +178,84 @@ function requestRevoke(key: SshKey) {
             </div>
           </div>
 
-          <Button
-            size="xs"
-            :variant="showAddForm ? 'outline' : 'default'"
-            @click="showAddForm = !showAddForm"
-          >
-            <X v-if="showAddForm" class="h-3 w-3" />
-            <Plus v-else class="h-3 w-3" />
-            {{ showAddForm ? '收起表单' : '添加新公钥' }}
-          </Button>
+          <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+            <Info class="h-3.5 w-3.5 text-ink-faint" />
+            只读审计 · SSH 公钥变更待后续接入受控执行器
+          </span>
         </div>
       </template>
 
-      <!-- 添加新公钥交互表单 -->
-      <form
-        v-if="showAddForm"
-        class="mb-3 space-y-2.5 rounded-[var(--ll-radius)] border border-[var(--ll-marker-border)] bg-paper p-3"
-        @submit.prevent="submitAddKey"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-ink">
-            向 {{ host.id }} 追加 SSH 授权公钥（将走内核高危确认并写入审计）
-          </span>
-        </div>
-
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <label class="space-y-1 text-[11px] text-ink-muted">
-            <span>公钥名称标识 <span class="text-status-danger">*</span></span>
-            <Input
-              v-model="newLabel"
-              size="sm"
-              mono
-              placeholder="如 ops-mbp-2026"
-            />
-          </label>
-
-          <label class="space-y-1 text-[11px] text-ink-muted">
-            <span>归属人 / 用途</span>
-            <Input
-              v-model="newOwner"
-              size="sm"
-              placeholder="如 林深 (运维值班)"
-            />
-          </label>
-
-          <label class="space-y-1 text-[11px] text-ink-muted">
-            <span>密钥算法类型</span>
-            <select
-              v-model="newKeyType"
-              class="h-7 w-full rounded-[var(--ll-radius)] border border-[var(--ll-border)] bg-surface px-2 font-mono-num text-xs text-ink focus:border-[var(--ll-marker)] focus:outline-none focus:ring-2 focus:ring-[var(--ll-marker-soft)]"
-            >
-              <option value="ssh-ed25519">ssh-ed25519 (推荐)</option>
-              <option value="ecdsa-sha2-nistp256">ecdsa-sha2-nistp256</option>
-              <option value="ssh-rsa">ssh-rsa</option>
-            </select>
-          </label>
-        </div>
-
-        <label class="block space-y-1 text-[11px] text-ink-muted">
-          <span>公钥文本片段（可选，用于生成 SHA256 指纹）</span>
-          <textarea
-            v-model="newPublicKeyPreview"
-            rows="2"
-            placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... user@host"
-            class="w-full rounded-[var(--ll-radius)] border border-[var(--ll-border)] bg-surface px-2.5 py-1.5 font-mono-num text-xs text-ink placeholder:text-ink-faint focus:border-[var(--ll-marker)] focus:outline-none focus:ring-2 focus:ring-[var(--ll-marker-soft)]"
-          />
-        </label>
-
-        <p v-if="formError" class="text-xs text-status-danger">
-          {{ formError }}
-        </p>
-
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            @click="showAddForm = false"
-          >
-            取消
-          </Button>
-          <Button type="submit" size="xs">
-            提交内核确认并写入
-          </Button>
-        </div>
-      </form>
-
       <!-- 公钥清单 -->
       <div v-if="filteredKeys.length === 0" class="py-2 text-xs text-ink-muted">
-        当前筛选条件下暂无授权公钥。
+        {{
+          isCollectorDegraded && sshKeys.length === 0
+            ? '授权公钥当前缺测（探针采集受限，详见上方提示）。'
+            : '当前筛选条件下暂无授权公钥。'
+        }}
       </div>
 
-      <div v-else class="space-y-2">
-        <div
-          v-for="key in filteredKeys"
-          :key="key.id"
-          :data-focus-id="key.id"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ll-radius)] border border-ink-border-subtle bg-paper px-3 py-2 text-xs"
-          :class="[
-            key.status === 'revoked' ? 'opacity-65' : '',
-            focusFrameClass(focusId === key.id),
-          ]"
-        >
-          <div class="min-w-0 flex-1 space-y-1">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="font-mono-num font-semibold text-ink">{{ key.label }}</span>
-              <Badge variant="outline" size="xs" mono>
-                {{ key.keyType }}
-              </Badge>
-              <InkBadge
-                :status="key.status === 'active' ? 'ok' : 'muted'"
-                :label="key.status === 'active' ? '生效中' : '已吊销'"
-                size="xs"
-              />
-              <span class="text-[11px] text-ink-2">归属：{{ key.owner }}</span>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-num text-[11px] text-ink-muted">
-              <span class="truncate max-w-full sm:max-w-[360px]" :title="key.fingerprint">
-                {{ key.fingerprint }}
-              </span>
-              <span>添加于 {{ formatDateShort(key.addedAt) }}</span>
-              <span>
-                最近登录 {{ key.lastUsedAt ? formatTimeShort(key.lastUsedAt) : '从未使用' }}
-              </span>
-            </div>
-          </div>
-
-          <div class="shrink-0">
-            <Button
-              v-if="key.status === 'active'"
-              size="xs"
-              variant="destructive-outline"
-              @click="requestRevoke(key)"
+      <div v-else class="overflow-x-auto">
+        <table class="w-full min-w-[600px] border-collapse text-left text-xs">
+          <thead>
+            <tr class="border-b border-border text-[11px] text-ink-muted">
+              <th class="py-1.5 pr-3 font-medium">标识 / 归属</th>
+              <th class="py-1.5 px-3 font-medium">算法</th>
+              <th class="py-1.5 px-3 font-medium">指纹</th>
+              <th class="py-1.5 px-3 font-medium">添加日期</th>
+              <th class="py-1.5 px-3 font-medium">最近登录</th>
+              <th class="py-1.5 pl-3 text-right font-medium">状态</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border/60">
+            <tr
+              v-for="key in filteredKeys"
+              :key="key.id"
+              :data-focus-id="key.id"
+              class="transition-colors hover:bg-surface-hover"
+              :class="[
+                key.status === 'revoked' ? 'opacity-65' : '',
+                focusFrameClass(focusId === key.id),
+              ]"
             >
-              <ShieldOff class="h-3 w-3" />
-              吊销公钥
-            </Button>
-            <span v-else class="text-[11px] text-ink-faint">已吊销</span>
-          </div>
-        </div>
+              <td class="py-2 pr-3">
+                <div class="font-mono-num font-semibold text-ink">{{ key.label || '—' }}</div>
+                <div v-if="key.owner" class="text-[11px] text-ink-muted">{{ key.owner }}</div>
+              </td>
+              <td class="whitespace-nowrap py-2 px-3">
+                <Badge variant="outline" size="xs" mono>
+                  {{ key.keyType }}
+                </Badge>
+              </td>
+              <td class="py-2 px-3">
+                <span
+                  class="block max-w-[260px] truncate font-mono-num text-[11px] text-ink-2"
+                  :title="key.fingerprint"
+                >
+                  {{ key.fingerprint }}
+                </span>
+              </td>
+              <td
+                class="whitespace-nowrap py-2 px-3 font-mono-num text-[11px] text-ink-muted"
+                :title="key.addedAt ? formatFullLocalTime(key.addedAt) : undefined"
+              >
+                {{ key.addedAt ? formatDateShort(key.addedAt) : '—' }}
+              </td>
+              <td
+                class="whitespace-nowrap py-2 px-3 font-mono-num text-[11px] text-ink-muted"
+                :title="key.lastUsedAt ? formatFullLocalTime(key.lastUsedAt) : undefined"
+              >
+                {{ key.lastUsedAt ? formatTimeShort(key.lastUsedAt) : '—' }}
+              </td>
+              <td class="whitespace-nowrap py-2 pl-3 text-right">
+                <InkBadge
+                  :status="key.status === 'active' ? 'ok' : 'muted'"
+                  :label="key.status === 'active' ? '生效中' : '已吊销'"
+                  size="xs"
+                />
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </InkCard>
   </div>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ChevronDown,
@@ -10,17 +10,23 @@ import {
   RefreshCw,
   ShieldAlert,
 } from 'lucide-vue-next'
-import type { NginxSite, ServerNode } from '@/types/domain'
+import type { CollectorState, NginxSite, ServerNode } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
-import { focusCardWrapperClass } from './hostFormat'
+import CollectorStatusNotice from './CollectorStatusNotice.vue'
+import { focusFrameClass } from './hostFormat'
 
 const props = defineProps<{
   host: ServerNode
   sites: NginxSite[]
+  collectorState?: CollectorState
   focusId: string | null
 }>()
+
+const isCollectorDegraded = computed(
+  () => Boolean(props.collectorState && props.collectorState.status !== 'ok'),
+)
 
 const router = useRouter()
 const opsStore = useOpsStore()
@@ -30,9 +36,10 @@ watch(
   () => props.focusId,
   (id) => {
     if (!id) return
-    if (props.sites.some((s) => s.id === id || s.name === id)) {
+    const target = props.sites.find((s) => s.id === id || s.name === id)
+    if (target) {
       const next = new Set(expandedIds.value)
-      next.add(id)
+      next.add(target.id)
       expandedIds.value = next
     }
   },
@@ -46,22 +53,18 @@ function toggleExpand(siteId: string) {
   expandedIds.value = next
 }
 
-function siteCardStatus(site: NginxSite) {
-  if (site.status === 'error') return 'danger'
-  if (site.status === 'warn') return 'warn'
-  return 'ok'
-}
-
 function siteBadgeStatus(site: NginxSite) {
+  if (site.status === 'stopped') return 'muted'
   if (site.status === 'error') return 'danger'
   if (site.status === 'warn') return 'warn'
   return 'ok'
 }
 
 function siteStatusLabel(site: NginxSite): string {
+  if (site.status === 'stopped') return '已停用'
   if (site.status === 'error') return '站点异常'
   if (site.status === 'warn') return '需关注'
-  return '运行正常'
+  return '运行中'
 }
 
 function tlsVariant(daysLeft: number | null | undefined) {
@@ -69,6 +72,14 @@ function tlsVariant(daysLeft: number | null | undefined) {
   if (daysLeft <= 7) return 'danger'
   if (daysLeft <= 14) return 'warn'
   return 'ok'
+}
+
+function formatTlsDays(daysLeft: number | null | undefined): string {
+  if (daysLeft === null || daysLeft === undefined) return '未读取'
+  if (daysLeft < 0) return `已过期 ${Math.abs(daysLeft)} 天`
+  if (daysLeft >= 3650) return '>10年'
+  if (daysLeft > 365) return `${(daysLeft / 365).toFixed(1)} 年`
+  return `${daysLeft} 天`
 }
 
 function httpVariant(code: number | null | undefined) {
@@ -80,10 +91,6 @@ function httpVariant(code: number | null | undefined) {
 
 function reloadAllNginx() {
   opsStore.requestReloadNginx(props.host.id)
-}
-
-function reloadSiteNginx(site: NginxSite) {
-  opsStore.requestReloadNginx(props.host.id, site.id)
 }
 
 function goDomainEndpoint(endpointId: string) {
@@ -106,7 +113,7 @@ function serviceLabel(serviceId: string | undefined): string {
 
 <template>
   <div class="space-y-3">
-    <!-- 顶部栏 -->
+    <!-- 顶部栏（保留单一全局重载按钮，移除重复的每行重载按钮） -->
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-1.5 text-xs">
         <Globe class="h-4 w-4 text-marker" />
@@ -127,157 +134,191 @@ function serviceLabel(serviceId: string | undefined): string {
       </Button>
     </div>
 
-    <InkCard v-if="sites.length === 0" :seed="`nginx-empty-${host.id}`" padding="md">
+    <CollectorStatusNotice
+      v-if="isCollectorDegraded"
+      :state="collectorState"
+      label="Nginx 站点"
+    />
+
+    <InkCard
+      v-if="sites.length === 0 && !isCollectorDegraded"
+      :seed="`nginx-empty-${host.id}`"
+      padding="md"
+    >
       <p class="font-hand text-sm font-semibold text-ink-2">
         当前主机未配置 Nginx 站点（非 Web 边缘接入节点）
       </p>
     </InkCard>
 
-    <div v-else class="space-y-2.5">
-      <div
-        v-for="site in sites"
-        :key="site.id"
-        :data-focus-id="site.id"
-        class="rounded-[var(--ll-radius)]"
-        :class="focusCardWrapperClass(focusId === site.id || focusId === site.name)"
-      >
-        <InkCard
-          :seed="`nginx-${host.id}-${site.id}`"
-          :status="siteCardStatus(site)"
-          :selected="focusId === site.id || focusId === site.name"
-          status-position="left"
-          padding="sm"
-        >
-          <div class="space-y-2.5">
-            <!-- 站点主信息 -->
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div class="flex min-w-0 flex-1 items-start gap-2">
-                <button
-                  type="button"
-                  class="mt-0.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border border-[var(--ll-border-subtle)] bg-paper text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
-                  :aria-expanded="expandedIds.has(site.id)"
-                  @click="toggleExpand(site.id)"
-                >
-                  <ChevronDown v-if="expandedIds.has(site.id)" class="h-3.5 w-3.5" />
-                  <ChevronRight v-else class="h-3.5 w-3.5" />
-                </button>
-
-                <div class="min-w-0 flex-1 space-y-1">
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="font-mono-num text-[13px] font-semibold text-ink">
-                      {{ site.name }}
-                    </span>
-                    <InkBadge
-                      :status="siteBadgeStatus(site)"
-                      :label="siteStatusLabel(site)"
-                      size="xs"
-                    />
-                    <Badge :variant="httpVariant(site.httpCheckCode)" size="xs" mono>
-                      HTTP {{ site.httpCheckCode ?? '缺测/超时' }}
-                    </Badge>
-                    <Badge
-                      v-if="site.tlsCertDomain"
-                      :variant="tlsVariant(site.tlsDaysLeft)"
-                      size="xs"
-                      mono
-                    >
-                      <ShieldAlert
-                        v-if="site.tlsDaysLeft !== null && site.tlsDaysLeft !== undefined && site.tlsDaysLeft <= 14"
-                        class="h-3 w-3"
-                      />
-                      TLS {{ site.tlsDaysLeft !== null && site.tlsDaysLeft !== undefined ? `剩余 ${site.tlsDaysLeft} 天` : '缺测' }}
-                    </Badge>
-                  </div>
-
-                  <!-- 绑定域名、端口、Upstream -->
-                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-2">
-                    <span>
-                      绑定域名：
-                      <span class="font-mono-num text-ink">{{ site.serverNames.join(', ') }}</span>
-                    </span>
-                    <span>
-                      监听：
-                      <span class="font-mono-num text-ink">{{ site.listenPorts.join(' / ') }}</span>
-                    </span>
-                    <span v-if="site.tlsCertDomain">
-                      证书主体：
-                      <span class="font-mono-num text-ink-muted">{{ site.tlsCertDomain }}</span>
-                    </span>
-                  </div>
-
-                  <div class="text-[11px] text-ink-muted">
-                    上游 / Root：
-                    <span class="break-all font-mono-num text-ink-2">{{ site.rootOrUpstream }}</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 操作按钮 -->
-              <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  @click="reloadSiteNginx(site)"
-                >
-                  <RefreshCw class="h-3 w-3" />
-                  重载 Nginx
-                </Button>
-              </div>
-            </div>
-
-            <!-- 互跳与配置展开栏 -->
-            <div class="flex flex-wrap items-center justify-between gap-2 pl-0 sm:pl-7">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Button
-                  v-for="epId in site.linkedEndpointIds"
-                  :key="epId"
-                  size="xs"
-                  variant="secondary"
-                  class="h-6 px-2 text-[11px]"
-                  @click="goDomainEndpoint(epId)"
-                >
-                  域名资产 · {{ endpointLabel(epId) }}
-                  <ExternalLink class="h-3 w-3" />
-                </Button>
-
-                <Button
-                  v-if="site.linkedServiceId"
-                  size="xs"
-                  variant="ghost"
-                  class="h-6 px-2 text-[11px] text-marker"
-                  @click="goService(site.linkedServiceId)"
-                >
-                  服务总览 · {{ serviceLabel(site.linkedServiceId) }}
-                  <ExternalLink class="h-3 w-3" />
-                </Button>
-              </div>
-
-              <button
-                type="button"
-                class="inline-flex cursor-pointer items-center gap-1 text-[11px] text-marker underline-offset-2 hover:underline"
+    <!-- 高密度紧凑站点表（点击行展开完整配置路径与配置片段） -->
+    <InkCard
+      v-else-if="sites.length > 0"
+      :seed="`nginx-table-${host.id}`"
+      density="crisp"
+      padding="none"
+    >
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[720px] border-collapse text-left text-xs">
+          <thead>
+            <tr class="border-b border-border bg-muted/40 text-[11px] text-ink-muted">
+              <th class="py-2 pl-3 pr-2 font-medium">站点 / 域名</th>
+              <th class="py-2 px-2 font-medium">状态</th>
+              <th class="py-2 px-2 font-medium">监听端口</th>
+              <th class="py-2 px-2 font-medium">上游 / 根目录</th>
+              <th class="py-2 px-2 font-medium">TLS 证书</th>
+              <th class="py-2 pl-2 pr-3 text-right font-medium">HTTP 检查</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border/60">
+            <template v-for="site in sites" :key="site.id">
+              <tr
+                :data-focus-id="site.id"
+                class="cursor-pointer transition-colors hover:bg-surface-hover"
+                :class="[
+                  site.status === 'stopped' ? 'opacity-70' : '',
+                  focusFrameClass(focusId === site.id || focusId === site.name),
+                ]"
                 @click="toggleExpand(site.id)"
               >
-                <Code2 class="h-3.5 w-3.5" />
-                {{ expandedIds.has(site.id) ? '收起配置片段' : '查看 Nginx 配置片段' }}
-              </button>
-            </div>
+                <td class="py-2 pl-3 pr-2">
+                  <div class="flex items-start gap-1.5">
+                    <span class="mt-0.5 text-ink-faint">
+                      <ChevronDown v-if="expandedIds.has(site.id)" class="h-3.5 w-3.5" />
+                      <ChevronRight v-else class="h-3.5 w-3.5" />
+                    </span>
+                    <div class="min-w-0">
+                      <div class="font-mono-num font-semibold text-ink">
+                        {{ site.name }}
+                      </div>
+                      <div
+                        v-if="site.serverNames.length > 0 && site.serverNames.join(', ') !== site.name"
+                        class="max-w-[240px] truncate font-mono-num text-[11px] text-ink-muted"
+                        :title="site.serverNames.join(', ')"
+                      >
+                        {{ site.serverNames.join(', ') }}
+                      </div>
+                    </div>
+                  </div>
+                </td>
 
-            <!-- 配置片段预览 -->
-            <div
-              v-if="expandedIds.has(site.id)"
-              class="ml-0 rounded-[var(--ll-radius)] border border-[var(--ll-border)] bg-paper-2 p-2.5 sm:ml-7"
-            >
-              <div class="mb-1 flex items-center justify-between text-[11px] text-ink-muted">
-                <span>/etc/nginx/sites-enabled/{{ site.name }}.conf（只读片段）</span>
-                <span class="font-mono-num">nginx -t 校验受内核保护</span>
-              </div>
-              <pre
-                class="overflow-x-auto whitespace-pre font-mono-num text-[11px] leading-relaxed text-ink"
-              >{{ site.configExcerpt }}</pre>
-            </div>
-          </div>
-        </InkCard>
+                <td class="whitespace-nowrap py-2 px-2">
+                  <InkBadge
+                    :status="siteBadgeStatus(site)"
+                    :label="siteStatusLabel(site)"
+                    size="xs"
+                  />
+                </td>
+
+                <td class="whitespace-nowrap py-2 px-2 font-mono-num text-[11px] text-ink-2">
+                  {{ site.listenPorts.length > 0 ? site.listenPorts.join(' / ') : '—' }}
+                </td>
+
+                <td class="py-2 px-2">
+                  <span
+                    class="block max-w-[240px] truncate font-mono-num text-[11px] text-ink-2"
+                    :title="site.rootOrUpstream"
+                  >
+                    {{ site.rootOrUpstream || '—' }}
+                  </span>
+                </td>
+
+                <td class="whitespace-nowrap py-2 px-2">
+                  <Badge
+                    v-if="site.tlsCertDomain || (site.tlsDaysLeft !== null && site.tlsDaysLeft !== undefined)"
+                    :variant="tlsVariant(site.tlsDaysLeft)"
+                    size="xs"
+                    mono
+                    :title="
+                      site.tlsDaysLeft !== null && site.tlsDaysLeft !== undefined
+                        ? `${site.tlsCertDomain ? `${site.tlsCertDomain} · ` : ''}剩余 ${site.tlsDaysLeft} 天`
+                        : site.tlsCertDomain
+                    "
+                  >
+                    <ShieldAlert
+                      v-if="site.tlsDaysLeft !== null && site.tlsDaysLeft !== undefined && site.tlsDaysLeft <= 14"
+                      class="h-3 w-3"
+                    />
+                    {{ formatTlsDays(site.tlsDaysLeft) }}
+                  </Badge>
+                  <span v-else class="text-[11px] text-ink-faint">无 TLS</span>
+                </td>
+
+                <td class="whitespace-nowrap py-2 pl-2 pr-3 text-right">
+                  <Badge
+                    v-if="site.httpCheckCode !== null && site.httpCheckCode !== undefined"
+                    :variant="httpVariant(site.httpCheckCode)"
+                    size="xs"
+                    mono
+                  >
+                    HTTP {{ site.httpCheckCode }}
+                  </Badge>
+                  <span v-else class="text-[11px] text-ink-faint">未探测</span>
+                </td>
+              </tr>
+
+              <!-- 展开的配置详情行 -->
+              <tr v-if="expandedIds.has(site.id)" class="bg-muted/20">
+                <td colspan="6" class="px-4 py-2.5">
+                  <div class="space-y-2 text-[11px]">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-2">
+                        <span v-if="site.configPath" class="inline-flex items-center gap-1">
+                          <Code2 class="h-3.5 w-3.5 text-ink-muted" />
+                          配置文件：<code class="font-mono-num text-ink">{{ site.configPath }}</code>
+                        </span>
+                        <span v-if="site.tlsCertDomain">
+                          证书主体：<code class="font-mono-num text-ink">{{ site.tlsCertDomain }}</code>
+                        </span>
+                        <span v-if="site.serverNames.length > 0">
+                          全部域名：<code class="font-mono-num text-ink">{{ site.serverNames.join(', ') }}</code>
+                        </span>
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          v-for="epId in site.linkedEndpointIds"
+                          :key="epId"
+                          size="xs"
+                          variant="secondary"
+                          class="h-6 px-2 text-[11px]"
+                          @click="goDomainEndpoint(epId)"
+                        >
+                          域名资产 · {{ endpointLabel(epId) }}
+                          <ExternalLink class="h-3 w-3" />
+                        </Button>
+                        <Button
+                          v-if="site.linkedServiceId"
+                          size="xs"
+                          variant="ghost"
+                          class="h-6 px-2 text-[11px] text-marker"
+                          @click="goService(site.linkedServiceId)"
+                        >
+                          服务总览 · {{ serviceLabel(site.linkedServiceId) }}
+                          <ExternalLink class="h-3 w-3" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div class="rounded-md border border-border bg-paper p-2.5">
+                      <div class="mb-1 flex items-center justify-between text-[10.5px] text-ink-muted">
+                        <span class="font-mono-num">
+                          {{ site.configPath || site.name }}
+                        </span>
+                        <span>只读配置片段</span>
+                      </div>
+                      <pre
+                        v-if="site.configExcerpt"
+                        class="max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono-num text-[11px] leading-relaxed text-ink"
+                      >{{ site.configExcerpt }}</pre>
+                      <p v-else class="text-xs text-ink-muted">暂无配置片段。</p>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
       </div>
-    </div>
+    </InkCard>
   </div>
 </template>

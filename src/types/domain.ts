@@ -20,6 +20,7 @@ export type PluginId =
   | 'domains'
   | 'ssh'
   | 'claude'
+  | 'bt-panel'
   | 'looseleaf-theme'
 
 export type PluginCategory =
@@ -28,12 +29,16 @@ export type PluginCategory =
   | 'edge'
   | 'security'
   | 'assistant'
+  | 'integration'
   | 'appearance'
 
 export interface PluginContributions {
   cardSummaries?: string[]
   navItems?: string[]
   hostTabs?: string[]
+  hostActions?: string[]
+  runtimeProviders?: string[]
+  serviceActions?: string[]
   themeLayers?: string[]
 }
 
@@ -60,6 +65,7 @@ export type AuditTargetType =
   | 'endpoint'
   | 'plugin'
   | 'claude'
+  | 'bt_panel'
 
 export type AuditResult = 'success' | 'blocked' | 'failed'
 
@@ -85,19 +91,28 @@ export interface PendingKernelAction {
   riskLevel: ConfirmRiskLevel
   hostId?: string
   targetType: AuditTargetType
+  targetObjectId?: string
   targetLabel: string
   actionCode: string
   confirmButtonText?: string
   commandPreview?: string
   impactSummary: string
-  execute: () => void
+  execute: () => void | Promise<void>
 }
 
 export interface ActionFeedback {
   id: string
   tone: 'success' | 'warn' | 'error'
   message: string
+  detail?: string
   timestamp: string
+}
+
+export type CollectorStatus = 'ok' | 'restricted' | 'unavailable' | 'error'
+
+export interface CollectorState {
+  status: CollectorStatus
+  reason?: string
 }
 
 /* ============================================================================
@@ -115,6 +130,7 @@ export type HostTabId =
   | 'network'
   | 'nginx'
   | 'ssh'
+  | 'bt-panel'
   | 'audit'
 
 export interface HostAnomaly {
@@ -217,6 +233,8 @@ export interface DockerContainer {
   name: string
   image: string
   composeProject: string
+  composeService?: string
+  composeWorkdir?: string
   state: 'running' | 'exited' | 'restarting' | 'paused' | 'dead'
   health: 'healthy' | 'unhealthy' | 'starting' | 'none'
   ports: string[]
@@ -226,6 +244,50 @@ export interface DockerContainer {
   startedAt: string
   recentLogs: string[]
   linkedServiceId?: string
+}
+
+export interface DockerLogsResponse {
+  hostId: string
+  container: string
+  tail: number
+  lines: string[]
+  fetchedAt: string
+}
+
+export interface DockerMount {
+  type: string
+  source: string
+  destination: string
+  rw: boolean
+}
+
+export interface DockerInspectSummary {
+  hostId: string
+  container: string
+  id: string
+  image: string
+  state: string
+  status: string
+  startedAt: string
+  restartCount: number
+  restartPolicy: string
+  networks: string[]
+  ports: string[]
+  mounts: DockerMount[]
+  envKeys: string[]
+  composeProject: string
+  composeService: string
+  composeWorkdir: string
+  composeConfigFiles: string[]
+}
+
+export interface ComposeFileResponse {
+  hostId: string
+  project: string
+  path: string
+  content: string
+  editable: boolean
+  backupDir: string
 }
 
 export interface ListeningPort {
@@ -256,7 +318,8 @@ export interface NginxSite {
   serverNames: string[]
   listenPorts: number[]
   rootOrUpstream: string
-  status: 'ok' | 'warn' | 'error'
+  status: 'ok' | 'warn' | 'error' | 'stopped'
+  configPath?: string
   tlsCertDomain?: string
   tlsDaysLeft?: number | null
   httpCheckCode?: number | null
@@ -278,7 +341,7 @@ export interface SshKey {
 
 export interface SshPolicy {
   port: number
-  permitRootLogin: 'no' | 'prohibit-password' | 'yes'
+  permitRootLogin: 'no' | 'prohibit-password' | 'yes' | 'unknown'
   passwordAuth: boolean
   pubkeyAuth: boolean
   maxAuthTries: number
@@ -297,6 +360,7 @@ export interface HostDetailBundle {
   nginxSites: NginxSite[]
   sshKeys: SshKey[]
   sshPolicy: SshPolicy
+  collectorStatus?: Record<string, CollectorState>
 }
 
 /* ============================================================================
@@ -321,11 +385,13 @@ export interface ServiceEntryCheck {
   note?: string
 }
 
+export type DeploymentRuntimeType = 'docker' | 'systemd' | 'bt-project' | 'bt-site'
+
 export interface DeploymentInstance {
   id: string
   serviceId: string
   hostId: string
-  runtimeType: 'docker' | 'systemd'
+  runtimeType: DeploymentRuntimeType
   targetObjectId: string
   processName: string
   status: 'running' | 'exited' | 'restarting' | 'failed' | 'unknown'
@@ -333,6 +399,8 @@ export interface DeploymentInstance {
   port: number
   updatedAt: string
   note?: string
+  managedBy?: string
+  providerMeta?: Record<string, string>
 }
 
 export interface BusinessService {
@@ -441,4 +509,129 @@ export interface ChatSession {
   createdAt: string
   updatedAt: string
   messages: ChatMessage[]
+}
+
+/* ============================================================================
+ * 7. 宝塔面板桥接插件 (bt-panel)
+ * ========================================================================== */
+
+export interface BtPanelBinding {
+  hostId: string
+  bound: boolean
+  panelUrl: string
+  apiKeyMasked: string
+  skipTlsVerify: boolean
+  btVersion: string
+  lastStatus: string
+  lastError: string
+  lastCheckedAt: string
+}
+
+export interface BtSystemInfo {
+  system: string
+  version: string
+  memTotalMb: number | null
+  memRealUsedMb: number | null
+}
+
+export interface BtSite {
+  id: number
+  name: string
+  path: string
+  status: string
+  ps: string
+  addtime: string
+  edate: string
+  projectType: string
+}
+
+export interface BtFirewallRule {
+  id: number
+  port: string
+  ps: string
+  addtime: string
+  status: string
+  protocol?: string
+  types?: string
+  source?: string
+}
+
+export interface BtCrontab {
+  id: number
+  name: string
+  type: string
+  cycle: string
+  status: string
+  addtime: string
+  echo: string
+}
+
+export interface BtDatabase {
+  id: number
+  name: string
+  username: string
+  type: string
+  ps: string
+  addtime: string
+  backupCount: number
+}
+
+export interface BtProject {
+  id: number
+  name: string
+  projectType: string
+  path: string
+  runStatus: string
+  port: string
+  runCmd: string
+  domains: string[]
+  ps: string
+  addtime: string
+}
+
+export interface BtProjectLogsResponse {
+  hostId: string
+  project: string
+  projectType: string
+  tail: number
+  lines: string[]
+  fetchedAt: string
+}
+
+export interface BtPanelOverview {
+  binding: BtPanelBinding
+  system: BtSystemInfo | null
+  sites: BtSite[]
+  projects: BtProject[]
+  firewallRules: BtFirewallRule[]
+  crontabs: BtCrontab[]
+  databases: BtDatabase[]
+  fetchedAt: string
+  warnings: string[]
+}
+
+export type BtPanelActionCode =
+  | 'bt_site_start'
+  | 'bt_site_stop'
+  | 'bt_project_start'
+  | 'bt_project_stop'
+  | 'bt_project_restart'
+  | 'bt_firewall_add'
+  | 'bt_firewall_del'
+  | 'bt_crontab_run'
+  | 'bt_crontab_toggle'
+  | 'bt_database_backup'
+
+export interface DiscoverySyncResponse {
+  ok: boolean
+  hostId: string
+  projectsUpserted: number
+  servicesUpserted: number
+  instancesUpserted: number
+  domainsUpserted: number
+  endpointsUpserted: number
+  linkedEndpoints: number
+  warnings: string[]
+  syncedAt: string
+  auditLog: AuditLogEntry
 }

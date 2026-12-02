@@ -24,10 +24,13 @@ import { usePluginStore } from '@/stores/plugins'
 import type { HostnameEndpoint } from '@/types/domain'
 import {
   formatObservedTime,
+  formatTlsDaysLeft,
   getEndpointHealthMeta,
   getTlsStatusMeta,
+  hasKnownDomainExpiry,
   isCutoverPropagationWatch,
   isDnsOkButSiteError,
+  isDomainExpiringSoon,
 } from './domainFormat'
 
 const props = defineProps<{
@@ -91,7 +94,9 @@ function openClaudeForEndpoint() {
     type: 'domain',
     targetId: props.endpoint.id,
     label: `域名入口：${props.endpoint.fqdn}`,
-    sublabel: `${props.endpoint.recordType} ${props.endpoint.observedValue ?? '缺测'} · HTTP ${props.endpoint.httpStatus ?? '超时'}`,
+    sublabel: `${props.endpoint.recordType} ${props.endpoint.observedValue ?? '缺测'} · ${
+      props.endpoint.httpStatus !== null ? `HTTP ${props.endpoint.httpStatus}` : '未探测'
+    }`,
     routePath: route.fullPath,
   })
 }
@@ -149,7 +154,10 @@ function goToHostNginx() {
             {{ registeredDomain.domain }}
           </button>
           <span v-else class="font-mono-num text-ink-2">{{ endpoint.registeredDomainId }}</span>
-          <span v-if="registeredDomain && registeredDomain.daysUntilExpiry <= 30" class="text-status-danger">
+          <span
+            v-if="registeredDomain && isDomainExpiringSoon(registeredDomain)"
+            class="text-status-danger"
+          >
             （注册域 {{ registeredDomain.daysUntilExpiry }} 天后到期）
           </span>
         </div>
@@ -278,10 +286,10 @@ function goToHostNginx() {
           : endpoint.endpointHealth === 'degraded'
             ? 'warn'
             : endpoint.endpointHealth === 'unknown'
-              ? 'stale'
+              ? 'none'
               : 'ok'
       "
-      :stale="endpoint.httpStatus === null"
+      :stale="endpoint.httpStatus === null && endpoint.endpointHealth === 'error'"
       padding="sm"
     >
       <div class="flex flex-col gap-2.5">
@@ -306,12 +314,17 @@ function goToHostNginx() {
                       ? 'text-status-warn'
                       : 'text-ink'
                 "
+                :title="endpoint.tlsDaysLeft !== null ? `剩余 ${endpoint.tlsDaysLeft} 天` : undefined"
               >
-                {{ endpoint.tlsDaysLeft !== null ? `剩余 ${endpoint.tlsDaysLeft} 天` : '缺测' }}
+                {{
+                  endpoint.tlsDaysLeft !== null
+                    ? `剩余 ${formatTlsDaysLeft(endpoint.tlsDaysLeft)}`
+                    : '缺测'
+                }}
               </span>
             </div>
             <div class="mt-1 truncate text-[10px] text-ink-muted" :title="endpoint.tlsIssuer">
-              {{ endpoint.tlsIssuer }}
+              {{ endpoint.tlsIssuer || '—' }}
             </div>
             <div class="font-mono-num text-[10px] text-ink-faint">
               到期：{{ endpoint.tlsExpiresAt ?? '缺测' }}
@@ -328,7 +341,9 @@ function goToHostNginx() {
               <InkBadge
                 :status="
                   endpoint.httpStatus === null
-                    ? 'unknown'
+                    ? endpoint.endpointHealth === 'error'
+                      ? 'unknown'
+                      : 'muted'
                     : endpoint.httpStatus >= 500
                       ? 'danger'
                       : endpoint.httpStatus >= 400
@@ -337,7 +352,9 @@ function goToHostNginx() {
                 "
                 :label="
                   endpoint.httpStatus === null
-                    ? '超时'
+                    ? endpoint.endpointHealth === 'error'
+                      ? '超时'
+                      : '未探测'
                     : endpoint.httpStatus >= 500
                       ? '5xx 异常'
                       : '响应正常'
@@ -357,7 +374,13 @@ function goToHostNginx() {
                       : 'text-status-ok'
                 "
               >
-                {{ endpoint.httpStatus !== null ? `HTTP ${endpoint.httpStatus}` : '超时 / 缺测' }}
+                {{
+                  endpoint.httpStatus !== null
+                    ? `HTTP ${endpoint.httpStatus}`
+                    : endpoint.endpointHealth === 'error'
+                      ? '超时 / 缺测'
+                      : '未探测'
+                }}
               </span>
             </div>
 
@@ -367,7 +390,7 @@ function goToHostNginx() {
                 label="延迟"
                 :value="endpoint.httpLatencyMs"
                 unit="ms"
-                missing-text="缺测"
+                :missing-text="endpoint.httpStatus === null && endpoint.endpointHealth !== 'error' ? '—' : '缺测'"
                 :tone="endpoint.httpLatencyMs !== null && endpoint.httpLatencyMs > 150 ? 'warn' : 'muted'"
               />
             </div>
@@ -402,14 +425,17 @@ function goToHostNginx() {
               </span>
             </div>
             <div class="text-[10px] text-ink-muted">
-              {{ registeredDomain.registrar }} ·
-              <span
-                class="font-mono-num"
-                :class="registeredDomain.daysUntilExpiry <= 30 ? 'font-semibold text-status-danger' : ''"
-              >
-                剩余 {{ registeredDomain.daysUntilExpiry }} 天
-              </span>
-              · {{ registeredDomain.autoRenew ? '自动续费' : '手动续费' }}
+              {{ registeredDomain.registrar || '待接入域名商插件' }}
+              <template v-if="hasKnownDomainExpiry(registeredDomain)">
+                ·
+                <span
+                  class="font-mono-num"
+                  :class="isDomainExpiringSoon(registeredDomain) ? 'font-semibold text-status-danger' : ''"
+                >
+                  剩余 {{ registeredDomain.daysUntilExpiry }} 天
+                </span>
+                · {{ registeredDomain.autoRenew ? '自动续费' : '手动续费' }}
+              </template>
             </div>
           </div>
         </div>

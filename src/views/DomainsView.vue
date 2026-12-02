@@ -10,6 +10,7 @@ import {
   Info,
   Lock,
   PlugZap,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -21,10 +22,14 @@ import EndpointDetailPanel from '@/components/domains/EndpointDetailPanel.vue'
 import RegisteredDomainDetailPanel from '@/components/domains/RegisteredDomainDetailPanel.vue'
 import {
   formatHttpSummary,
+  formatTlsDaysLeft,
   getEndpointHealthMeta,
   getRegisteredDomainMeta,
+  hasKnownDomainExpiry,
   isCutoverPropagationWatch,
   isDnsOkButSiteError,
+  isDomainExpiringSoon,
+  PENDING_REGISTRAR_HINT,
 } from '@/components/domains/domainFormat'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
@@ -105,7 +110,12 @@ const filteredEndpoints = computed<HostnameEndpoint[]>(() => {
     if (epDnsFilter.value === 'mismatch' && ep.dnsMatch) return false
 
     if (epHealthFilter.value === 'attention') {
-      if (ep.endpointHealth === 'ok' && ep.tlsStatus === 'valid') return false
+      const hasIssue =
+        ep.endpointHealth === 'error' ||
+        ep.endpointHealth === 'degraded' ||
+        ep.tlsStatus === 'expiring' ||
+        ep.tlsStatus === 'error'
+      if (!hasIssue) return false
     } else if (epHealthFilter.value === 'dns_ok_site_err') {
       if (!isDnsOkButSiteError(ep)) return false
     } else if (epHealthFilter.value === 'tls_expiring') {
@@ -143,11 +153,11 @@ const filteredDomains = computed<RegisteredDomain[]>(() => {
   const kw = domSearchQuery.value.trim().toLowerCase()
   return allDomains.value.filter((dom) => {
     if (domStatusFilter.value === 'expiring') {
-      if (dom.status !== 'expiring_soon' && dom.daysUntilExpiry > 30) return false
+      if (!isDomainExpiringSoon(dom)) return false
     } else if (domStatusFilter.value === 'manual') {
-      if (dom.autoRenew) return false
+      if (!hasKnownDomainExpiry(dom) || dom.autoRenew) return false
     } else if (domStatusFilter.value === 'active') {
-      if (dom.status === 'expiring_soon' || dom.daysUntilExpiry <= 30) return false
+      if (isDomainExpiringSoon(dom)) return false
     }
 
     if (kw) {
@@ -160,11 +170,15 @@ const filteredDomains = computed<RegisteredDomain[]>(() => {
 
 // 顶部汇总统计
 const stats = computed(() => {
-  const epIssues = allEndpoints.value.filter((ep) => ep.endpointHealth !== 'ok').length
-  const dnsOkSiteErrCount = allEndpoints.value.filter((ep) => isDnsOkButSiteError(ep)).length
-  const expiringDomCount = allDomains.value.filter(
-    (d) => d.status === 'expiring_soon' || d.daysUntilExpiry <= 30,
+  const epIssues = allEndpoints.value.filter(
+    (ep) =>
+      ep.endpointHealth === 'error' ||
+      ep.endpointHealth === 'degraded' ||
+      ep.tlsStatus === 'expiring' ||
+      ep.tlsStatus === 'error',
   ).length
+  const dnsOkSiteErrCount = allEndpoints.value.filter((ep) => isDnsOkButSiteError(ep)).length
+  const expiringDomCount = allDomains.value.filter((d) => isDomainExpiringSoon(d)).length
   return {
     totalEndpoints: allEndpoints.value.length,
     epIssues,
@@ -173,6 +187,10 @@ const stats = computed(() => {
     expiringDomCount,
   }
 })
+
+function handleDiscover() {
+  void opsStore.discoverHostAssets()
+}
 
 // URL 查询参数双向同步：/domains?endpoint=<id> & /domains?domain=<id>
 watch(
@@ -399,32 +417,60 @@ const domStatusOptions: Array<{
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <div class="ll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface px-2.5 py-1 text-xs">
+          <Button
+            size="xs"
+            variant="outline"
+            :disabled="opsStore.isDiscovering.value"
+            title="从已接入主机扫描 Nginx 域名、TLS 证书与上游服务关联并同步"
+            @click="handleDiscover"
+          >
+            <RefreshCw
+              class="h-3 w-3"
+              :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
+            />
+            <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+          </Button>
+
+          <div
+            :class="
+              isLooseleaf
+                ? 'll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface px-2.5 py-1 text-xs'
+                : 'flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs'
+            "
+          >
             <span class="text-ink-muted">主机名入口</span>
             <span class="font-mono-num font-semibold text-ink">{{ stats.totalEndpoints }}</span>
           </div>
           <div
-            class="ll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] px-2.5 py-1 text-xs"
-            :class="
+            class="flex items-center gap-1.5 px-2.5 py-1 text-xs"
+            :class="[
+              isLooseleaf ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px]' : 'rounded-md border',
               stats.dnsOkSiteErrCount > 0
                 ? 'border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
-                : 'border-[var(--ll-border)] bg-surface text-ink-2'
-            "
+                : 'border-border bg-card text-ink-2',
+            ]"
           >
             <span>DNS正常但站点异常</span>
             <span class="font-mono-num font-semibold">{{ stats.dnsOkSiteErrCount }}</span>
           </div>
-          <div class="ll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface px-2.5 py-1 text-xs">
+          <div
+            :class="
+              isLooseleaf
+                ? 'll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface px-2.5 py-1 text-xs'
+                : 'flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs'
+            "
+          >
             <span class="text-ink-muted">注册域</span>
             <span class="font-mono-num font-semibold text-ink">{{ stats.totalDomains }}</span>
           </div>
           <div
-            class="ll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] px-2.5 py-1 text-xs"
-            :class="
+            class="flex items-center gap-1.5 px-2.5 py-1 text-xs"
+            :class="[
+              isLooseleaf ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px]' : 'rounded-md border',
               stats.expiringDomCount > 0
                 ? 'border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn'
-                : 'border-[var(--ll-border)] bg-surface text-ink-2'
-            "
+                : 'border-border bg-card text-ink-2',
+            ]"
           >
             <span>注册域临期</span>
             <span class="font-mono-num font-semibold">{{ stats.expiringDomCount }}</span>
@@ -454,7 +500,36 @@ const domStatusOptions: Array<{
 
         <!-- ==================== 页签一：主机名入口 ==================== -->
         <TabsContent value="endpoints">
-          <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_420px] xl:grid-cols-[minmax(0,1fr)_460px]">
+          <InkCard
+            v-if="allEndpoints.length === 0"
+            seed="endpoints-empty-live-full"
+            density="crisp"
+            padding="md"
+          >
+            <div class="flex flex-col items-center justify-center gap-2 py-8 text-center">
+              <p class="font-hand text-sm font-semibold text-ink">当前暂无纳管主机名入口</p>
+              <p class="max-w-md text-xs text-ink-muted">
+                尚未在 ohpd 中登记需要观测的主机名入口；可点击下方按钮从真实主机的 Nginx 站点与 TLS 证书自动发现并建立关联。
+              </p>
+              <Button
+                size="xs"
+                variant="outline"
+                :disabled="opsStore.isDiscovering.value"
+                @click="handleDiscover"
+              >
+                <RefreshCw
+                  class="h-3 w-3"
+                  :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
+                />
+                <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+              </Button>
+            </div>
+          </InkCard>
+
+          <div
+            v-else
+            class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_420px] xl:grid-cols-[minmax(0,1fr)_460px]"
+          >
             <!-- 中栏：紧凑筛选 + 主机名入口清单 -->
             <div class="flex min-w-0 flex-col gap-3">
               <InkCard seed="endpoints-filter-bar" padding="xs" density="subtle">
@@ -531,7 +606,7 @@ const domStatusOptions: Array<{
                   :seed="`ep-row-${ep.id}`"
                   :status="getEndpointHealthMeta(ep.endpointHealth).cardStatus"
                   :selected="selectedEndpoint?.id === ep.id"
-                  :stale="ep.httpStatus === null"
+                  :stale="ep.httpStatus === null && ep.endpointHealth === 'error'"
                   interactive
                   padding="sm"
                   role="button"
@@ -602,7 +677,9 @@ const domStatusOptions: Array<{
                           "
                         >
                           <Lock class="h-3 w-3 shrink-0" />
-                          TLS {{ ep.tlsDaysLeft !== null ? `${ep.tlsDaysLeft}天` : '缺测' }}
+                          <span :title="ep.tlsDaysLeft !== null ? `剩余 ${ep.tlsDaysLeft} 天` : undefined">
+                            TLS {{ formatTlsDaysLeft(ep.tlsDaysLeft) }}
+                          </span>
                         </span>
 
                         <span
@@ -656,6 +733,20 @@ const domStatusOptions: Array<{
                 </InkCard>
               </div>
 
+              <InkCard
+                v-else-if="allEndpoints.length === 0"
+                seed="endpoints-empty-live"
+                density="crisp"
+                padding="md"
+              >
+                <div class="flex flex-col items-center justify-center gap-1.5 py-6 text-center">
+                  <p class="font-hand text-sm font-semibold text-ink">当前暂无纳管主机名入口</p>
+                  <p class="text-[11px] text-ink-muted">
+                    尚未在 ohpd 中登记需要观测的主机名入口（FQDN / DNS / TLS / HTTP）。
+                  </p>
+                </div>
+              </InkCard>
+
               <InkCard v-else seed="endpoints-empty-state" density="crisp" padding="md">
                 <div class="flex flex-col items-center justify-center gap-2 py-6 text-center">
                   <p class="font-hand text-sm font-semibold text-ink">没有符合当前筛选条件的主机名入口</p>
@@ -687,7 +778,36 @@ const domStatusOptions: Array<{
 
         <!-- ==================== 页签二：注册域 ==================== -->
         <TabsContent value="domains">
-          <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_420px] xl:grid-cols-[minmax(0,1fr)_460px]">
+          <InkCard
+            v-if="allDomains.length === 0"
+            seed="domains-empty-live-full"
+            density="crisp"
+            padding="md"
+          >
+            <div class="flex flex-col items-center justify-center gap-2 py-8 text-center">
+              <p class="font-hand text-sm font-semibold text-ink">当前暂无纳管注册域</p>
+              <p class="max-w-md text-xs text-ink-muted">
+                尚未在 ohpd 中录入主域名记录；可点击下方按钮从真实主机的 Nginx 站点中自动提取根域。
+              </p>
+              <Button
+                size="xs"
+                variant="outline"
+                :disabled="opsStore.isDiscovering.value"
+                @click="handleDiscover"
+              >
+                <RefreshCw
+                  class="h-3 w-3"
+                  :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
+                />
+                <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+              </Button>
+            </div>
+          </InkCard>
+
+          <div
+            v-else
+            class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_420px] xl:grid-cols-[minmax(0,1fr)_460px]"
+          >
             <!-- 中栏：紧凑筛选 + 注册域清单 -->
             <div class="flex min-w-0 flex-col gap-3">
               <InkCard seed="domains-filter-bar" padding="xs" density="subtle">
@@ -756,13 +876,15 @@ const domStatusOptions: Array<{
                         <span class="font-mono-num text-[14px] font-semibold text-ink">
                           {{ dom.domain }}
                         </span>
-                        <Badge :variant="dom.autoRenew ? 'ok' : 'danger'" size="xs">
-                          {{ dom.autoRenew ? '自动续费' : '手动续费' }}
-                        </Badge>
-                        <Badge :variant="dom.dnssec ? 'outline' : 'secondary'" size="xs">
-                          <ShieldCheck v-if="dom.dnssec" class="h-3 w-3 text-status-ok" />
-                          DNSSEC {{ dom.dnssec ? '开' : '关' }}
-                        </Badge>
+                        <template v-if="hasKnownDomainExpiry(dom)">
+                          <Badge :variant="dom.autoRenew ? 'ok' : 'danger'" size="xs">
+                            {{ dom.autoRenew ? '自动续费' : '手动续费' }}
+                          </Badge>
+                          <Badge :variant="dom.dnssec ? 'outline' : 'secondary'" size="xs">
+                            <ShieldCheck v-if="dom.dnssec" class="h-3 w-3 text-status-ok" />
+                            DNSSEC {{ dom.dnssec ? '开' : '关' }}
+                          </Badge>
+                        </template>
                       </div>
 
                       <div class="flex shrink-0 items-center gap-1.5">
@@ -786,10 +908,10 @@ const domStatusOptions: Array<{
 
                     <div class="flex flex-wrap items-center justify-between gap-2 rounded-[4px] bg-paper-2/55 px-2.5 py-1.5 text-xs">
                       <div class="text-ink-2">
-                        <span class="text-ink-muted">注册商：</span>{{ dom.registrar }}
+                        <span class="text-ink-muted">注册商：</span>{{ dom.registrar || '待接入域名商插件' }}
                       </div>
 
-                      <div class="flex items-center gap-2">
+                      <div v-if="hasKnownDomainExpiry(dom)" class="flex items-center gap-2">
                         <span class="font-mono-num inline-flex items-center gap-1 text-[11px] text-ink-muted">
                           <CalendarClock class="h-3 w-3" />
                           到期 {{ dom.expiresAt }}
@@ -797,7 +919,7 @@ const domStatusOptions: Array<{
                         <span
                           class="font-mono-num rounded-[4px] px-1.5 py-0.5 text-[11px] font-semibold"
                           :class="
-                            dom.daysUntilExpiry <= 30
+                            isDomainExpiringSoon(dom)
                               ? 'bg-status-danger-bg text-status-danger'
                               : 'bg-paper text-ink'
                           "
@@ -805,6 +927,9 @@ const domStatusOptions: Array<{
                           剩 {{ dom.daysUntilExpiry }} 天
                         </span>
                       </div>
+                      <span v-else class="text-[11px] text-ink-muted">
+                        {{ PENDING_REGISTRAR_HINT }}
+                      </span>
                     </div>
 
                     <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
@@ -816,6 +941,20 @@ const domStatusOptions: Array<{
                   </div>
                 </InkCard>
               </div>
+
+              <InkCard
+                v-else-if="allDomains.length === 0"
+                seed="domains-empty-live"
+                density="crisp"
+                padding="md"
+              >
+                <div class="flex flex-col items-center justify-center gap-1.5 py-6 text-center">
+                  <p class="font-hand text-sm font-semibold text-ink">当前暂无纳管注册域</p>
+                  <p class="text-[11px] text-ink-muted">
+                    尚未在 ohpd 中录入主域名注册商与续费到期记录。
+                  </p>
+                </div>
+              </InkCard>
 
               <InkCard v-else seed="domains-empty-state" density="crisp" padding="md">
                 <div class="flex flex-col items-center justify-center gap-2 py-6 text-center">

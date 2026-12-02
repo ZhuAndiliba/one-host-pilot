@@ -1,6 +1,37 @@
 import type { InkBadgeStatus, InkCardStatus } from '@/components/looseleaf'
 import type { HostnameEndpoint, RegisteredDomain } from '@/types/domain'
 
+export const PENDING_REGISTRAR_HINT = '待接入域名商插件（后续支持阿里云 / Cloudflare）'
+
+/** 判断注册域是否已从域名商同步真实到期时间；空值绝不视为 0 天临期 */
+export function hasKnownDomainExpiry(dom: RegisteredDomain): boolean {
+  return Boolean(
+    dom.expiresAt &&
+      dom.expiresAt.trim().length > 0 &&
+      typeof dom.daysUntilExpiry === 'number' &&
+      Number.isFinite(dom.daysUntilExpiry),
+  )
+}
+
+export function isDomainExpiringSoon(dom: RegisteredDomain): boolean {
+  if (!hasKnownDomainExpiry(dom)) return false
+  return dom.status === 'expiring_soon' || dom.daysUntilExpiry <= 30
+}
+
+export function formatTlsDaysLeft(days: number | null): string {
+  if (days === null || !Number.isFinite(days)) return '缺测'
+  if (days < 0) return '已过期'
+  if (days >= 3650) {
+    const years = (days / 365).toFixed(1).replace(/\.0$/, '')
+    return `约 ${years} 年`
+  }
+  if (days >= 730) {
+    const years = (days / 365).toFixed(1).replace(/\.0$/, '')
+    return `约 ${years} 年`
+  }
+  return `${days} 天`
+}
+
 export function getEndpointHealthMeta(health: HostnameEndpoint['endpointHealth']): {
   label: string
   badgeStatus: InkBadgeStatus
@@ -14,7 +45,7 @@ export function getEndpointHealthMeta(health: HostnameEndpoint['endpointHealth']
     case 'error':
       return { label: '站点异常', badgeStatus: 'danger', cardStatus: 'danger' }
     default:
-      return { label: '探测超时', badgeStatus: 'unknown', cardStatus: 'stale' }
+      return { label: '未探测', badgeStatus: 'muted', cardStatus: 'none' }
   }
 }
 
@@ -39,6 +70,13 @@ export function getRegisteredDomainMeta(dom: RegisteredDomain): {
   badgeStatus: InkBadgeStatus
   cardStatus: InkCardStatus
 } {
+  if (!hasKnownDomainExpiry(dom)) {
+    return {
+      label: '自动发现 · 待接域名商',
+      badgeStatus: 'muted',
+      cardStatus: 'none',
+    }
+  }
   if (dom.status === 'expiring_soon' || dom.daysUntilExpiry <= 30) {
     return {
       label: dom.autoRenew ? '临近到期' : '临期 · 需手动续费',
@@ -60,13 +98,12 @@ export function getRegisteredDomainMeta(dom: RegisteredDomain): {
   }
 }
 
-/** 识别「DNS 指向正确但服务层站点异常（如 502）」典型错层场景 */
+/** 识别「DNS 指向正确但服务层站点异常（如 502）」典型错层场景；未探测状态不算故障 */
 export function isDnsOkButSiteError(ep: HostnameEndpoint): boolean {
   return (
     ep.dnsMatch &&
     (ep.endpointHealth === 'error' ||
-      (ep.httpStatus !== null && ep.httpStatus >= 500) ||
-      ep.httpStatus === null)
+      (ep.httpStatus !== null && ep.httpStatus >= 500))
   )
 }
 
@@ -80,7 +117,9 @@ export function isCutoverPropagationWatch(ep: HostnameEndpoint): boolean {
 }
 
 export function formatHttpSummary(ep: HostnameEndpoint): string {
-  if (ep.httpStatus === null) return 'HTTP 超时 / 缺测'
+  if (ep.httpStatus === null) {
+    return ep.endpointHealth === 'error' ? 'HTTP 超时 / 缺测' : '未探测'
+  }
   const latency = ep.httpLatencyMs !== null ? ` · ${ep.httpLatencyMs}ms` : ''
   return `HTTP ${ep.httpStatus}${latency}`
 }

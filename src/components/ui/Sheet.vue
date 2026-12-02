@@ -35,6 +35,7 @@ export interface SheetProps {
   title?: string
   description?: string
   showClose?: boolean
+  preventClose?: boolean
   class?: HTMLAttributes['class']
   bodyClass?: HTMLAttributes['class']
 }
@@ -43,6 +44,7 @@ const props = withDefaults(defineProps<SheetProps>(), {
   side: 'right',
   size: 'md',
   showClose: true,
+  preventClose: false,
 })
 
 const emit = defineEmits<{
@@ -176,6 +178,11 @@ const sideClasses = computed(() => {
     widthMap[props.size]
   )
 })
+function onDismissGuard(e: Event) {
+  if (props.preventClose) {
+    e.preventDefault()
+  }
+}
 </script>
 
 <template>
@@ -202,6 +209,8 @@ const sideClasses = computed(() => {
             props.class
           )
         "
+        @interact-outside="onDismissGuard"
+        @escape-key-down="onDismissGuard"
       >
         <!-- Looseleaf Mode: Hand-Drawn Double Ink Border along Sheet Opening Edge -->
         <template v-if="isLooseleaf">

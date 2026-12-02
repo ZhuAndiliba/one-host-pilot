@@ -14,6 +14,7 @@ import {
   Palette,
   PenTool,
   Puzzle,
+  RefreshCw,
   Server,
   ShieldAlert,
   Sparkles,
@@ -28,6 +29,7 @@ import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
+import { formatClockOnly, formatFullLocalTime } from '@/components/host/hostFormat'
 import type { ThemeMode } from '@/types/domain'
 
 const route = useRoute()
@@ -164,6 +166,16 @@ function goHome() {
 function toggleSkinQuick() {
   themeStore.toggleLooseleafTheme()
 }
+
+function formatSyncClock(iso: string | null): string {
+  if (!iso) return ''
+  return formatClockOnly(iso)
+}
+
+function handleManualSync() {
+  void pluginStore.hydratePlugins()
+  void opsStore.refreshAll()
+}
 </script>
 
 <template>
@@ -267,10 +279,36 @@ function toggleSkinQuick() {
         >
           <div class="flex items-center justify-between gap-1.5">
             <span class="font-hand flex items-center gap-1.5 text-[12px] font-semibold text-ink">
-              <Activity class="h-3 w-3 text-status-ok" aria-hidden="true" />
+              <Activity
+                class="h-3 w-3"
+                :class="opsStore.dataMode.value === 'live' ? 'text-status-ok' : 'text-status-danger'"
+                aria-hidden="true"
+              />
               主控 ohpd
             </span>
-            <InkBadge status="online" label="在线" size="xs" />
+            <div class="flex items-center gap-1">
+              <InkBadge
+                :status="opsStore.dataMode.value === 'live' ? 'online' : 'offline'"
+                :label="opsStore.dataMode.value === 'live' ? '在线' : '连接异常'"
+                size="xs"
+              />
+              <button
+                type="button"
+                class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+                :title="
+                  opsStore.lastSyncedAt.value
+                    ? `手动刷新（上次同步 ${formatSyncClock(opsStore.lastSyncedAt.value)}）`
+                    : '手动刷新 ohpd 数据'
+                "
+                aria-label="手动刷新 ohpd 数据"
+                @click="handleManualSync"
+              >
+                <RefreshCw
+                  class="h-3 w-3"
+                  :class="opsStore.isRefreshing.value ? 'animate-spin' : ''"
+                />
+              </button>
+            </div>
           </div>
           <div class="font-mono-num mt-1.5 flex items-center justify-between text-[10px] text-ink-muted">
             <span>在线 {{ opsStore.summaryStats.value.onlineServers }}</span>
@@ -285,6 +323,13 @@ function toggleSkinQuick() {
               断联 {{ opsStore.summaryStats.value.disconnectedServers }}
             </span>
           </div>
+          <p
+            v-if="opsStore.dataMode.value === 'error' && opsStore.apiError.value"
+            class="mt-1 truncate text-[10px] text-status-danger"
+            :title="opsStore.apiError.value"
+          >
+            {{ opsStore.apiError.value }}
+          </p>
         </div>
 
         <!-- Theme 3-state switch (Light / Dark / System) -->
@@ -432,15 +477,59 @@ function toggleSkinQuick() {
               : 'rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-[11px]'
           "
         >
-          <div class="flex items-center justify-between">
-            <span class="font-hand text-[12px] font-semibold text-ink">主控 ohpd 探针</span>
-            <InkBadge status="online" label="正常" size="xs" />
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="font-hand flex items-center gap-1.5 text-[12px] font-semibold text-ink">
+              <Activity
+                class="h-3 w-3"
+                :class="opsStore.dataMode.value === 'live' ? 'text-status-ok' : 'text-status-danger'"
+                aria-hidden="true"
+              />
+              主控 ohpd
+            </span>
+            <div class="flex items-center gap-1">
+              <InkBadge
+                :status="opsStore.dataMode.value === 'live' ? 'online' : 'offline'"
+                :label="opsStore.dataMode.value === 'live' ? '在线' : '连接异常'"
+                size="xs"
+              />
+              <button
+                type="button"
+                class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+                :title="
+                  opsStore.lastSyncedAt.value
+                    ? `手动刷新（上次同步 ${formatSyncClock(opsStore.lastSyncedAt.value)}）`
+                    : '手动刷新 ohpd 数据'
+                "
+                aria-label="手动刷新 ohpd 数据"
+                @click="handleManualSync"
+              >
+                <RefreshCw
+                  class="h-3 w-3"
+                  :class="opsStore.isRefreshing.value ? 'animate-spin' : ''"
+                />
+              </button>
+            </div>
           </div>
-          <div class="font-mono-num mt-1 text-[10px] text-ink-muted">
-            在线 {{ opsStore.summaryStats.value.onlineServers }} · 旧样本
-            {{ opsStore.summaryStats.value.staleServers }} · 断联
-            {{ opsStore.summaryStats.value.disconnectedServers }}
+          <div class="font-mono-num mt-1.5 flex items-center justify-between text-[10px] text-ink-muted">
+            <span>在线 {{ opsStore.summaryStats.value.onlineServers }}</span>
+            <span
+              :class="opsStore.summaryStats.value.staleServers > 0 ? 'font-semibold text-status-stale' : ''"
+            >
+              旧样本 {{ opsStore.summaryStats.value.staleServers }}
+            </span>
+            <span
+              :class="opsStore.summaryStats.value.disconnectedServers > 0 ? 'font-semibold text-status-danger' : ''"
+            >
+              断联 {{ opsStore.summaryStats.value.disconnectedServers }}
+            </span>
           </div>
+          <p
+            v-if="opsStore.dataMode.value === 'error' && opsStore.apiError.value"
+            class="mt-1 truncate text-[10px] text-status-danger"
+            :title="opsStore.apiError.value"
+          >
+            {{ opsStore.apiError.value }}
+          </p>
         </div>
 
         <div
@@ -675,12 +764,19 @@ function toggleSkinQuick() {
           aria-hidden="true"
         />
 
-        <div class="min-w-0 flex-1 space-y-0.5">
+        <div class="min-w-0 flex-1 space-y-1">
           <p class="leading-relaxed text-ink">
             {{ opsStore.lastActionFeedback.value.message }}
           </p>
-          <p class="font-mono-num text-[10px] text-ink-muted">
-            微内核反馈 · {{ opsStore.lastActionFeedback.value.timestamp.slice(11, 19) }}
+          <pre
+            v-if="opsStore.lastActionFeedback.value.detail"
+            class="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-muted/50 px-2 py-1 font-mono-num text-[10.5px] leading-snug text-ink-2"
+          >{{ opsStore.lastActionFeedback.value.detail }}</pre>
+          <p
+            class="font-mono-num text-[10px] text-ink-muted"
+            :title="formatFullLocalTime(opsStore.lastActionFeedback.value.timestamp)"
+          >
+            微内核反馈 · {{ formatClockOnly(opsStore.lastActionFeedback.value.timestamp) }}
           </p>
         </div>
 

@@ -1,0 +1,1795 @@
+package ohpd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"one-host-pilot/backend/internal/protocol"
+)
+
+// PGStore implements Store backed by PostgreSQL via pgxpool.
+type PGStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewPGStore returns a new PostgreSQL-backed Store.
+func NewPGStore(pool *pgxpool.Pool) *PGStore {
+	return &PGStore{pool: pool}
+}
+
+// Ping verifies database connectivity.
+func (s *PGStore) Ping(ctx context.Context) error {
+	return s.pool.Ping(ctx)
+}
+
+// RegisterHost inserts or upserts a host, stores only the SHA-256 hash of the
+// newly minted per-host credential, and appends an audit log entry atomically.
+func (s *PGStore) RegisterHost(
+	ctx context.Context,
+	req protocol.RegisterHostRequest,
+	cred GeneratedCredential,
+	now time.Time,
+) (protocol.RegisterHostResponse, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return protocol.RegisterHostResponse{}, fmt.Errorf("begin register host tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	hostname := strings.TrimSpace(req.Hostname)
+	if hostname == "" {
+		hostname = req.ID
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO hosts (
+			id, name, hostname, region, provider, os, kernel, ip, role,
+			probe_status, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9,
+			'disconnected', $10, $10
+		)
+		ON CONFLICT (id) DO UPDATE SET
+			name = EXCLUDED.name,
+			hostname = CASE WHEN EXCLUDED.hostname <> '' THEN EXCLUDED.hostname ELSE hosts.hostname END,
+			region = CASE WHEN EXCLUDED.region <> '' THEN EXCLUDED.region ELSE hosts.region END,
+			provider = CASE WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider ELSE hosts.provider END,
+			os = CASE WHEN EXCLUDED.os <> '' THEN EXCLUDED.os ELSE hosts.os END,
+			kernel = CASE WHEN EXCLUDED.kernel <> '' THEN EXCLUDED.kernel ELSE hosts.kernel END,
+			ip = CASE WHEN EXCLUDED.ip <> '' THEN EXCLUDED.ip ELSE hosts.ip END,
+			role = CASE WHEN EXCLUDED.role <> '' THEN EXCLUDED.role ELSE hosts.role END,
+			updated_at = EXCLUDED.updated_at
+	`,
+		req.ID, req.Name, hostname, req.Region, req.Provider, req.OS, req.Kernel, req.IP, req.Role, now.UTC(),
+	)
+	if err != nil {
+		return protocol.RegisterHostResponse{}, fmt.Errorf("upsert host: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO host_credentials (credential_id, host_id, token_hash, created_at)
+		VALUES ($1, $2, $3, $4)
+	`, cred.CredentialID, req.ID, cred.TokenHash, now.UTC())
+	if err != nil {
+		return protocol.RegisterHostResponse{}, fmt.Errorf("insert host credential: %w", err)
+	}
+
+	actor := strings.TrimSpace(req.Actor)
+	if actor == "" {
+		actor = "ohpd-cli"
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_logs (
+			id, created_at, actor, host_id, target_type, target_label,
+			action, result, detail, via_confirmation
+		) VALUES ($1, $2, $3, $4, 'host', $5, 'register_host', 'success', $6, FALSE)
+	`,
+		NewID("aud"),
+		now.UTC(),
+		actor,
+		req.ID,
+		fmt.Sprintf("%s (%s)", req.Name, req.ID),
+		fmt.Sprintf("已注册受管主机并签发独立只读探针凭据 %s（仅持久化 SHA-256 哈希）。", cred.CredentialID),
+	)
+	if err != nil {
+		return protocol.RegisterHostResponse{}, fmt.Errorf("insert register audit log: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return protocol.RegisterHostResponse{}, fmt.Errorf("commit register host: %w", err)
+	}
+
+	return protocol.RegisterHostResponse{
+		HostID:       req.ID,
+		Name:         req.Name,
+		CredentialID: cred.CredentialID,
+		Token:        cred.Token,
+	}, nil
+}
+
+// AuthenticateProbe verifies (host_id, credential_id, bearer token) against the
+// SHA-256 token_hash stored in host_credentials, rejecting missing, mismatched,
+// or revoked credentials.
+func (s *PGStore) AuthenticateProbe(ctx context.Context, hostID, credID, bearerToken string, now time.Time) error {
+	var storedHash string
+	var revokedAt *time.Time
+
+	err := s.pool.QueryRow(ctx, `
+		SELECT token_hash, revoked_at
+		FROM host_credentials
+		WHERE credential_id = $1 AND host_id = $2
+	`, credID, hostID).Scan(&storedHash, &revokedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUnauthorized
+		}
+		return fmt.Errorf("query credential: %w", err)
+	}
+
+	if revokedAt != nil {
+		return ErrUnauthorized
+	}
+
+	if !VerifyTokenHash(storedHash, bearerToken) {
+		return ErrUnauthorized
+	}
+
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE host_credentials SET last_used_at = $1 WHERE credential_id = $2
+	`, now.UTC(), credID)
+
+	return nil
+}
+
+// RevokeCredential marks a credential revoked and writes an audit log entry.
+func (s *PGStore) RevokeCredential(ctx context.Context, credID, actor string, now time.Time) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin revoke tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var hostID string
+	err = tx.QueryRow(ctx, `
+		UPDATE host_credentials
+		SET revoked_at = COALESCE(revoked_at, $1)
+		WHERE credential_id = $2
+		RETURNING host_id
+	`, now.UTC(), credID).Scan(&hostID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("revoke credential: %w", err)
+	}
+
+	if strings.TrimSpace(actor) == "" {
+		actor = "lin-admin"
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_logs (
+			id, created_at, actor, host_id, target_type, target_label,
+			action, result, detail, via_confirmation
+		) VALUES ($1, $2, $3, $4, 'host', $5, 'revoke_credential', 'success', $6, TRUE)
+	`,
+		NewID("aud"),
+		now.UTC(),
+		actor,
+		hostID,
+		credID,
+		fmt.Sprintf("已吊销主机 %s 的只读探针凭据 %s。", hostID, credID),
+	)
+	if err != nil {
+		return fmt.Errorf("insert revoke audit log: %w", err)
+	}
+
+	return tx.Commit(ctx)
+}
+
+// IngestProbeReport persists metrics, inventory, freshness transition, and anomalies
+// atomically while enforcing all three semantic iron rules.
+func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportParams) (IngestReportResult, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return IngestReportResult{}, fmt.Errorf("begin ingest tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var prevLastChanged *time.Time
+	var prevDigest string
+	err = tx.QueryRow(ctx, `
+		SELECT last_sample_changed_at, last_payload_digest
+		FROM hosts
+		WHERE id = $1
+		FOR UPDATE
+	`, params.HostID).Scan(&prevLastChanged, &prevDigest)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return IngestReportResult{}, ErrNotFound
+		}
+		return IngestReportResult{}, fmt.Errorf("lock host for ingest: %w", err)
+	}
+
+	now := params.ReceivedAt.UTC()
+	newLastChanged, isRepeated, probeStatus := ComputeFreshnessTransition(
+		prevLastChanged,
+		prevDigest,
+		params.Digest,
+		now,
+		params.StaleThreshold,
+	)
+
+	var metaHostname, metaOS, metaKernel, metaIP string
+	if params.Report.HostMeta != nil {
+		metaHostname = strings.TrimSpace(params.Report.HostMeta.Hostname)
+		metaOS = strings.TrimSpace(params.Report.HostMeta.OS)
+		metaKernel = strings.TrimSpace(params.Report.HostMeta.Kernel)
+		metaIP = strings.TrimSpace(params.Report.HostMeta.IP)
+	}
+
+	_, err = tx.Exec(ctx, `
+		UPDATE hosts SET
+			hostname = CASE WHEN $2 <> '' THEN $2 ELSE hostname END,
+			os = CASE WHEN $3 <> '' THEN $3 ELSE os END,
+			kernel = CASE WHEN $4 <> '' THEN $4 ELSE kernel END,
+			ip = CASE WHEN $5 <> '' THEN $5 ELSE ip END,
+			probe_status = $6,
+			last_sample_at = $7,
+			last_sample_changed_at = $8,
+			last_payload_digest = $9,
+			is_repeated_sample = $10,
+			probe_version = CASE WHEN $11 <> '' THEN $11 ELSE probe_version END,
+			boot_id = CASE WHEN $12 <> '' THEN $12 ELSE boot_id END,
+			last_seq = CASE WHEN $13 > 0 THEN $13 ELSE last_seq END,
+			updated_at = $7
+		WHERE id = $1
+	`,
+		params.HostID,
+		metaHostname, metaOS, metaKernel, metaIP,
+		string(probeStatus),
+		now,
+		newLastChanged.UTC(),
+		params.Digest,
+		isRepeated,
+		params.Report.ProbeVersion,
+		params.Report.BootID,
+		params.Report.Seq,
+	)
+	if err != nil {
+		return IngestReportResult{}, fmt.Errorf("update host freshness: %w", err)
+	}
+
+	collectedAt := params.Report.CollectedAt.UTC()
+	if collectedAt.IsZero() {
+		collectedAt = now
+	}
+
+	m := params.Report.Metrics
+	_, err = tx.Exec(ctx, `
+		INSERT INTO host_metric_snapshots (
+			host_id, collected_at, received_at, seq, boot_id, payload_digest,
+			is_repeated_sample,
+			cpu_pct, mem_used_gb, mem_total_gb, load1, disk_max_pct,
+			net_rx_mbps, net_tx_mbps, uptime_days
+		) VALUES (
+			$1, $2, $3, $4, $5, $6,
+			$7,
+			$8, $9, $10, $11, $12,
+			$13, $14, $15
+		)
+	`,
+		params.HostID, collectedAt, now, params.Report.Seq, params.Report.BootID, params.Digest,
+		isRepeated,
+		m.CPUPct, m.MemUsedGB, m.MemTotalGB, m.Load1, m.DiskMaxPct,
+		m.NetRxMbps, m.NetTxMbps, m.UptimeDays,
+	)
+	if err != nil {
+		return IngestReportResult{}, fmt.Errorf("insert metric snapshot: %w", err)
+	}
+
+	// Upsert inventory snapshot, preserving any omitted (nil) sections.
+	disksJSON, err := marshalOptionalJSON(params.Report.Disks != nil, params.Report.Disks)
+	if err != nil {
+		return IngestReportResult{}, err
+	}
+	var systemdJSON, dockerJSON, portsJSON, fwJSON, nginxJSON, sshKeysJSON, sshPolicyJSON, collectorStatusJSON *string
+	if params.Report.Inventory != nil {
+		inv := params.Report.Inventory
+		if systemdJSON, err = marshalOptionalJSON(inv.SystemdUnits != nil, inv.SystemdUnits); err != nil {
+			return IngestReportResult{}, err
+		}
+		if dockerJSON, err = marshalOptionalJSON(inv.DockerContainers != nil, inv.DockerContainers); err != nil {
+			return IngestReportResult{}, err
+		}
+		if portsJSON, err = marshalOptionalJSON(inv.ListeningPorts != nil, inv.ListeningPorts); err != nil {
+			return IngestReportResult{}, err
+		}
+		if fwJSON, err = marshalOptionalJSON(inv.FirewallRules != nil, inv.FirewallRules); err != nil {
+			return IngestReportResult{}, err
+		}
+		if nginxJSON, err = marshalOptionalJSON(inv.NginxSites != nil, inv.NginxSites); err != nil {
+			return IngestReportResult{}, err
+		}
+		if sshKeysJSON, err = marshalOptionalJSON(inv.SSHKeys != nil, inv.SSHKeys); err != nil {
+			return IngestReportResult{}, err
+		}
+		if sshPolicyJSON, err = marshalOptionalJSON(inv.SSHPolicy != nil, inv.SSHPolicy); err != nil {
+			return IngestReportResult{}, err
+		}
+		if collectorStatusJSON, err = marshalOptionalJSON(inv.CollectorStatuses != nil, inv.CollectorStatuses); err != nil {
+			return IngestReportResult{}, err
+		}
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO host_inventory_snapshots (
+			host_id, collected_at, updated_at, payload_digest,
+			disks_json, systemd_units_json, docker_containers_json,
+			listening_ports_json, firewall_rules_json, nginx_sites_json,
+			ssh_keys_json, ssh_policy_json, collector_status_json
+		) VALUES (
+			$1, $2, $3, $4,
+			COALESCE($5::jsonb, '[]'::jsonb),
+			COALESCE($6::jsonb, '[]'::jsonb),
+			COALESCE($7::jsonb, '[]'::jsonb),
+			COALESCE($8::jsonb, '[]'::jsonb),
+			COALESCE($9::jsonb, '[]'::jsonb),
+			COALESCE($10::jsonb, '[]'::jsonb),
+			COALESCE($11::jsonb, '[]'::jsonb),
+			COALESCE($12::jsonb, '{}'::jsonb),
+			COALESCE($13::jsonb, '{}'::jsonb)
+		)
+		ON CONFLICT (host_id) DO UPDATE SET
+			collected_at = EXCLUDED.collected_at,
+			updated_at = EXCLUDED.updated_at,
+			payload_digest = EXCLUDED.payload_digest,
+			disks_json = CASE WHEN $5::jsonb IS NOT NULL THEN $5::jsonb ELSE host_inventory_snapshots.disks_json END,
+			systemd_units_json = CASE WHEN $6::jsonb IS NOT NULL THEN $6::jsonb ELSE host_inventory_snapshots.systemd_units_json END,
+			docker_containers_json = CASE WHEN $7::jsonb IS NOT NULL THEN $7::jsonb ELSE host_inventory_snapshots.docker_containers_json END,
+			listening_ports_json = CASE WHEN $8::jsonb IS NOT NULL THEN $8::jsonb ELSE host_inventory_snapshots.listening_ports_json END,
+			firewall_rules_json = CASE WHEN $9::jsonb IS NOT NULL THEN $9::jsonb ELSE host_inventory_snapshots.firewall_rules_json END,
+			nginx_sites_json = CASE WHEN $10::jsonb IS NOT NULL THEN $10::jsonb ELSE host_inventory_snapshots.nginx_sites_json END,
+			ssh_keys_json = CASE WHEN $11::jsonb IS NOT NULL THEN $11::jsonb ELSE host_inventory_snapshots.ssh_keys_json END,
+			ssh_policy_json = CASE WHEN $12::jsonb IS NOT NULL THEN $12::jsonb ELSE host_inventory_snapshots.ssh_policy_json END,
+			collector_status_json = CASE WHEN $13::jsonb IS NOT NULL THEN $13::jsonb ELSE host_inventory_snapshots.collector_status_json END
+	`,
+		params.HostID, collectedAt, now, params.Digest,
+		disksJSON, systemdJSON, dockerJSON,
+		portsJSON, fwJSON, nginxJSON,
+		sshKeysJSON, sshPolicyJSON, collectorStatusJSON,
+	)
+	if err != nil {
+		return IngestReportResult{}, fmt.Errorf("upsert inventory snapshot: %w", err)
+	}
+
+	// Upsert active anomalies detected in this sample.
+	for _, cand := range params.AnomalyEval.Active {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO host_anomalies (
+				id, host_id, severity, title, brief, plugin_id,
+				target_tab, target_object_id, target_label,
+				detected_at, last_seen_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+			ON CONFLICT (host_id, target_tab, target_object_id) WHERE resolved_at IS NULL
+			DO UPDATE SET
+				severity = EXCLUDED.severity,
+				title = EXCLUDED.title,
+				brief = EXCLUDED.brief,
+				plugin_id = EXCLUDED.plugin_id,
+				target_label = EXCLUDED.target_label,
+				last_seen_at = EXCLUDED.last_seen_at
+		`,
+			NewID("anom"), params.HostID, string(cand.Severity), cand.Title, cand.Brief, cand.PluginID,
+			cand.TargetTab, cand.TargetObjectID, cand.TargetLabel, now,
+		)
+		if err != nil {
+			return IngestReportResult{}, fmt.Errorf("upsert anomaly %s/%s: %w", cand.TargetTab, cand.TargetObjectID, err)
+		}
+	}
+
+	// Only resolve anomalies when the sample is NOT stale/repeated and we observed
+	// explicit non-null healthy values for those targets.
+	if !isRepeated {
+		for _, target := range params.AnomalyEval.Resolved {
+			_, err = tx.Exec(ctx, `
+				UPDATE host_anomalies
+				SET resolved_at = $1
+				WHERE host_id = $2
+				  AND target_tab = $3
+				  AND target_object_id = $4
+				  AND resolved_at IS NULL
+			`, now, params.HostID, target.TargetTab, target.TargetObjectID)
+			if err != nil {
+				return IngestReportResult{}, fmt.Errorf("resolve anomaly %s/%s: %w", target.TargetTab, target.TargetObjectID, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return IngestReportResult{}, fmt.Errorf("commit ingest: %w", err)
+	}
+
+	return IngestReportResult{
+		ProbeStatus:         probeStatus,
+		IsRepeatedSample:    isRepeated,
+		LastSampleAt:        now,
+		LastSampleChangedAt: newLastChanged,
+	}, nil
+}
+
+// SweepDisconnectedHosts enforces the third semantic iron rule (断联 != 故障恢复):
+// marks hosts past disconnectThreshold as disconnected, freezes their last
+// snapshots, and preserves all unresolved anomalies with persisted_before_disconnect = TRUE.
+func (s *PGStore) SweepDisconnectedHosts(ctx context.Context, now time.Time, disconnectThreshold time.Duration) (int, error) {
+	cutoff := now.UTC().Add(-disconnectThreshold)
+	var count int
+	err := s.pool.QueryRow(ctx, `
+		WITH newly_disconnected AS (
+			UPDATE hosts
+			SET probe_status = 'disconnected',
+			    updated_at = $1
+			WHERE probe_status <> 'disconnected'
+			  AND last_sample_at IS NOT NULL
+			  AND last_sample_at < $2
+			RETURNING id
+		),
+		marked_anomalies AS (
+			UPDATE host_anomalies
+			SET persisted_before_disconnect = TRUE
+			WHERE host_id IN (SELECT id FROM newly_disconnected)
+			  AND resolved_at IS NULL
+		)
+		SELECT COUNT(*) FROM newly_disconnected
+	`, now.UTC(), cutoff).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("sweep disconnected hosts: %w", err)
+	}
+	return count, nil
+}
+
+// ListHosts returns all registered hosts with latest metrics, active anomalies,
+// active credential ID, and hosted project counts.
+func (s *PGStore) ListHosts(ctx context.Context, now time.Time) ([]protocol.ServerNode, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			h.id, h.name, h.hostname, h.region, h.provider, h.os, h.kernel, h.ip, h.role,
+			h.probe_status, h.last_sample_at, h.last_sample_changed_at, h.is_repeated_sample,
+			h.probe_version, h.probe_note,
+			COALESCE((
+				SELECT c.credential_id
+				FROM host_credentials c
+				WHERE c.host_id = h.id AND c.revoked_at IS NULL
+				ORDER BY c.created_at DESC
+				LIMIT 1
+			), '') AS credential_id,
+			m.cpu_pct, m.mem_used_gb, m.mem_total_gb, m.load1,
+			m.disk_max_pct, m.net_rx_mbps, m.net_tx_mbps, m.uptime_days
+		FROM hosts h
+		LEFT JOIN LATERAL (
+			SELECT cpu_pct, mem_used_gb, mem_total_gb, load1,
+			       disk_max_pct, net_rx_mbps, net_tx_mbps, uptime_days
+			FROM host_metric_snapshots s
+			WHERE s.host_id = h.id
+			ORDER BY s.received_at DESC, s.id DESC
+			LIMIT 1
+		) m ON TRUE
+		ORDER BY h.created_at ASC, h.id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list hosts: %w", err)
+	}
+	defer rows.Close()
+
+	nodes := make([]protocol.ServerNode, 0)
+	nodeIndex := make(map[string]int)
+
+	for rows.Next() {
+		var (
+			node            protocol.ServerNode
+			probeStatusStr  string
+			lastSampleAt    *time.Time
+			lastChangedAt   *time.Time
+			metrics         protocol.ServerMetrics
+		)
+		err := rows.Scan(
+			&node.ID, &node.Name, &node.Hostname, &node.Region, &node.Provider,
+			&node.OS, &node.Kernel, &node.IP, &node.Role,
+			&probeStatusStr, &lastSampleAt, &lastChangedAt, &node.IsRepeatedSample,
+			&node.ProbeVersion, &node.ProbeNote, &node.CredentialID,
+			&metrics.CPUPct, &metrics.MemUsedGB, &metrics.MemTotalGB, &metrics.Load1,
+			&metrics.DiskMaxPct, &metrics.NetRxMbps, &metrics.NetTxMbps, &metrics.UptimeDays,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan host row: %w", err)
+		}
+		node.ProbeStatus = protocol.ProbeStatus(probeStatusStr)
+		node.LastSampleAt = formatTimestamp(lastSampleAt)
+		node.LastSampleChangedAt = formatTimestamp(lastChangedAt)
+		node.SampleAgeSec = computeSampleAgeSec(now, lastChangedAt)
+		node.Metrics = metrics
+		node.HostedProjectIDs = []string{}
+		node.Anomalies = []protocol.HostAnomaly{}
+
+		nodeIndex[node.ID] = len(nodes)
+		nodes = append(nodes, node)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate host rows: %w", err)
+	}
+
+	if len(nodes) == 0 {
+		return nodes, nil
+	}
+
+	// Load active anomalies for all hosts.
+	anomRows, err := s.pool.Query(ctx, `
+		SELECT
+			id, host_id, severity, title, brief, plugin_id,
+			target_tab, target_object_id, target_label,
+			detected_at, acknowledged_at, persisted_before_disconnect
+		FROM host_anomalies
+		WHERE resolved_at IS NULL
+		ORDER BY
+			CASE severity WHEN 'critical' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END,
+			detected_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list active anomalies: %w", err)
+	}
+	defer anomRows.Close()
+
+	for anomRows.Next() {
+		var (
+			hostID     string
+			a          protocol.HostAnomaly
+			sevStr     string
+			detectedAt time.Time
+			ackAt      *time.Time
+		)
+		if err := anomRows.Scan(
+			&a.ID, &hostID, &sevStr, &a.Title, &a.Brief, &a.PluginID,
+			&a.TargetTab, &a.TargetObjectID, &a.TargetLabel,
+			&detectedAt, &ackAt, &a.PersistedBeforeDisconnect,
+		); err != nil {
+			return nil, fmt.Errorf("scan anomaly row: %w", err)
+		}
+		a.Severity = protocol.AnomalySeverity(sevStr)
+		a.DetectedAt = detectedAt.UTC().Format(time.RFC3339)
+		a.Acknowledged = ackAt != nil
+
+		if idx, ok := nodeIndex[hostID]; ok {
+			nodes[idx].Anomalies = append(nodes[idx].Anomalies, a)
+		}
+	}
+	if err := anomRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate anomaly rows: %w", err)
+	}
+
+	// Load hosted project IDs via deployment_instances -> business_services.
+	projRows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT di.host_id, bs.project_id
+		FROM deployment_instances di
+		JOIN business_services bs ON bs.id = di.service_id
+		ORDER BY di.host_id, bs.project_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list host projects: %w", err)
+	}
+	defer projRows.Close()
+
+	for projRows.Next() {
+		var hostID, projectID string
+		if err := projRows.Scan(&hostID, &projectID); err != nil {
+			return nil, fmt.Errorf("scan host project: %w", err)
+		}
+		if idx, ok := nodeIndex[hostID]; ok {
+			nodes[idx].HostedProjectIDs = append(nodes[idx].HostedProjectIDs, projectID)
+			nodes[idx].ProjectCount = len(nodes[idx].HostedProjectIDs)
+		}
+	}
+
+	return nodes, nil
+}
+
+// GetHost returns a single ServerNode by ID.
+func (s *PGStore) GetHost(ctx context.Context, hostID string, now time.Time) (*protocol.ServerNode, error) {
+	var (
+		node           protocol.ServerNode
+		probeStatusStr string
+		lastSampleAt   *time.Time
+		lastChangedAt  *time.Time
+		metrics        protocol.ServerMetrics
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+			h.id, h.name, h.hostname, h.region, h.provider, h.os, h.kernel, h.ip, h.role,
+			h.probe_status, h.last_sample_at, h.last_sample_changed_at, h.is_repeated_sample,
+			h.probe_version, h.probe_note,
+			COALESCE((
+				SELECT c.credential_id
+				FROM host_credentials c
+				WHERE c.host_id = h.id AND c.revoked_at IS NULL
+				ORDER BY c.created_at DESC
+				LIMIT 1
+			), '') AS credential_id,
+			m.cpu_pct, m.mem_used_gb, m.mem_total_gb, m.load1,
+			m.disk_max_pct, m.net_rx_mbps, m.net_tx_mbps, m.uptime_days
+		FROM hosts h
+		LEFT JOIN LATERAL (
+			SELECT cpu_pct, mem_used_gb, mem_total_gb, load1,
+			       disk_max_pct, net_rx_mbps, net_tx_mbps, uptime_days
+			FROM host_metric_snapshots s
+			WHERE s.host_id = h.id
+			ORDER BY s.received_at DESC, s.id DESC
+			LIMIT 1
+		) m ON TRUE
+		WHERE h.id = $1
+	`, hostID).Scan(
+		&node.ID, &node.Name, &node.Hostname, &node.Region, &node.Provider,
+		&node.OS, &node.Kernel, &node.IP, &node.Role,
+		&probeStatusStr, &lastSampleAt, &lastChangedAt, &node.IsRepeatedSample,
+		&node.ProbeVersion, &node.ProbeNote, &node.CredentialID,
+		&metrics.CPUPct, &metrics.MemUsedGB, &metrics.MemTotalGB, &metrics.Load1,
+		&metrics.DiskMaxPct, &metrics.NetRxMbps, &metrics.NetTxMbps, &metrics.UptimeDays,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get host %s: %w", hostID, err)
+	}
+
+	node.ProbeStatus = protocol.ProbeStatus(probeStatusStr)
+	node.LastSampleAt = formatTimestamp(lastSampleAt)
+	node.LastSampleChangedAt = formatTimestamp(lastChangedAt)
+	node.SampleAgeSec = computeSampleAgeSec(now, lastChangedAt)
+	node.Metrics = metrics
+	node.HostedProjectIDs = []string{}
+	node.Anomalies = []protocol.HostAnomaly{}
+
+	// Anomalies
+	anomRows, err := s.pool.Query(ctx, `
+		SELECT
+			id, severity, title, brief, plugin_id,
+			target_tab, target_object_id, target_label,
+			detected_at, acknowledged_at, persisted_before_disconnect
+		FROM host_anomalies
+		WHERE host_id = $1 AND resolved_at IS NULL
+		ORDER BY
+			CASE severity WHEN 'critical' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END,
+			detected_at DESC
+	`, hostID)
+	if err != nil {
+		return nil, fmt.Errorf("get host anomalies: %w", err)
+	}
+	defer anomRows.Close()
+
+	for anomRows.Next() {
+		var (
+			a          protocol.HostAnomaly
+			sevStr     string
+			detectedAt time.Time
+			ackAt      *time.Time
+		)
+		if err := anomRows.Scan(
+			&a.ID, &sevStr, &a.Title, &a.Brief, &a.PluginID,
+			&a.TargetTab, &a.TargetObjectID, &a.TargetLabel,
+			&detectedAt, &ackAt, &a.PersistedBeforeDisconnect,
+		); err != nil {
+			return nil, fmt.Errorf("scan host anomaly: %w", err)
+		}
+		a.Severity = protocol.AnomalySeverity(sevStr)
+		a.DetectedAt = detectedAt.UTC().Format(time.RFC3339)
+		a.Acknowledged = ackAt != nil
+		node.Anomalies = append(node.Anomalies, a)
+	}
+
+	// Hosted projects
+	projRows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT bs.project_id
+		FROM deployment_instances di
+		JOIN business_services bs ON bs.id = di.service_id
+		WHERE di.host_id = $1
+		ORDER BY bs.project_id
+	`, hostID)
+	if err != nil {
+		return nil, fmt.Errorf("get host projects: %w", err)
+	}
+	defer projRows.Close()
+
+	for projRows.Next() {
+		var pid string
+		if err := projRows.Scan(&pid); err == nil {
+			node.HostedProjectIDs = append(node.HostedProjectIDs, pid)
+		}
+	}
+	node.ProjectCount = len(node.HostedProjectIDs)
+
+	return &node, nil
+}
+
+// GetHostDetail returns the full HostDetailBundle for hostID.
+func (s *PGStore) GetHostDetail(ctx context.Context, hostID string, now time.Time, historyLimit int) (*protocol.HostDetailBundle, error) {
+	host, err := s.GetHost(ctx, hostID, now)
+	if err != nil {
+		return nil, err
+	}
+	if historyLimit <= 0 {
+		historyLimit = 60
+	}
+
+	bundle := &protocol.HostDetailBundle{
+		HostID:           host.ID,
+		Host:             host,
+		SampleHistory:    []protocol.ProbeSamplePoint{},
+		SystemdUnits:     []protocol.SystemdUnit{},
+		Disks:            []protocol.DiskMount{},
+		DockerContainers: []protocol.DockerContainer{},
+		ListeningPorts:   []protocol.ListeningPort{},
+		FirewallRules:    []protocol.FirewallRule{},
+		NginxSites:       []protocol.NginxSite{},
+		SSHKeys:          []protocol.SshKey{},
+		SSHPolicy:        protocol.SshPolicy{},
+		AuditLogs:        []protocol.AuditLogEntry{},
+	}
+
+	// Metric history (latest N reversed into chronological ASC order).
+	histRows, err := s.pool.Query(ctx, `
+		SELECT collected_at, cpu_pct, mem_used_gb, mem_total_gb, net_rx_mbps, net_tx_mbps, is_repeated_sample
+		FROM (
+			SELECT collected_at, received_at, id, cpu_pct, mem_used_gb, mem_total_gb,
+			       net_rx_mbps, net_tx_mbps, is_repeated_sample
+			FROM host_metric_snapshots
+			WHERE host_id = $1
+			ORDER BY received_at DESC, id DESC
+			LIMIT $2
+		) recent
+		ORDER BY received_at ASC, id ASC
+	`, hostID, historyLimit)
+	if err != nil {
+		return nil, fmt.Errorf("query metric history: %w", err)
+	}
+	defer histRows.Close()
+
+	for histRows.Next() {
+		var (
+			collectedAt        time.Time
+			cpu, memU, memT    *float64
+			netRx, netTx       *float64
+			isRepeated         bool
+		)
+		if err := histRows.Scan(&collectedAt, &cpu, &memU, &memT, &netRx, &netTx, &isRepeated); err != nil {
+			return nil, fmt.Errorf("scan metric history: %w", err)
+		}
+		bundle.SampleHistory = append(bundle.SampleHistory, protocol.ProbeSamplePoint{
+			At:         collectedAt.UTC().Format(time.RFC3339),
+			CPUPct:     cpu,
+			MemPct:     ComputeMemPct(memU, memT),
+			NetRxMbps:  netRx,
+			NetTxMbps:  netTx,
+			IsRepeated: isRepeated,
+		})
+	}
+
+	// Linked services by runtime_type & target_object_id.
+	systemdLinks := make(map[string]string)
+	dockerLinks := make(map[string]string)
+	instRows, err := s.pool.Query(ctx, `
+		SELECT runtime_type, target_object_id, service_id
+		FROM deployment_instances
+		WHERE host_id = $1
+	`, hostID)
+	if err == nil {
+		defer instRows.Close()
+		for instRows.Next() {
+			var rt, objID, svcID string
+			if err := instRows.Scan(&rt, &objID, &svcID); err == nil {
+				switch rt {
+				case "systemd":
+					systemdLinks[objID] = svcID
+				case "docker":
+					dockerLinks[objID] = svcID
+				}
+			}
+		}
+	}
+
+	// Linked endpoints & services for Nginx sites.
+	siteEndpoints := make(map[string][]string)
+	siteServices := make(map[string]string)
+	epRows, err := s.pool.Query(ctx, `
+		SELECT id, COALESCE(linked_nginx_site_id, ''), COALESCE(linked_service_id, '')
+		FROM hostname_endpoints
+		WHERE linked_host_id = $1
+	`, hostID)
+	if err == nil {
+		defer epRows.Close()
+		for epRows.Next() {
+			var epID, siteID, svcID string
+			if err := epRows.Scan(&epID, &siteID, &svcID); err == nil && siteID != "" {
+				siteEndpoints[siteID] = append(siteEndpoints[siteID], epID)
+				if svcID != "" && siteServices[siteID] == "" {
+					siteServices[siteID] = svcID
+				}
+			}
+		}
+	}
+
+	// Inventory snapshot.
+	var (
+		disksRaw, systemdRaw, dockerRaw, portsRaw                  []byte
+		fwRaw, nginxRaw, sshKeysRaw, sshPolicyRaw, collectorStRaw []byte
+	)
+	err = s.pool.QueryRow(ctx, `
+		SELECT
+			disks_json, systemd_units_json, docker_containers_json,
+			listening_ports_json, firewall_rules_json, nginx_sites_json,
+			ssh_keys_json, ssh_policy_json, collector_status_json
+		FROM host_inventory_snapshots
+		WHERE host_id = $1
+	`, hostID).Scan(
+		&disksRaw, &systemdRaw, &dockerRaw,
+		&portsRaw, &fwRaw, &nginxRaw,
+		&sshKeysRaw, &sshPolicyRaw, &collectorStRaw,
+	)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("query inventory snapshot: %w", err)
+	}
+	if err == nil {
+		var disks []protocol.ProbeDisk
+		if len(disksRaw) > 0 && json.Unmarshal(disksRaw, &disks) == nil {
+			bundle.Disks = ConvertProbeDisks(hostID, disks)
+		}
+		var units []protocol.ProbeSystemdUnit
+		if len(systemdRaw) > 0 && json.Unmarshal(systemdRaw, &units) == nil {
+			bundle.SystemdUnits = ConvertProbeSystemdUnits(hostID, units, systemdLinks)
+		}
+		var ctrs []protocol.ProbeDockerContainer
+		if len(dockerRaw) > 0 && json.Unmarshal(dockerRaw, &ctrs) == nil {
+			bundle.DockerContainers = ConvertProbeDockerContainers(hostID, ctrs, dockerLinks)
+		}
+		var ports []protocol.ProbeListeningPort
+		if len(portsRaw) > 0 && json.Unmarshal(portsRaw, &ports) == nil {
+			bundle.ListeningPorts = ConvertProbeListeningPorts(hostID, ports)
+		}
+		var rules []protocol.ProbeFirewallRule
+		if len(fwRaw) > 0 && json.Unmarshal(fwRaw, &rules) == nil {
+			bundle.FirewallRules = ConvertProbeFirewallRules(hostID, rules)
+		}
+		var sites []protocol.ProbeNginxSite
+		if len(nginxRaw) > 0 && json.Unmarshal(nginxRaw, &sites) == nil {
+			bundle.NginxSites = ConvertProbeNginxSites(hostID, sites, siteEndpoints, siteServices)
+		}
+		var keys []protocol.ProbeSSHKey
+		if len(sshKeysRaw) > 0 && json.Unmarshal(sshKeysRaw, &keys) == nil {
+			bundle.SSHKeys = ConvertProbeSSHKeys(hostID, keys)
+		}
+		var policy protocol.ProbeSSHPolicy
+		if len(sshPolicyRaw) > 0 && json.Unmarshal(sshPolicyRaw, &policy) == nil {
+			bundle.SSHPolicy = ConvertProbeSSHPolicy(&policy)
+		}
+		var collectorStatuses map[string]protocol.CollectorState
+		if len(collectorStRaw) > 0 && json.Unmarshal(collectorStRaw, &collectorStatuses) == nil && len(collectorStatuses) > 0 {
+			bundle.CollectorStatuses = collectorStatuses
+		}
+	}
+
+	// Host audit logs.
+	logs, err := s.ListAuditLogs(ctx, hostID, 50)
+	if err != nil {
+		return nil, err
+	}
+	bundle.AuditLogs = logs
+
+	return bundle, nil
+}
+
+// ListPlugins returns all built-in plugins from plugin_configs in display order.
+func (s *PGStore) ListPlugins(ctx context.Context) ([]protocol.PluginConfig, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			id, name, short_desc, category, category_label,
+			contributes_json, default_enabled, enabled,
+			disable_impact_note, updated_at
+		FROM plugin_configs
+		ORDER BY sort_order ASC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list plugins: %w", err)
+	}
+	defer rows.Close()
+
+	plugins := make([]protocol.PluginConfig, 0)
+	for rows.Next() {
+		var (
+			p           protocol.PluginConfig
+			contribRaw  []byte
+			updatedAt   time.Time
+		)
+		if err := rows.Scan(
+			&p.ID, &p.Name, &p.ShortDesc, &p.Category, &p.CategoryLabel,
+			&contribRaw, &p.DefaultEnabled, &p.Enabled,
+			&p.DisableImpactNote, &updatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan plugin row: %w", err)
+		}
+		if len(contribRaw) > 0 {
+			_ = json.Unmarshal(contribRaw, &p.Contributes)
+		}
+		p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+		plugins = append(plugins, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate plugin rows: %w", err)
+	}
+	return plugins, nil
+}
+
+// IsPluginEnabled returns whether a built-in plugin is currently enabled.
+func (s *PGStore) IsPluginEnabled(ctx context.Context, pluginID string) (bool, error) {
+	var enabled bool
+	err := s.pool.QueryRow(ctx, `SELECT enabled FROM plugin_configs WHERE id = $1`, pluginID).Scan(&enabled)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("check plugin %s enabled: %w", pluginID, err)
+	}
+	return enabled, nil
+}
+
+// GetBtBinding retrieves a host's encrypted Baota Panel binding.
+func (s *PGStore) GetBtBinding(ctx context.Context, hostID string) (*BtBindingRecord, error) {
+	var rec BtBindingRecord
+	err := s.pool.QueryRow(ctx, `
+		SELECT host_id, panel_url, api_key_enc, api_key_masked, skip_tls_verify,
+		       bt_version, last_status, last_error, last_checked_at
+		FROM host_bt_bindings
+		WHERE host_id = $1
+	`, hostID).Scan(
+		&rec.HostID, &rec.PanelURL, &rec.APIKeyEnc, &rec.APIKeyMasked, &rec.SkipTLSVerify,
+		&rec.BtVersion, &rec.LastStatus, &rec.LastError, &rec.LastCheckedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get bt binding %s: %w", hostID, err)
+	}
+	return &rec, nil
+}
+
+// UpsertBtBinding inserts or updates a host's encrypted Baota Panel binding.
+func (s *PGStore) UpsertBtBinding(ctx context.Context, rec BtBindingRecord, now time.Time) (*BtBindingRecord, error) {
+	var out BtBindingRecord
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO host_bt_bindings (
+			host_id, panel_url, api_key_enc, api_key_masked, skip_tls_verify,
+			bt_version, last_status, last_error, last_checked_at, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5,
+			$6, $7, $8, $9, $10, $10
+		)
+		ON CONFLICT (host_id) DO UPDATE SET
+			panel_url = EXCLUDED.panel_url,
+			api_key_enc = EXCLUDED.api_key_enc,
+			api_key_masked = EXCLUDED.api_key_masked,
+			skip_tls_verify = EXCLUDED.skip_tls_verify,
+			updated_at = EXCLUDED.updated_at
+		RETURNING host_id, panel_url, api_key_enc, api_key_masked, skip_tls_verify,
+		          bt_version, last_status, last_error, last_checked_at
+	`,
+		rec.HostID, rec.PanelURL, rec.APIKeyEnc, rec.APIKeyMasked, rec.SkipTLSVerify,
+		rec.BtVersion, rec.LastStatus, rec.LastError, rec.LastCheckedAt, now.UTC(),
+	).Scan(
+		&out.HostID, &out.PanelURL, &out.APIKeyEnc, &out.APIKeyMasked, &out.SkipTLSVerify,
+		&out.BtVersion, &out.LastStatus, &out.LastError, &out.LastCheckedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("upsert bt binding %s: %w", rec.HostID, err)
+	}
+	return &out, nil
+}
+
+// DeleteBtBinding removes a host's Baota Panel binding.
+func (s *PGStore) DeleteBtBinding(ctx context.Context, hostID string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM host_bt_bindings WHERE host_id = $1`, hostID)
+	if err != nil {
+		return fmt.Errorf("delete bt binding %s: %w", hostID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateBtBindingStatus updates the last connectivity status & version of a binding.
+func (s *PGStore) UpdateBtBindingStatus(ctx context.Context, hostID, btVersion, lastStatus, lastError string, checkedAt time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE host_bt_bindings
+		SET bt_version = CASE WHEN $2 <> '' THEN $2 ELSE bt_version END,
+		    last_status = $3,
+		    last_error = $4,
+		    last_checked_at = $5,
+		    updated_at = $5
+		WHERE host_id = $1
+	`, hostID, btVersion, lastStatus, lastError, checkedAt.UTC())
+	if err != nil {
+		return fmt.Errorf("update bt binding status %s: %w", hostID, err)
+	}
+	return nil
+}
+
+// SetPluginEnabled toggles a plugin's enabled flag without deleting any data,
+// and appends an audit log entry recording the configuration change.
+func (s *PGStore) SetPluginEnabled(ctx context.Context, pluginID string, enabled bool, actor string, now time.Time) (*protocol.PluginConfig, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin plugin toggle tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		p          protocol.PluginConfig
+		contribRaw []byte
+		updatedAt  time.Time
+	)
+	err = tx.QueryRow(ctx, `
+		UPDATE plugin_configs
+		SET enabled = $1, updated_at = $2
+		WHERE id = $3
+		RETURNING
+			id, name, short_desc, category, category_label,
+			contributes_json, default_enabled, enabled,
+			disable_impact_note, updated_at
+	`, enabled, now.UTC(), pluginID).Scan(
+		&p.ID, &p.Name, &p.ShortDesc, &p.Category, &p.CategoryLabel,
+		&contribRaw, &p.DefaultEnabled, &p.Enabled,
+		&p.DisableImpactNote, &updatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("update plugin %s: %w", pluginID, err)
+	}
+	if len(contribRaw) > 0 {
+		_ = json.Unmarshal(contribRaw, &p.Contributes)
+	}
+	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+
+	if strings.TrimSpace(actor) == "" {
+		actor = "lin-admin"
+	}
+	action := "启用内置插件"
+	detail := fmt.Sprintf("已启用内置插件「%s」(%s)，原有数据即时可见。", p.Name, p.ID)
+	if !enabled {
+		action = "停用内置插件"
+		detail = fmt.Sprintf("已停用内置插件「%s」(%s)，仅隐藏控制台入口，未删除任何数据，未影响宿主机服务。", p.Name, p.ID)
+	}
+	if p.Category == "appearance" {
+		if enabled {
+			action = "启用外观主题插件"
+			detail = fmt.Sprintf("已启用外观主题插件「%s」(%s)，不改动任何业务数据。", p.Name, p.ID)
+		} else {
+			action = "停用外观主题插件"
+			detail = fmt.Sprintf("已停用外观主题插件「%s」(%s)，面板回退至内核默认 shadcn/ui 主题，不删除任何数据。", p.Name, p.ID)
+		}
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_logs (
+			id, created_at, actor, host_id, target_type, target_label,
+			action, result, detail, via_confirmation
+		) VALUES ($1, $2, $3, NULL, 'plugin', $4, $5, 'success', $6, FALSE)
+	`,
+		NewID("aud"),
+		now.UTC(),
+		actor,
+		fmt.Sprintf("%s (%s)", p.Name, p.ID),
+		action,
+		detail,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("append plugin audit log: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit plugin toggle: %w", err)
+	}
+	return &p, nil
+}
+
+// AppendAuditLog writes a new immutable row into audit_logs.
+func (s *PGStore) AppendAuditLog(ctx context.Context, in AuditLogInput) (protocol.AuditLogEntry, error) {
+	id := in.ID
+	if id == "" {
+		id = NewID("aud")
+	}
+	ts := in.CreatedAt.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	actor := strings.TrimSpace(in.Actor)
+	if actor == "" {
+		actor = "lin-admin"
+	}
+
+	var hostIDParam *string
+	if strings.TrimSpace(in.HostID) != "" {
+		h := strings.TrimSpace(in.HostID)
+		hostIDParam = &h
+	}
+
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO audit_logs (
+			id, created_at, actor, host_id, target_type, target_label,
+			action, result, detail, via_confirmation
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`,
+		id, ts, actor, hostIDParam, in.TargetType, in.TargetLabel,
+		in.Action, string(in.Result), in.Detail, in.ViaConfirmation,
+	)
+	if err != nil {
+		return protocol.AuditLogEntry{}, fmt.Errorf("insert audit log: %w", err)
+	}
+
+	return protocol.AuditLogEntry{
+		ID:              id,
+		Timestamp:       ts.Format(time.RFC3339),
+		Actor:           actor,
+		HostID:          in.HostID,
+		TargetType:      in.TargetType,
+		TargetLabel:     in.TargetLabel,
+		Action:          in.Action,
+		Result:          in.Result,
+		Detail:          in.Detail,
+		ViaConfirmation: in.ViaConfirmation,
+	}, nil
+}
+
+// ListAuditLogs retrieves audit log entries newest first, optionally filtered by hostID.
+func (s *PGStore) ListAuditLogs(ctx context.Context, hostID string, limit int) ([]protocol.AuditLogEntry, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if strings.TrimSpace(hostID) != "" {
+		rows, err = s.pool.Query(ctx, `
+			SELECT id, created_at, actor, COALESCE(host_id, ''), target_type, target_label,
+			       action, result, detail, via_confirmation
+			FROM audit_logs
+			WHERE host_id = $1
+			ORDER BY created_at DESC
+			LIMIT $2
+		`, strings.TrimSpace(hostID), limit)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT id, created_at, actor, COALESCE(host_id, ''), target_type, target_label,
+			       action, result, detail, via_confirmation
+			FROM audit_logs
+			ORDER BY created_at DESC
+			LIMIT $1
+		`, limit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list audit logs: %w", err)
+	}
+	defer rows.Close()
+
+	entries := make([]protocol.AuditLogEntry, 0)
+	for rows.Next() {
+		var (
+			e         protocol.AuditLogEntry
+			createdAt time.Time
+			resultStr string
+		)
+		if err := rows.Scan(
+			&e.ID, &createdAt, &e.Actor, &e.HostID, &e.TargetType, &e.TargetLabel,
+			&e.Action, &resultStr, &e.Detail, &e.ViaConfirmation,
+		); err != nil {
+			return nil, fmt.Errorf("scan audit log: %w", err)
+		}
+		e.Timestamp = createdAt.UTC().Format(time.RFC3339)
+		e.Result = protocol.AuditResult(resultStr)
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate audit logs: %w", err)
+	}
+	return entries, nil
+}
+
+// ListServices returns projects and business services with their deployment instances
+// and linked hostname endpoint IDs.
+func (s *PGStore) ListServices(ctx context.Context) (protocol.ServicesPayload, error) {
+	payload := protocol.ServicesPayload{
+		Projects: []protocol.Project{},
+		Services: []protocol.BusinessService{},
+	}
+
+	projRows, err := s.pool.Query(ctx, `
+		SELECT id, name, code, owner, environment, description
+		FROM projects
+		ORDER BY created_at ASC, id ASC
+	`)
+	if err != nil {
+		return payload, fmt.Errorf("list projects: %w", err)
+	}
+	defer projRows.Close()
+
+	for projRows.Next() {
+		var p protocol.Project
+		if err := projRows.Scan(&p.ID, &p.Name, &p.Code, &p.Owner, &p.Environment, &p.Description); err != nil {
+			return payload, fmt.Errorf("scan project: %w", err)
+		}
+		payload.Projects = append(payload.Projects, p)
+	}
+	if err := projRows.Err(); err != nil {
+		return payload, err
+	}
+
+	svcRows, err := s.pool.Query(ctx, `
+		SELECT id, project_id, name, summary, tier, runtime_rollup_status, entry_check_json, ops_note
+		FROM business_services
+		ORDER BY created_at ASC, id ASC
+	`)
+	if err != nil {
+		return payload, fmt.Errorf("list services: %w", err)
+	}
+	defer svcRows.Close()
+
+	svcIndex := make(map[string]int)
+	for svcRows.Next() {
+		var (
+			svc       protocol.BusinessService
+			checkRaw  []byte
+		)
+		if err := svcRows.Scan(
+			&svc.ID, &svc.ProjectID, &svc.Name, &svc.Summary,
+			&svc.Tier, &svc.RuntimeRollupStatus, &checkRaw, &svc.OpsNote,
+		); err != nil {
+			return payload, fmt.Errorf("scan service: %w", err)
+		}
+		if len(checkRaw) > 0 {
+			_ = json.Unmarshal(checkRaw, &svc.EntryCheck)
+		}
+		if svc.EntryCheck.Status == "" {
+			svc.EntryCheck.Status = "unknown"
+		}
+		svc.Instances = []protocol.DeploymentInstance{}
+		svc.LinkedEndpointIDs = []string{}
+		svcIndex[svc.ID] = len(payload.Services)
+		payload.Services = append(payload.Services, svc)
+	}
+	if err := svcRows.Err(); err != nil {
+		return payload, err
+	}
+
+	if len(payload.Services) == 0 {
+		return payload, nil
+	}
+
+	instRows, err := s.pool.Query(ctx, `
+		SELECT id, service_id, host_id, runtime_type, target_object_id,
+		       process_name, status, version, port, updated_at, note,
+		       managed_by, provider_meta_json
+		FROM deployment_instances
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return payload, fmt.Errorf("list deployment instances: %w", err)
+	}
+	defer instRows.Close()
+
+	// Collect latest Docker/systemd live states per host for live hydration.
+	liveDocker := make(map[string]map[string]string) // hostID -> containerName -> status
+	liveSystemd := make(map[string]map[string]string)
+	invRows, invErr := s.pool.Query(ctx, `
+		SELECT host_id, docker_containers_json, systemd_units_json
+		FROM host_inventory_snapshots
+	`)
+	if invErr == nil {
+		defer invRows.Close()
+		for invRows.Next() {
+			var hid string
+			var dkRaw, sdRaw []byte
+			if err := invRows.Scan(&hid, &dkRaw, &sdRaw); err == nil {
+				var ctrs []protocol.ProbeDockerContainer
+				if len(dkRaw) > 0 && json.Unmarshal(dkRaw, &ctrs) == nil {
+					m := make(map[string]string, len(ctrs))
+					for _, c := range ctrs {
+						st := mapContainerStateToInstanceStatus(c.State)
+						if c.Name != "" {
+							m[c.Name] = st
+						}
+						if c.ID != "" {
+							m[c.ID] = st
+						}
+					}
+					liveDocker[hid] = m
+				}
+				var units []protocol.ProbeSystemdUnit
+				if len(sdRaw) > 0 && json.Unmarshal(sdRaw, &units) == nil {
+					m := make(map[string]string, len(units))
+					for _, u := range units {
+						if u.Name != "" {
+							m[u.Name] = mapSystemdStateToInstanceStatus(u.ActiveState)
+						}
+					}
+					liveSystemd[hid] = m
+				}
+			}
+		}
+	}
+
+	for instRows.Next() {
+		var (
+			inst      protocol.DeploymentInstance
+			updatedAt time.Time
+			metaRaw   []byte
+		)
+		if err := instRows.Scan(
+			&inst.ID, &inst.ServiceID, &inst.HostID, &inst.RuntimeType, &inst.TargetObjectID,
+			&inst.ProcessName, &inst.Status, &inst.Version, &inst.Port, &updatedAt, &inst.Note,
+			&inst.ManagedBy, &metaRaw,
+		); err != nil {
+			return payload, fmt.Errorf("scan deployment instance: %w", err)
+		}
+		inst.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+		if len(metaRaw) > 0 {
+			var meta map[string]string
+			if json.Unmarshal(metaRaw, &meta) == nil && len(meta) > 0 {
+				inst.ProviderMeta = meta
+			}
+		}
+		// Hydrate live status for docker/systemd from latest probe inventory snapshot.
+		switch inst.RuntimeType {
+		case "docker":
+			if hm, ok := liveDocker[inst.HostID]; ok {
+				if st, found := hm[inst.TargetObjectID]; found {
+					inst.Status = st
+				}
+			}
+		case "systemd":
+			if hm, ok := liveSystemd[inst.HostID]; ok {
+				if st, found := hm[inst.TargetObjectID]; found {
+					inst.Status = st
+				}
+			}
+		}
+
+		if idx, ok := svcIndex[inst.ServiceID]; ok {
+			payload.Services[idx].Instances = append(payload.Services[idx].Instances, inst)
+		}
+	}
+
+	// Recompute runtimeRollupStatus from hydrated live instance statuses.
+	for i := range payload.Services {
+		if len(payload.Services[i].Instances) > 0 {
+			payload.Services[i].RuntimeRollupStatus = ComputeServiceRollupStatus(payload.Services[i].Instances)
+		}
+	}
+
+	epRows, err := s.pool.Query(ctx, `
+		SELECT id, linked_service_id
+		FROM hostname_endpoints
+		WHERE linked_service_id IS NOT NULL
+		ORDER BY id ASC
+	`)
+	if err == nil {
+		defer epRows.Close()
+		for epRows.Next() {
+			var epID, svcID string
+			if err := epRows.Scan(&epID, &svcID); err == nil {
+				if idx, ok := svcIndex[svcID]; ok {
+					payload.Services[idx].LinkedEndpointIDs = append(payload.Services[idx].LinkedEndpointIDs, epID)
+				}
+			}
+		}
+	}
+
+	return payload, nil
+}
+
+// ListDomains returns registered domains and hostname endpoints enriched with
+// their latest single-point observation.
+func (s *PGStore) ListDomains(ctx context.Context, now time.Time) (protocol.DomainsPayload, error) {
+	payload := protocol.DomainsPayload{
+		Domains:   []protocol.RegisteredDomain{},
+		Endpoints: []protocol.HostnameEndpoint{},
+	}
+
+	domRows, err := s.pool.Query(ctx, `
+		SELECT id, domain, registrar, auto_renew, registered_at, expires_at,
+		       nameservers_json, dnssec, status, owner_note
+		FROM registered_domains
+		ORDER BY domain ASC
+	`)
+	if err != nil {
+		return payload, fmt.Errorf("list registered domains: %w", err)
+	}
+	defer domRows.Close()
+
+	for domRows.Next() {
+		var (
+			d            protocol.RegisteredDomain
+			registeredAt *time.Time
+			expiresAt    *time.Time
+			nsRaw        []byte
+		)
+		if err := domRows.Scan(
+			&d.ID, &d.Domain, &d.Registrar, &d.AutoRenew, &registeredAt, &expiresAt,
+			&nsRaw, &d.DNSSEC, &d.Status, &d.OwnerNote,
+		); err != nil {
+			return payload, fmt.Errorf("scan registered domain: %w", err)
+		}
+		d.RegisteredAt = formatTimestamp(registeredAt)
+		d.ExpiresAt = formatTimestamp(expiresAt)
+		if expiresAt != nil {
+			d.DaysUntilExpiry = int(math.Floor(expiresAt.Sub(now).Hours() / 24.0))
+		}
+		d.Nameservers = []string{}
+		if len(nsRaw) > 0 {
+			_ = json.Unmarshal(nsRaw, &d.Nameservers)
+			if d.Nameservers == nil {
+				d.Nameservers = []string{}
+			}
+		}
+		payload.Domains = append(payload.Domains, d)
+	}
+	if err := domRows.Err(); err != nil {
+		return payload, err
+	}
+
+	epRows, err := s.pool.Query(ctx, `
+		SELECT
+			e.id, e.fqdn, e.registered_domain_id, e.record_type, e.expected_value,
+			e.single_point_disclaimer, e.diagnostic_note,
+			COALESCE(e.linked_service_id, ''),
+			COALESCE(e.linked_host_id, ''),
+			COALESCE(e.linked_nginx_site_id, ''),
+			o.observed_value, COALESCE(o.dns_match, FALSE),
+			COALESCE(o.observed_from, ''), o.observed_at,
+			COALESCE(o.tls_status, 'none'), COALESCE(o.tls_issuer, ''),
+			o.tls_expires_at, o.tls_days_left, o.http_status, o.http_latency_ms,
+			COALESCE(o.endpoint_health, 'unknown')
+		FROM hostname_endpoints e
+		LEFT JOIN LATERAL (
+			SELECT observed_value, dns_match, observed_from, observed_at,
+			       tls_status, tls_issuer, tls_expires_at, tls_days_left,
+			       http_status, http_latency_ms, endpoint_health
+			FROM endpoint_observations obs
+			WHERE obs.endpoint_id = e.id
+			ORDER BY obs.observed_at DESC, obs.id DESC
+			LIMIT 1
+		) o ON TRUE
+		ORDER BY e.fqdn ASC
+	`)
+	if err != nil {
+		return payload, fmt.Errorf("list hostname endpoints: %w", err)
+	}
+	defer epRows.Close()
+
+	for epRows.Next() {
+		var (
+			ep           protocol.HostnameEndpoint
+			observedAt   *time.Time
+			tlsExpiresAt *time.Time
+		)
+		if err := epRows.Scan(
+			&ep.ID, &ep.FQDN, &ep.RegisteredDomainID, &ep.RecordType, &ep.ExpectedValue,
+			&ep.SinglePointDisclaimer, &ep.DiagnosticNote,
+			&ep.LinkedServiceID, &ep.LinkedHostID, &ep.LinkedNginxSiteID,
+			&ep.ObservedValue, &ep.DNSMatch,
+			&ep.ObservedFrom, &observedAt,
+			&ep.TLSStatus, &ep.TLSIssuer,
+			&tlsExpiresAt, &ep.TLSDaysLeft, &ep.HTTPStatus, &ep.HTTPLatencyMs,
+			&ep.EndpointHealth,
+		); err != nil {
+			return payload, fmt.Errorf("scan hostname endpoint: %w", err)
+		}
+		ep.ObservedAt = formatTimestamp(observedAt)
+		if tlsExpiresAt != nil {
+			s := tlsExpiresAt.UTC().Format(time.RFC3339)
+			ep.TLSExpiresAt = &s
+		}
+		payload.Endpoints = append(payload.Endpoints, ep)
+	}
+	if err := epRows.Err(); err != nil {
+		return payload, err
+	}
+
+	return payload, nil
+}
+
+// GetDeploymentInstance looks up a single deployment instance by ID.
+func (s *PGStore) GetDeploymentInstance(ctx context.Context, instanceID string) (*protocol.DeploymentInstance, error) {
+	var (
+		inst      protocol.DeploymentInstance
+		updatedAt time.Time
+		metaRaw   []byte
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, service_id, host_id, runtime_type, target_object_id,
+		       process_name, status, version, port, updated_at, note,
+		       managed_by, provider_meta_json
+		FROM deployment_instances
+		WHERE id = $1
+	`, instanceID).Scan(
+		&inst.ID, &inst.ServiceID, &inst.HostID, &inst.RuntimeType, &inst.TargetObjectID,
+		&inst.ProcessName, &inst.Status, &inst.Version, &inst.Port, &updatedAt, &inst.Note,
+		&inst.ManagedBy, &metaRaw,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get deployment instance %s: %w", instanceID, err)
+	}
+	inst.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+	if len(metaRaw) > 0 {
+		var meta map[string]string
+		if json.Unmarshal(metaRaw, &meta) == nil && len(meta) > 0 {
+			inst.ProviderMeta = meta
+		}
+	}
+	return &inst, nil
+}
+
+// UpdateDeploymentInstanceStatus updates the status and timestamp of a deployment instance.
+func (s *PGStore) UpdateDeploymentInstanceStatus(ctx context.Context, instanceID, status string, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE deployment_instances
+		SET status = $2, updated_at = $3
+		WHERE id = $1
+	`, instanceID, status, now.UTC())
+	if err != nil {
+		return fmt.Errorf("update deployment instance %s status: %w", instanceID, err)
+	}
+	return nil
+}
+
+// ApplyDiscoveryPlan idempotently upserts discovered projects, services, instances,
+// registered domains, hostname endpoints, and single-point observations in one transaction.
+func (s *PGStore) ApplyDiscoveryPlan(ctx context.Context, hostID string, plan DiscoveryPlan, now time.Time) (DiscoveryApplyStats, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return DiscoveryApplyStats{}, fmt.Errorf("begin discovery tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ts := now.UTC()
+	var stats DiscoveryApplyStats
+
+	for _, p := range plan.Projects {
+		env := p.Environment
+		if env == "" {
+			env = "production"
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO projects (id, name, code, owner, environment, description, source, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'discovered', $7, $7)
+			ON CONFLICT (id) DO UPDATE SET
+				name = EXCLUDED.name,
+				description = EXCLUDED.description,
+				updated_at = EXCLUDED.updated_at
+			WHERE projects.source = 'discovered'
+		`, p.ID, p.Name, p.Code, p.Owner, env, p.Description, ts)
+		if err != nil {
+			return stats, fmt.Errorf("upsert discovered project %s: %w", p.ID, err)
+		}
+		stats.ProjectsUpserted++
+	}
+
+	for _, svc := range plan.Services {
+		tier := svc.Tier
+		if tier == "" {
+			tier = "standard"
+		}
+		rollup := svc.RuntimeRollupStatus
+		if rollup == "" {
+			rollup = "unknown"
+		}
+		checkJSON, _ := json.Marshal(svc.EntryCheck)
+		_, err := tx.Exec(ctx, `
+			INSERT INTO business_services (
+				id, project_id, name, summary, tier, runtime_rollup_status,
+				entry_check_json, ops_note, source, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 'discovered', $9, $9)
+			ON CONFLICT (id) DO UPDATE SET
+				project_id = EXCLUDED.project_id,
+				name = EXCLUDED.name,
+				summary = EXCLUDED.summary,
+				runtime_rollup_status = EXCLUDED.runtime_rollup_status,
+				entry_check_json = CASE WHEN EXCLUDED.entry_check_json <> '{}'::jsonb THEN EXCLUDED.entry_check_json ELSE business_services.entry_check_json END,
+				updated_at = EXCLUDED.updated_at
+			WHERE business_services.source = 'discovered'
+		`, svc.ID, svc.ProjectID, svc.Name, svc.Summary, tier, rollup, string(checkJSON), svc.OpsNote, ts)
+		if err != nil {
+			return stats, fmt.Errorf("upsert discovered service %s: %w", svc.ID, err)
+		}
+		stats.ServicesUpserted++
+	}
+
+	for _, inst := range plan.Instances {
+		metaBytes := []byte("{}")
+		if len(inst.ProviderMeta) > 0 {
+			if b, err := json.Marshal(inst.ProviderMeta); err == nil {
+				metaBytes = b
+			}
+		}
+		status := inst.Status
+		if status == "" {
+			status = "unknown"
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO deployment_instances (
+				id, service_id, host_id, runtime_type, target_object_id,
+				process_name, status, version, port, note, managed_by,
+				provider_meta_json, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
+			ON CONFLICT (host_id, runtime_type, target_object_id) DO UPDATE SET
+				service_id = EXCLUDED.service_id,
+				process_name = EXCLUDED.process_name,
+				status = EXCLUDED.status,
+				version = EXCLUDED.version,
+				port = EXCLUDED.port,
+				note = EXCLUDED.note,
+				managed_by = EXCLUDED.managed_by,
+				provider_meta_json = EXCLUDED.provider_meta_json,
+				updated_at = EXCLUDED.updated_at
+		`,
+			inst.ID, inst.ServiceID, hostID, inst.RuntimeType, inst.TargetObjectID,
+			inst.ProcessName, status, inst.Version, inst.Port, inst.Note, inst.ManagedBy,
+			string(metaBytes), ts,
+		)
+		if err != nil {
+			return stats, fmt.Errorf("upsert discovered instance %s (%s): %w", inst.ID, inst.TargetObjectID, err)
+		}
+		stats.InstancesUpserted++
+	}
+
+	// Track actual persisted domain IDs (in case a domain already existed with a different ID).
+	domainIDMap := make(map[string]string, len(plan.Domains))
+	for _, dom := range plan.Domains {
+		nsJSON, _ := json.Marshal(dom.Nameservers)
+		if len(dom.Nameservers) == 0 {
+			nsJSON = []byte("[]")
+		}
+		status := dom.Status
+		if status == "" {
+			status = "active"
+		}
+		var actualID string
+		err := tx.QueryRow(ctx, `
+			INSERT INTO registered_domains (
+				id, domain, registrar, auto_renew, registered_at, expires_at,
+				nameservers_json, dnssec, status, owner_note, source, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, NULL, NULL, $5::jsonb, $6, $7, $8, 'discovered', $9, $9)
+			ON CONFLICT (domain) DO UPDATE SET
+				updated_at = EXCLUDED.updated_at
+			RETURNING id
+		`, dom.ID, dom.Domain, dom.Registrar, dom.AutoRenew, string(nsJSON), dom.DNSSEC, status, dom.OwnerNote, ts).Scan(&actualID)
+		if err != nil {
+			return stats, fmt.Errorf("upsert discovered domain %s: %w", dom.Domain, err)
+		}
+		domainIDMap[dom.ID] = actualID
+		stats.DomainsUpserted++
+	}
+
+	endpointIDMap := make(map[string]string, len(plan.Endpoints))
+	for _, ep := range plan.Endpoints {
+		domID := ep.RegisteredDomainID
+		if mapped, ok := domainIDMap[domID]; ok {
+			domID = mapped
+		}
+		var linkedSvc *string
+		if strings.TrimSpace(ep.LinkedServiceID) != "" {
+			s := strings.TrimSpace(ep.LinkedServiceID)
+			linkedSvc = &s
+			stats.LinkedEndpoints++
+		}
+		var linkedHost *string
+		if strings.TrimSpace(ep.LinkedHostID) != "" {
+			h := strings.TrimSpace(ep.LinkedHostID)
+			linkedHost = &h
+		}
+		var linkedNginx *string
+		if strings.TrimSpace(ep.LinkedNginxSiteID) != "" {
+			n := strings.TrimSpace(ep.LinkedNginxSiteID)
+			linkedNginx = &n
+		}
+		recType := ep.RecordType
+		if recType == "" {
+			recType = "A"
+		}
+
+		var actualEPID string
+		err := tx.QueryRow(ctx, `
+			INSERT INTO hostname_endpoints (
+				id, fqdn, registered_domain_id, record_type, expected_value,
+				linked_service_id, linked_host_id, linked_nginx_site_id,
+				single_point_disclaimer, diagnostic_note, source, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'discovered', $11, $11)
+			ON CONFLICT (fqdn) DO UPDATE SET
+				registered_domain_id = EXCLUDED.registered_domain_id,
+				linked_service_id = COALESCE(EXCLUDED.linked_service_id, hostname_endpoints.linked_service_id),
+				linked_host_id = EXCLUDED.linked_host_id,
+				linked_nginx_site_id = EXCLUDED.linked_nginx_site_id,
+				single_point_disclaimer = EXCLUDED.single_point_disclaimer,
+				diagnostic_note = EXCLUDED.diagnostic_note,
+				updated_at = EXCLUDED.updated_at
+			RETURNING id
+		`,
+			ep.ID, ep.FQDN, domID, recType, ep.ExpectedValue,
+			linkedSvc, linkedHost, linkedNginx,
+			ep.SinglePointDisclaimer, ep.DiagnosticNote, ts,
+		).Scan(&actualEPID)
+		if err != nil {
+			return stats, fmt.Errorf("upsert discovered endpoint %s: %w", ep.FQDN, err)
+		}
+		endpointIDMap[ep.ID] = actualEPID
+		stats.EndpointsUpserted++
+	}
+
+	for _, obs := range plan.Observations {
+		epID := obs.EndpointID
+		if mapped, ok := endpointIDMap[epID]; ok {
+			epID = mapped
+		}
+		tlsStatus := obs.TLSStatus
+		if tlsStatus == "" {
+			tlsStatus = "none"
+		}
+		health := obs.EndpointHealth
+		if health == "" {
+			health = "unknown"
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO endpoint_observations (
+				endpoint_id, observed_value, dns_match, observed_from, observed_at,
+				tls_status, tls_issuer, tls_expires_at, tls_days_left,
+				http_status, http_latency_ms, endpoint_health
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, NULL, $10)
+		`,
+			epID, obs.ObservedValue, obs.DNSMatch, obs.ObservedFrom, obs.ObservedAt.UTC(),
+			tlsStatus, obs.TLSIssuer, obs.TLSDaysLeft, obs.HTTPStatus, health,
+		)
+		if err != nil {
+			return stats, fmt.Errorf("insert endpoint observation %s: %w", epID, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return stats, fmt.Errorf("commit discovery plan: %w", err)
+	}
+	return stats, nil
+}
+
+func marshalOptionalJSON(present bool, v any) (*string, error) {
+	if !present {
+		return nil, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("marshal jsonb: %w", err)
+	}
+	s := string(b)
+	return &s, nil
+}

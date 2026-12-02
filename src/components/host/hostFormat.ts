@@ -9,6 +9,7 @@ export type HostDetailTabId =
   | 'network'
   | 'nginx'
   | 'ssh'
+  | 'bt-panel'
   | 'audit'
 
 export interface HostTabDefinition {
@@ -71,6 +72,13 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     description: 'sshd 安全基线与授权公钥生命周期管理',
   },
   {
+    id: 'bt-panel',
+    label: '宝塔面板',
+    shortLabel: '宝塔',
+    pluginId: 'bt-panel',
+    description: '宝塔面板桥接：站点启停、带备注防火墙、计划任务与托管数据库备份',
+  },
+  {
     id: 'audit',
     label: '操作记录',
     shortLabel: '审计',
@@ -94,6 +102,7 @@ export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
     value === 'network' ||
     value === 'nginx' ||
     value === 'ssh' ||
+    value === 'bt-panel' ||
     value === 'audit'
   ) {
     return value
@@ -112,27 +121,152 @@ export function getTabDefinition(id: HostDetailTabId): HostTabDefinition {
   return HOST_TAB_DEFINITIONS.find((t) => t.id === id) ?? HOST_TAB_DEFINITIONS[0]!
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function parseDateSafe(raw: string | null | undefined): Date | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const direct = new Date(trimmed)
+  if (!Number.isNaN(direct.getTime())) return direct
+  // Fallback for systemd timestamps with uncommon TZ abbrev: "Fri 2026-08-21 07:38:16 EDT"
+  const m = trimmed.match(/(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/)
+  if (m) {
+    const fallback = new Date(`${m[1]}T${m[2]}`)
+    if (!Number.isNaN(fallback.getTime())) return fallback
+  }
+  return null
+}
+
+/** 格式化为浏览器本地完整时间 YYYY-MM-DD HH:mm:ss（用于 title 悬停提示） */
+export function formatFullLocalTime(raw: string | null | undefined): string {
+  if (!raw) return '—'
+  const d = parseDateSafe(raw)
+  if (!d) return raw
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+}
+
+/** 格式化为浏览器本地 MM-DD HH:mm:ss */
 export function formatTimeShort(iso: string | null | undefined): string {
   if (!iso) return '—'
-  // 2026-11-30T08:39:52Z -> 11-30 08:39:52
-  if (iso.length >= 19 && iso.includes('T')) {
-    return `${iso.slice(5, 10)} ${iso.slice(11, 19)}`
-  }
-  return iso
+  const d = parseDateSafe(iso)
+  if (!d) return iso
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
+/** 格式化为浏览器本地 MM-DD HH:mm（紧凑列表用） */
+export function formatLocalDateTimeCompact(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = parseDateSafe(iso)
+  if (!d) return iso
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+/** 格式化为浏览器本地 HH:mm:ss */
 export function formatClockOnly(iso: string | null | undefined): string {
   if (!iso) return '—'
-  if (iso.length >= 19 && iso.includes('T')) {
-    return iso.slice(11, 19)
-  }
-  return iso
+  const d = parseDateSafe(iso)
+  if (!d) return iso
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
+/** 格式化为浏览器本地 YYYY-MM-DD */
 export function formatDateShort(iso: string | null | undefined): string {
   if (!iso) return '—'
-  if (iso.length >= 10) return iso.slice(0, 10)
-  return iso
+  const d = parseDateSafe(iso)
+  if (!d) return iso.length >= 10 ? iso.slice(0, 10) : iso
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+/** 将时间戳格式化为简洁中文持续运行时长（14天 / 5小时 / 12分钟 / 刚刚） */
+export function formatUptimeSince(raw: string | null | undefined): string {
+  if (!raw) return '—'
+  const d = parseDateSafe(raw)
+  if (!d) return '—'
+  const diffSec = Math.floor((Date.now() - d.getTime()) / 1000)
+  if (!Number.isFinite(diffSec) || diffSec < 0) return '刚刚'
+  if (diffSec < 60) return '刚刚'
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时`
+  return `${Math.floor(diffSec / 86400)}天`
+}
+
+/** 将 systemd since（如 "Fri 2026-08-21 07:38:16 EDT"）格式化为本地时间或相对运行时长 */
+export function formatSystemdSince(raw: string | null | undefined): string {
+  if (!raw) return '—'
+  const d = parseDateSafe(raw)
+  if (!d) return raw
+  const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000))
+  const datePart = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  if (diffSec < 3600) {
+    const mins = Math.max(1, Math.floor(diffSec / 60))
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())} (${mins}m)`
+  }
+  if (diffSec < 86400) {
+    const hrs = Math.floor(diffSec / 3600)
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())} (${hrs}h)`
+  }
+  const days = Math.floor(diffSec / 86400)
+  return `${datePart} (${days}天)`
+}
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  register_host: '注册主机',
+  revoke_credential: '吊销探针凭据',
+  plugin_toggle: '切换插件开关',
+  plugin_enable: '启用内置插件',
+  plugin_disable: '停用内置插件',
+  'plugin.enable': '启用内置插件',
+  'plugin.disable': '停用内置插件',
+  docker_restart: '重启 Docker 容器',
+  'docker.restart': '重启 Docker 容器',
+  'docker.container.restart': '重启 Docker 容器',
+  docker_start: '启动 Docker 容器',
+  'docker.start': '启动 Docker 容器',
+  docker_stop: '停止 Docker 容器',
+  'docker.stop': '停止 Docker 容器',
+  docker_update: '拉取更新容器',
+  'docker.update': '拉取更新容器',
+  docker_compose_restart: 'Compose 整组重启',
+  docker_compose_update: 'Compose 整组更新',
+  docker_compose_file_update: '修改 Compose 配置',
+  systemd_restart: '重启 systemd 服务',
+  'systemd.restart': '重启 systemd 服务',
+  systemd_reload: '重载 systemd 服务',
+  'systemd.reload': '重载 systemd 服务',
+  systemd_start: '启动 systemd 服务',
+  'systemd.start': '启动 systemd 服务',
+  systemd_stop: '停止 systemd 服务',
+  'systemd.stop': '停止 systemd 服务',
+  systemd_unit_file_update: '修改 systemd 启动文件',
+  update_systemd_unit_file: '修改 systemd 启动文件',
+  nginx_reload: '校验并重载 Nginx',
+  'nginx.reload': '校验并重载 Nginx',
+  bt_binding_save: '保存宝塔面板绑定',
+  bt_binding_delete: '解除宝塔面板绑定',
+  bt_site_start: '启用宝塔站点',
+  bt_site_stop: '停用宝塔站点',
+  bt_project_start: '启动宝塔项目',
+  bt_project_stop: '停止宝塔项目',
+  bt_project_restart: '重启宝塔项目',
+  bt_firewall_add: '放行宝塔防火墙端口',
+  bt_firewall_del: '删除宝塔防火墙规则',
+  bt_crontab_run: '立即执行宝塔计划任务',
+  bt_crontab_toggle: '切换宝塔计划任务状态',
+  bt_database_backup: '备份宝塔托管数据库',
+  instance_start: '启动部署实例',
+  instance_stop: '停止部署实例',
+  instance_restart: '重启部署实例',
+  host_discover: '从真机发现并同步资产',
+}
+
+/** 将后端英文审计 action code 翻译为易读中文 */
+export function formatAuditAction(action: string | null | undefined): string {
+  if (!action) return '—'
+  const trimmed = action.trim()
+  return AUDIT_ACTION_LABELS[trimmed] ?? AUDIT_ACTION_LABELS[trimmed.toLowerCase()] ?? trimmed
 }
 
 export function formatSampleAge(ageSec: number): string {

@@ -20,6 +20,7 @@ import { Badge, Button, Switch } from '@/components/ui'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
+import { formatAuditAction, formatFullLocalTime, formatTimeShort } from '@/components/host/hostFormat'
 import type { AuditResult, AuditTargetType } from '@/types/domain'
 
 const router = useRouter()
@@ -81,6 +82,7 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   endpoint: '入口',
   plugin: '插件',
   claude: 'Claude',
+  bt_panel: '宝塔面板',
 }
 
 const appearancePlugins = computed(() =>
@@ -105,8 +107,7 @@ const blockedCount = computed(
 )
 
 function formatTimestamp(iso: string): string {
-  if (iso.length < 19) return iso
-  return `${iso.slice(5, 10)} ${iso.slice(11, 19)}`
+  return formatTimeShort(iso)
 }
 
 function goHostAudit(hostId: string) {
@@ -206,7 +207,7 @@ function goHostAudit(hostId: string) {
           <strong class="font-semibold text-ink">
             停用功能插件仅隐藏对应界面入口，停用外观主题插件自动回退至内核默认 shadcn/ui 主题，绝不删除任何历史数据，也不会停止宿主机上的真实服务与探针。
           </strong>
-          开关状态持久化保存在当前浏览器，每次切换实时记入下方审计日志。
+          开关状态持久化保存在 ohpd 控制面数据库，每次切换实时记入下方审计日志。
         </p>
       </div>
 
@@ -389,6 +390,9 @@ function goHostAudit(hostId: string) {
                     <Badge variant="outline" size="xs">
                       {{ plugin.categoryLabel }}
                     </Badge>
+                    <Badge v-if="!plugin.defaultEnabled" variant="muted" size="xs">
+                      默认关闭
+                    </Badge>
                   </div>
                   <p class="text-xs leading-relaxed text-ink-2">
                     {{ plugin.shortDesc }}
@@ -445,6 +449,29 @@ function goHostAudit(hostId: string) {
                     size="xs"
                   >
                     单机页签 · {{ tab }}
+                  </Badge>
+                </template>
+
+                <template v-if="plugin.contributes.runtimeProviders?.length">
+                  <Badge
+                    v-for="rp in plugin.contributes.runtimeProviders"
+                    :key="`rp:${rp}`"
+                    variant="outline"
+                    size="xs"
+                    mono
+                  >
+                    运行时 · {{ rp }}
+                  </Badge>
+                </template>
+
+                <template v-if="plugin.contributes.hostActions?.length">
+                  <Badge
+                    v-for="act in plugin.contributes.hostActions"
+                    :key="`act:${act}`"
+                    variant="outline"
+                    size="xs"
+                  >
+                    操作 · {{ act }}
                   </Badge>
                 </template>
               </div>
@@ -543,7 +570,11 @@ function goHostAudit(hostId: string) {
       </div>
 
       <InkCard seed="global-audit-table" density="crisp" padding="none">
-        <div class="overflow-x-auto">
+        <div v-if="filteredAuditLogs.length === 0" class="p-4 text-xs text-ink-muted">
+          当前筛选条件下暂无内核审计记录。
+        </div>
+
+        <div v-else class="overflow-x-auto">
           <table class="w-full min-w-[760px] border-collapse text-left text-xs">
             <thead>
               <tr
@@ -567,7 +598,10 @@ function goHostAudit(hostId: string) {
                 :key="entry.id"
                 class="align-top transition-colors hover:bg-surface-hover/70"
               >
-                <td class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-muted">
+                <td
+                  class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-muted"
+                  :title="formatFullLocalTime(entry.timestamp)"
+                >
                   {{ formatTimestamp(entry.timestamp) }}
                 </td>
                 <td class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-2">
@@ -576,7 +610,7 @@ function goHostAudit(hostId: string) {
                 <td class="px-3 py-2">
                   <div class="flex flex-wrap items-center gap-1.5">
                     <Badge variant="outline" size="xs">
-                      {{ TARGET_TYPE_LABELS[entry.targetType] }}
+                      {{ TARGET_TYPE_LABELS[entry.targetType] ?? entry.targetType }}
                     </Badge>
                     <span class="font-mono-num text-[11px] font-medium text-ink">
                       {{ entry.targetLabel }}
@@ -594,7 +628,9 @@ function goHostAudit(hostId: string) {
                 </td>
                 <td class="whitespace-nowrap px-3 py-2">
                   <div class="flex items-center gap-1.5">
-                    <span class="font-medium text-ink">{{ entry.action }}</span>
+                    <span class="font-medium text-ink" :title="entry.action">
+                      {{ formatAuditAction(entry.action) }}
+                    </span>
                     <Badge
                       v-if="entry.viaConfirmation"
                       variant="secondary"

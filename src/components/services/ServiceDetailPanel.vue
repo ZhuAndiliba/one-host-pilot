@@ -4,18 +4,23 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Activity,
   ArrowUpRight,
+  Boxes,
   Check,
   ChevronRight,
   Container,
   Globe,
   MessageSquareText,
   NotebookPen,
+  Play,
+  RotateCcw,
   Server,
   ShieldAlert,
+  Square,
   Terminal,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
+import { formatTlsDaysLeft } from '@/components/domains/domainFormat'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
@@ -27,8 +32,10 @@ import {
   getEntrySummaryText,
   getHostShortRegion,
   getInstanceStatusMeta,
+  getManagingPluginId,
   getRollupMeta,
   getRunningRatioText,
+  getRuntimeProviderMeta,
   TIER_LABELS,
 } from './serviceFormat'
 
@@ -49,7 +56,9 @@ const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
 const domainsEnabled = computed(() => pluginStore.isEnabled('domains'))
 
 const rollupMeta = computed(() => getRollupMeta(props.service.runtimeRollupStatus))
-const entryMeta = computed(() => getEntryCheckMeta(props.service.entryCheck.status))
+const entryMeta = computed(() =>
+  getEntryCheckMeta(props.service.entryCheck.status, props.service.entryCheck),
+)
 
 const hasSplitStatusHighlight = computed(
   () => props.service.runtimeRollupStatus === 'degraded' && props.service.entryCheck.status === 'ok',
@@ -94,15 +103,27 @@ function openClaudeForService() {
   })
 }
 
+function isInstancePluginDisabled(inst: DeploymentInstance): boolean {
+  return !pluginStore.isEnabled(getManagingPluginId(inst))
+}
+
 function goToInstanceHost(inst: DeploymentInstance) {
-  const tab = inst.runtimeType === 'docker' ? 'docker' : 'systemd'
+  const provider = getRuntimeProviderMeta(inst)
   router.push({
     path: `/hosts/${inst.hostId}`,
     query: {
-      tab,
+      tab: provider.hostTab,
       focus: inst.targetObjectId,
     },
   })
+}
+
+function triggerInstanceAction(
+  inst: DeploymentInstance,
+  verb: 'start' | 'stop' | 'restart',
+) {
+  if (isInstancePluginDisabled(inst)) return
+  opsStore.requestInstanceAction(inst.hostId, inst, verb)
 }
 
 function goToEndpoint(endpointId: string) {
@@ -306,7 +327,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
                   <div class="font-mono-num truncate text-xs font-medium text-ink">{{ ep.fqdn }}</div>
                   <div class="font-mono-num text-[10px] text-ink-muted">
                     {{ ep.recordType }} · DNS {{ ep.dnsMatch ? '匹配' : '偏差' }} · TLS
-                    {{ ep.tlsDaysLeft !== null ? `${ep.tlsDaysLeft}天` : '缺测' }}
+                    {{ formatTlsDaysLeft(ep.tlsDaysLeft) }}
                   </div>
                 </div>
               </div>
@@ -367,12 +388,14 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
 
               <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-2">
                 <Badge
-                  :variant="inst.runtimeType === 'docker' ? 'default' : 'secondary'"
+                  :variant="getRuntimeProviderMeta(inst).badgeVariant"
                   size="xs"
                 >
                   <Container v-if="inst.runtimeType === 'docker'" class="h-3 w-3" />
+                  <Boxes v-else-if="inst.runtimeType === 'bt-project'" class="h-3 w-3" />
+                  <Globe v-else-if="inst.runtimeType === 'bt-site'" class="h-3 w-3" />
                   <Terminal v-else class="h-3 w-3" />
-                  <span>{{ inst.runtimeType === 'docker' ? 'Docker' : 'systemd' }}</span>
+                  <span>{{ getRuntimeProviderMeta(inst).label }}</span>
                 </Badge>
                 <span class="font-mono-num truncate font-medium text-ink" :title="inst.targetObjectId">
                   {{ inst.targetObjectId }}
@@ -388,17 +411,17 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
           </div>
 
           <div class="grid grid-cols-3 gap-2 rounded-[4px] bg-paper-2/50 px-2 py-1 text-[11px]">
-            <div>
+            <div class="truncate" :title="inst.version">
               <span class="text-ink-muted">版本：</span>
-              <span class="font-mono-num text-ink">{{ inst.version }}</span>
+              <span class="font-mono-num text-ink">{{ inst.version || '—' }}</span>
             </div>
             <div>
               <span class="text-ink-muted">端口：</span>
-              <span class="font-mono-num text-ink">:{{ inst.port }}</span>
+              <span class="font-mono-num text-ink">{{ inst.port > 0 ? `:${inst.port}` : '—' }}</span>
             </div>
-            <div>
+            <div class="truncate" :title="inst.processName">
               <span class="text-ink-muted">进程：</span>
-              <span class="font-mono-num text-ink">{{ inst.processName }}</span>
+              <span class="font-mono-num text-ink">{{ inst.processName || '—' }}</span>
             </div>
           </div>
 
@@ -406,14 +429,75 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
             {{ inst.note }}
           </p>
 
-          <div class="flex items-center justify-between gap-2 border-t border-ink-border-subtle pt-1.5">
-            <span class="font-mono-num text-[10px] text-ink-faint">
-              更新于 {{ formatIsoTime(inst.updatedAt) }}
-            </span>
-            <Button variant="outline" size="xs" @click="goToInstanceHost(inst)">
-              <span>前往主机 {{ inst.runtimeType === 'docker' ? 'Docker' : 'systemd' }}</span>
-              <ArrowUpRight class="h-3 w-3" />
-            </Button>
+          <!-- 优雅降级提示：所属运行时插件停用时保留资产展示但禁用控制操作 -->
+          <div
+            v-if="isInstancePluginDisabled(inst)"
+            class="flex items-center justify-between gap-2 rounded-[4px] border border-dashed border-border bg-muted/40 px-2 py-1 text-[10.5px] text-ink-muted"
+          >
+            <span>插件已停用 · 真实进程未受影响</span>
+            <Badge variant="outline" size="xs" mono>{{ getManagingPluginId(inst) }}</Badge>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-1.5 border-t border-ink-border-subtle pt-1.5">
+            <div class="flex flex-wrap items-center gap-1">
+              <Button
+                variant="outline"
+                size="xs"
+                class="h-6 px-2 text-[11px]"
+                :disabled="isInstancePluginDisabled(inst)"
+                :title="
+                  isInstancePluginDisabled(inst)
+                    ? '插件已停用 · 真实进程未受影响'
+                    : `重启 ${inst.processName || inst.targetObjectId}`
+                "
+                @click="triggerInstanceAction(inst, 'restart')"
+              >
+                <RotateCcw class="h-3 w-3" />
+                重启
+              </Button>
+              <Button
+                v-if="inst.status === 'running'"
+                variant="ghost"
+                size="xs"
+                class="h-6 px-2 text-[11px] text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
+                :disabled="isInstancePluginDisabled(inst)"
+                :title="
+                  isInstancePluginDisabled(inst)
+                    ? '插件已停用 · 真实进程未受影响'
+                    : `停止 ${inst.processName || inst.targetObjectId}`
+                "
+                @click="triggerInstanceAction(inst, 'stop')"
+              >
+                <Square class="h-3 w-3" />
+                停止
+              </Button>
+              <Button
+                v-else
+                variant="outline"
+                size="xs"
+                class="h-6 px-2 text-[11px]"
+                :disabled="isInstancePluginDisabled(inst)"
+                :title="
+                  isInstancePluginDisabled(inst)
+                    ? '插件已停用 · 真实进程未受影响'
+                    : `启动 ${inst.processName || inst.targetObjectId}`
+                "
+                @click="triggerInstanceAction(inst, 'start')"
+              >
+                <Play class="h-3 w-3" />
+                启动
+              </Button>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <span class="font-mono-num hidden text-[10px] text-ink-faint sm:inline">
+                {{ formatIsoTime(inst.updatedAt) }}
+              </span>
+              <Button variant="outline" size="xs" class="h-6 px-2 text-[11px]" @click="goToInstanceHost(inst)">
+                <span>前往{{ getRuntimeProviderMeta(inst).label }}</span>
+                <ArrowUpRight class="h-3 w-3" />
+              </Button>
+            </div>
           </div>
         </div>
       </InkCard>

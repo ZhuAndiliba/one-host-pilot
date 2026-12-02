@@ -1,0 +1,892 @@
+// Package protocol defines the shared wire protocol between ohp-probe and ohpd,
+// as well as the REST API DTOs aligned with src/types/domain.ts.
+//
+// IMPORTANT: This package MUST depend ONLY on the Go standard library so that
+// ohp-probe compiles with zero third-party dependencies.
+package protocol
+
+import "time"
+
+// ============================================================================
+// 1. Constants & Shared Enums
+// ============================================================================
+
+const (
+	HeaderProbeHostID   = "X-Probe-Host-Id"
+	HeaderProbeCredID   = "X-Probe-Cred-Id"
+	HeaderAuthorization = "Authorization"
+)
+
+type ProbeStatus string
+
+const (
+	ProbeStatusOnline       ProbeStatus = "online"
+	ProbeStatusStale        ProbeStatus = "stale"
+	ProbeStatusDisconnected ProbeStatus = "disconnected"
+)
+
+type AnomalySeverity string
+
+const (
+	SeverityCritical AnomalySeverity = "critical"
+	SeverityWarning  AnomalySeverity = "warning"
+	SeverityInfo     AnomalySeverity = "info"
+)
+
+type AuditResult string
+
+const (
+	AuditResultSuccess AuditResult = "success"
+	AuditResultBlocked AuditResult = "blocked"
+	AuditResultFailed  AuditResult = "failed"
+)
+
+type CollectorStatus string
+
+const (
+	CollectorStatusOK          CollectorStatus = "ok"
+	CollectorStatusRestricted  CollectorStatus = "restricted"
+	CollectorStatusUnavailable CollectorStatus = "unavailable"
+	CollectorStatusError       CollectorStatus = "error"
+)
+
+// CollectorState reports whether an individual read-only inventory collector
+// succeeded or was restricted/unavailable so the UI renders 缺测 instead of 0.
+type CollectorState struct {
+	Status CollectorStatus `json:"status"`
+	Reason string          `json:"reason,omitempty"`
+}
+
+// Float64Ptr returns a pointer to v.
+func Float64Ptr(v float64) *float64 { return &v }
+
+// IntPtr returns a pointer to v.
+func IntPtr(v int) *int { return &v }
+
+// StringPtr returns a pointer to v.
+func StringPtr(v string) *string { return &v }
+
+// ============================================================================
+// 2. Probe Wire Protocol (POST /api/v1/probe/report) — snake_case JSON
+// ============================================================================
+
+// ProbeHostMeta carries optional read-only host identification discovered by
+// ohp-probe on the target node.
+type ProbeHostMeta struct {
+	Hostname string `json:"hostname,omitempty"`
+	OS       string `json:"os,omitempty"`
+	Kernel   string `json:"kernel,omitempty"`
+	IP       string `json:"ip,omitempty"`
+}
+
+// ProbeMetrics carries point-in-time host metrics.
+// CRITICAL: Every numeric metric is *float64 WITHOUT omitempty so missing or
+// unreadable metrics serialize explicitly as JSON null (缺测 != 0%).
+type ProbeMetrics struct {
+	CPUPct     *float64 `json:"cpu_pct"`
+	MemUsedGB  *float64 `json:"mem_used_gb"`
+	MemTotalGB *float64 `json:"mem_total_gb"`
+	Load1      *float64 `json:"load1"`
+	DiskMaxPct *float64 `json:"disk_max_pct"`
+	NetRxMbps  *float64 `json:"net_rx_mbps"`
+	NetTxMbps  *float64 `json:"net_tx_mbps"`
+	UptimeDays *float64 `json:"uptime_days"`
+}
+
+// ProbeDisk represents a deduplicated real filesystem mountpoint.
+type ProbeDisk struct {
+	MountPoint string   `json:"mount_point"`
+	Device     string   `json:"device"`
+	FSType     string   `json:"fs_type"`
+	UsedGB     *float64 `json:"used_gb"`
+	TotalGB    *float64 `json:"total_gb"`
+	UsedPct    *float64 `json:"used_pct"`
+	InodePct   *float64 `json:"inode_pct"`
+	Note       string   `json:"note,omitempty"`
+}
+
+// ProbeSystemdUnit represents a read-only systemd service snapshot.
+type ProbeSystemdUnit struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	ActiveState string   `json:"active_state"`
+	SubState    string   `json:"sub_state"`
+	Enabled     bool     `json:"enabled"`
+	PID         *int     `json:"pid"`
+	MemoryMB    *float64 `json:"memory_mb"`
+	Since       string   `json:"since"`
+	RecentLogs  []string `json:"recent_logs,omitempty"`
+}
+
+// ProbeDockerContainer represents a read-only Docker container snapshot.
+type ProbeDockerContainer struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Image          string   `json:"image"`
+	ComposeProject string   `json:"compose_project"`
+	ComposeService string   `json:"compose_service,omitempty"`
+	ComposeWorkdir string   `json:"compose_workdir,omitempty"`
+	State          string   `json:"state"`
+	Health         string   `json:"health"`
+	Ports          []string `json:"ports"`
+	CPUPct         *float64 `json:"cpu_pct"`
+	MemMB          *float64 `json:"mem_mb"`
+	Restarts       int      `json:"restarts"`
+	StartedAt      string   `json:"started_at"`
+	RecentLogs     []string `json:"recent_logs,omitempty"`
+}
+
+// ProbeListeningPort represents a read-only listening socket snapshot.
+type ProbeListeningPort struct {
+	Proto          string `json:"proto"`
+	BindAddr       string `json:"bind_addr"`
+	Port           int    `json:"port"`
+	ProcessName    string `json:"process_name"`
+	PID            *int   `json:"pid"`
+	Exposure       string `json:"exposure"`
+	FirewallAction string `json:"firewall_action"`
+}
+
+// ProbeFirewallRule represents a read-only firewall rule snapshot.
+type ProbeFirewallRule struct {
+	Engine    string `json:"engine"`
+	Direction string `json:"direction"`
+	PortProto string `json:"port_proto"`
+	Source    string `json:"source"`
+	Action    string `json:"action"`
+	Comment   string `json:"comment"`
+	Enabled   bool   `json:"enabled"`
+}
+
+// ProbeNginxSite represents a read-only parsed Nginx site configuration.
+// Status is one of "ok", "warn", "error", or "stopped".
+type ProbeNginxSite struct {
+	Name           string   `json:"name"`
+	ServerNames    []string `json:"server_names"`
+	ListenPorts    []int    `json:"listen_ports"`
+	RootOrUpstream string   `json:"root_or_upstream"`
+	Status         string   `json:"status"`
+	TLSCertDomain  string   `json:"tls_cert_domain,omitempty"`
+	TLSDaysLeft    *int     `json:"tls_days_left"`
+	HTTPCheckCode  *int     `json:"http_check_code"`
+	ConfigPath     string   `json:"config_path,omitempty"`
+	ConfigExcerpt  string   `json:"config_excerpt"`
+}
+
+// ProbeSSHKey represents a read-only authorized public key entry (never private keys).
+type ProbeSSHKey struct {
+	Label       string  `json:"label"`
+	Fingerprint string  `json:"fingerprint"`
+	KeyType     string  `json:"key_type"`
+	Owner       string  `json:"owner"`
+	AddedAt     string  `json:"added_at"`
+	LastUsedAt  *string `json:"last_used_at"`
+	Status      string  `json:"status"`
+}
+
+// ProbeSSHPolicy represents read-only sshd/fail2ban baseline policy.
+type ProbeSSHPolicy struct {
+	Port            int    `json:"port"`
+	PermitRootLogin string `json:"permit_root_login"`
+	PasswordAuth    bool   `json:"password_auth"`
+	PubkeyAuth      bool   `json:"pubkey_auth"`
+	MaxAuthTries    int    `json:"max_auth_tries"`
+	Fail2banEnabled bool   `json:"fail2ban_enabled"`
+	BannedCount     int    `json:"banned_count"`
+}
+
+// ProbeInventory groups all optional read-only host inventory snapshots.
+type ProbeInventory struct {
+	SystemdUnits      []ProbeSystemdUnit        `json:"systemd_units,omitempty"`
+	DockerContainers  []ProbeDockerContainer    `json:"docker_containers,omitempty"`
+	ListeningPorts    []ProbeListeningPort      `json:"listening_ports,omitempty"`
+	FirewallRules     []ProbeFirewallRule       `json:"firewall_rules,omitempty"`
+	NginxSites        []ProbeNginxSite          `json:"nginx_sites,omitempty"`
+	SSHKeys           []ProbeSSHKey             `json:"ssh_keys,omitempty"`
+	SSHPolicy         *ProbeSSHPolicy           `json:"ssh_policy,omitempty"`
+	CollectorStatuses map[string]CollectorState `json:"collector_status,omitempty"`
+}
+
+// ProbeReport is the outbound-only payload sent by ohp-probe to ohpd.
+type ProbeReport struct {
+	HostID        string          `json:"host_id"`
+	CredentialID  string          `json:"credential_id"`
+	ProbeVersion  string          `json:"probe_version"`
+	BootID        string          `json:"boot_id"`
+	Seq           int64           `json:"seq"`
+	CollectedAt   time.Time       `json:"collected_at"`
+	PayloadDigest string          `json:"payload_digest"`
+	HostMeta      *ProbeHostMeta  `json:"host_meta,omitempty"`
+	Metrics       ProbeMetrics    `json:"metrics"`
+	Disks         []ProbeDisk     `json:"disks"`
+	Inventory     *ProbeInventory `json:"inventory,omitempty"`
+}
+
+// ProbeReportResponse contains strictly protocol-level control metadata.
+// Security invariant (Zero Remote Execution): MUST NEVER include command or
+// task execution fields.
+type ProbeReportResponse struct {
+	OK              bool        `json:"ok"`
+	NextIntervalSec int         `json:"next_interval_sec"`
+	ServerTime      time.Time   `json:"server_time"`
+	ProbeStatus     ProbeStatus `json:"probe_status"`
+}
+
+// ============================================================================
+// 3. Control-Plane REST API DTOs (aligned with src/types/domain.ts — camelCase)
+// ============================================================================
+
+type HealthResponse struct {
+	Status     string    `json:"status"`
+	Version    string    `json:"version"`
+	ServerTime time.Time `json:"serverTime"`
+	DBStatus   string    `json:"dbStatus"`
+}
+
+type RegisterHostRequest struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Hostname string `json:"hostname,omitempty"`
+	Region   string `json:"region,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	OS       string `json:"os,omitempty"`
+	Kernel   string `json:"kernel,omitempty"`
+	IP       string `json:"ip,omitempty"`
+	Role     string `json:"role,omitempty"`
+	Actor    string `json:"actor,omitempty"`
+}
+
+type RegisterHostResponse struct {
+	HostID       string `json:"hostId"`
+	Name         string `json:"name"`
+	CredentialID string `json:"credentialId"`
+	Token        string `json:"token"`
+}
+
+type PluginContributions struct {
+	CardSummaries    []string `json:"cardSummaries,omitempty"`
+	NavItems         []string `json:"navItems,omitempty"`
+	HostTabs         []string `json:"hostTabs,omitempty"`
+	HostActions      []string `json:"hostActions,omitempty"`
+	RuntimeProviders []string `json:"runtimeProviders,omitempty"`
+	ServiceActions   []string `json:"serviceActions,omitempty"`
+	ThemeLayers      []string `json:"themeLayers,omitempty"`
+}
+
+type PluginConfig struct {
+	ID                string              `json:"id"`
+	Name              string              `json:"name"`
+	ShortDesc         string              `json:"shortDesc"`
+	Category          string              `json:"category"`
+	CategoryLabel     string              `json:"categoryLabel"`
+	Contributes       PluginContributions `json:"contributes"`
+	DefaultEnabled    bool                `json:"defaultEnabled"`
+	Enabled           bool                `json:"enabled"`
+	DisableImpactNote string              `json:"disableImpactNote"`
+	UpdatedAt         string              `json:"updatedAt,omitempty"`
+}
+
+type PatchPluginRequest struct {
+	Enabled *bool  `json:"enabled"`
+	Actor   string `json:"actor,omitempty"`
+}
+
+type AuditLogEntry struct {
+	ID              string      `json:"id"`
+	Timestamp       string      `json:"timestamp"`
+	Actor           string      `json:"actor"`
+	HostID          string      `json:"hostId,omitempty"`
+	TargetType      string      `json:"targetType"`
+	TargetLabel     string      `json:"targetLabel"`
+	Action          string      `json:"action"`
+	Result          AuditResult `json:"result"`
+	Detail          string      `json:"detail"`
+	ViaConfirmation bool        `json:"viaConfirmation"`
+}
+
+type HostAnomaly struct {
+	ID                        string          `json:"id"`
+	Severity                  AnomalySeverity `json:"severity"`
+	Title                     string          `json:"title"`
+	Brief                     string          `json:"brief"`
+	PluginID                  string          `json:"pluginId"`
+	TargetTab                 string          `json:"targetTab"`
+	TargetObjectID            string          `json:"targetObjectId"`
+	TargetLabel               string          `json:"targetLabel"`
+	DetectedAt                string          `json:"detectedAt"`
+	Acknowledged              bool            `json:"acknowledged,omitempty"`
+	PersistedBeforeDisconnect bool            `json:"persistedBeforeDisconnect,omitempty"`
+}
+
+// ServerMetrics aligns with src/types/domain.ts ServerMetrics.
+// All fields are *float64 without omitempty so missing data is JSON null.
+type ServerMetrics struct {
+	CPUPct     *float64 `json:"cpuPct"`
+	MemUsedGB  *float64 `json:"memUsedGb"`
+	MemTotalGB *float64 `json:"memTotalGb"`
+	Load1      *float64 `json:"load1"`
+	DiskMaxPct *float64 `json:"diskMaxPct"`
+	NetRxMbps  *float64 `json:"netRxMbps"`
+	NetTxMbps  *float64 `json:"netTxMbps"`
+	UptimeDays *float64 `json:"uptimeDays"`
+}
+
+type ServerNode struct {
+	ID                  string        `json:"id"`
+	Name                string        `json:"name"`
+	Hostname            string        `json:"hostname"`
+	Region              string        `json:"region"`
+	Provider            string        `json:"provider"`
+	OS                  string        `json:"os"`
+	Kernel              string        `json:"kernel"`
+	IP                  string        `json:"ip"`
+	Role                string        `json:"role"`
+	ProbeStatus         ProbeStatus   `json:"probeStatus"`
+	LastSampleAt        string        `json:"lastSampleAt"`
+	LastSampleChangedAt string        `json:"lastSampleChangedAt"`
+	IsRepeatedSample    bool          `json:"isRepeatedSample"`
+	SampleAgeSec        int64         `json:"sampleAgeSec"`
+	ProbeVersion        string        `json:"probeVersion"`
+	CredentialID        string        `json:"credentialId"`
+	HostedProjectIDs    []string      `json:"hostedProjectIds"`
+	ProjectCount        int           `json:"projectCount"`
+	Metrics             ServerMetrics `json:"metrics"`
+	Anomalies           []HostAnomaly `json:"anomalies"`
+	ProbeNote           string        `json:"probeNote,omitempty"`
+}
+
+type ProbeSamplePoint struct {
+	At         string   `json:"at"`
+	CPUPct     *float64 `json:"cpuPct"`
+	MemPct     *float64 `json:"memPct"`
+	NetRxMbps  *float64 `json:"netRxMbps"`
+	NetTxMbps  *float64 `json:"netTxMbps"`
+	IsRepeated bool     `json:"isRepeated,omitempty"`
+}
+
+type SystemdUnit struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	ActiveState     string   `json:"activeState"`
+	SubState        string   `json:"subState"`
+	Enabled         bool     `json:"enabled"`
+	PID             *int     `json:"pid"`
+	MemoryMB        *float64 `json:"memoryMb"`
+	Since           string   `json:"since"`
+	RecentLogs      []string `json:"recentLogs"`
+	LinkedServiceID string   `json:"linkedServiceId,omitempty"`
+}
+
+type DiskMount struct {
+	ID                      string   `json:"id"`
+	MountPoint              string   `json:"mountPoint"`
+	Device                  string   `json:"device"`
+	FSType                  string   `json:"fsType"`
+	UsedGB                  *float64 `json:"usedGb"`
+	TotalGB                 *float64 `json:"totalGb"`
+	UsedPct                 *float64 `json:"usedPct"`
+	InodePct                *float64 `json:"inodePct"`
+	IsDeduplicatedRealMount bool     `json:"isDeduplicatedRealMount"`
+	Note                    string   `json:"note,omitempty"`
+}
+
+type DockerContainer struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Image           string   `json:"image"`
+	ComposeProject  string   `json:"composeProject"`
+	ComposeService  string   `json:"composeService,omitempty"`
+	ComposeWorkdir  string   `json:"composeWorkdir,omitempty"`
+	State           string   `json:"state"`
+	Health          string   `json:"health"`
+	Ports           []string `json:"ports"`
+	CPUPct          *float64 `json:"cpuPct"`
+	MemMB           *float64 `json:"memMb"`
+	Restarts        int      `json:"restarts"`
+	StartedAt       string   `json:"startedAt"`
+	RecentLogs      []string `json:"recentLogs"`
+	LinkedServiceID string   `json:"linkedServiceId,omitempty"`
+}
+
+type ListeningPort struct {
+	ID             string `json:"id"`
+	Proto          string `json:"proto"`
+	BindAddr       string `json:"bindAddr"`
+	Port           int    `json:"port"`
+	ProcessName    string `json:"processName"`
+	PID            *int   `json:"pid"`
+	Exposure       string `json:"exposure"`
+	FirewallAction string `json:"firewallAction"`
+}
+
+type FirewallRule struct {
+	ID        string `json:"id"`
+	Engine    string `json:"engine"`
+	Direction string `json:"direction"`
+	PortProto string `json:"portProto"`
+	Source    string `json:"source"`
+	Action    string `json:"action"`
+	Comment   string `json:"comment"`
+	Enabled   bool   `json:"enabled"`
+}
+
+// NginxSite aligns with src/types/domain.ts NginxSite.
+// Status is one of "ok", "warn", "error", or "stopped".
+type NginxSite struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	ServerNames       []string `json:"serverNames"`
+	ListenPorts       []int    `json:"listenPorts"`
+	RootOrUpstream    string   `json:"rootOrUpstream"`
+	Status            string   `json:"status"`
+	TLSCertDomain     string   `json:"tlsCertDomain,omitempty"`
+	TLSDaysLeft       *int     `json:"tlsDaysLeft"`
+	HTTPCheckCode     *int     `json:"httpCheckCode"`
+	LinkedServiceID   string   `json:"linkedServiceId,omitempty"`
+	LinkedEndpointIDs []string `json:"linkedEndpointIds"`
+	ConfigPath        string   `json:"configPath,omitempty"`
+	ConfigExcerpt     string   `json:"configExcerpt"`
+}
+
+type SshKey struct {
+	ID          string  `json:"id"`
+	Label       string  `json:"label"`
+	Fingerprint string  `json:"fingerprint"`
+	KeyType     string  `json:"keyType"`
+	Owner       string  `json:"owner"`
+	AddedAt     string  `json:"addedAt"`
+	LastUsedAt  *string `json:"lastUsedAt"`
+	Status      string  `json:"status"`
+}
+
+type SshPolicy struct {
+	Port            int    `json:"port"`
+	PermitRootLogin string `json:"permitRootLogin"`
+	PasswordAuth    bool   `json:"passwordAuth"`
+	PubkeyAuth      bool   `json:"pubkeyAuth"`
+	MaxAuthTries    int    `json:"maxAuthTries"`
+	Fail2banEnabled bool   `json:"fail2banEnabled"`
+	BannedCount     int    `json:"bannedCount"`
+}
+
+type HostDetailBundle struct {
+	HostID            string                    `json:"hostId"`
+	Host              *ServerNode               `json:"host,omitempty"`
+	SampleHistory     []ProbeSamplePoint        `json:"sampleHistory"`
+	SystemdUnits      []SystemdUnit             `json:"systemdUnits"`
+	Disks             []DiskMount               `json:"disks"`
+	DockerContainers  []DockerContainer         `json:"dockerContainers"`
+	ListeningPorts    []ListeningPort           `json:"listeningPorts"`
+	FirewallRules     []FirewallRule            `json:"firewallRules"`
+	NginxSites        []NginxSite               `json:"nginxSites"`
+	SSHKeys           []SshKey                  `json:"sshKeys"`
+	SSHPolicy         SshPolicy                 `json:"sshPolicy"`
+	CollectorStatuses map[string]CollectorState `json:"collectorStatus,omitempty"`
+	AuditLogs         []AuditLogEntry           `json:"auditLogs,omitempty"`
+}
+
+type HostActionRequest struct {
+	Actor           string `json:"actor,omitempty"`
+	TargetType      string `json:"targetType"`
+	TargetObjectID  string `json:"targetObjectId,omitempty"`
+	TargetLabel     string `json:"targetLabel"`
+	ActionCode      string `json:"actionCode"`
+	Action          string `json:"action,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	ConfirmToken    string `json:"confirmToken,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type HostActionResponse struct {
+	OK         bool          `json:"ok"`
+	Result     AuditResult   `json:"result"`
+	Message    string        `json:"message"`
+	Output     string        `json:"output,omitempty"`
+	BackupPath string        `json:"backupPath,omitempty"`
+	AuditLog   AuditLogEntry `json:"auditLog"`
+}
+
+type SystemdUnitFileResponse struct {
+	HostID    string `json:"hostId"`
+	Unit      string `json:"unit"`
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	Editable  bool   `json:"editable"`
+	BackupDir string `json:"backupDir"`
+}
+
+type UpdateSystemdUnitFileRequest struct {
+	Content         string `json:"content"`
+	DaemonReload    bool   `json:"daemonReload"`
+	RestartUnit     bool   `json:"restartUnit"`
+	Reason          string `json:"reason,omitempty"`
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type UpdateSystemdUnitFileResponse struct {
+	OK         bool          `json:"ok"`
+	Unit       string        `json:"unit"`
+	Path       string        `json:"path"`
+	BackupPath string        `json:"backupPath,omitempty"`
+	Reloaded   bool          `json:"reloaded"`
+	Restarted  bool          `json:"restarted"`
+	Message    string        `json:"message"`
+	Output     string        `json:"output,omitempty"`
+	AuditLog   AuditLogEntry `json:"auditLog"`
+}
+
+type Project struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Code        string `json:"code"`
+	Owner       string `json:"owner"`
+	Environment string `json:"environment"`
+	Description string `json:"description"`
+}
+
+type ServiceEntryCheck struct {
+	Status    string `json:"status"`
+	URL       string `json:"url"`
+	HTTPCode  *int   `json:"httpCode"`
+	LatencyMs *int   `json:"latencyMs"`
+	CheckedAt string `json:"checkedAt"`
+	Note      string `json:"note,omitempty"`
+}
+
+type DeploymentInstance struct {
+	ID             string            `json:"id"`
+	ServiceID      string            `json:"serviceId"`
+	HostID         string            `json:"hostId"`
+	RuntimeType    string            `json:"runtimeType"`
+	TargetObjectID string            `json:"targetObjectId"`
+	ProcessName    string            `json:"processName"`
+	Status         string            `json:"status"`
+	Version        string            `json:"version"`
+	Port           int               `json:"port"`
+	UpdatedAt      string            `json:"updatedAt"`
+	Note           string            `json:"note,omitempty"`
+	ManagedBy      string            `json:"managedBy,omitempty"`
+	ProviderMeta   map[string]string `json:"providerMeta,omitempty"`
+}
+
+type BusinessService struct {
+	ID                  string               `json:"id"`
+	ProjectID           string               `json:"projectId"`
+	Name                string               `json:"name"`
+	Summary             string               `json:"summary"`
+	Tier                string               `json:"tier"`
+	RuntimeRollupStatus string               `json:"runtimeRollupStatus"`
+	EntryCheck          ServiceEntryCheck    `json:"entryCheck"`
+	Instances           []DeploymentInstance `json:"instances"`
+	LinkedEndpointIDs   []string             `json:"linkedEndpointIds"`
+	OpsNote             string               `json:"opsNote,omitempty"`
+}
+
+type RegisteredDomain struct {
+	ID              string   `json:"id"`
+	Domain          string   `json:"domain"`
+	Registrar       string   `json:"registrar"`
+	AutoRenew       bool     `json:"autoRenew"`
+	RegisteredAt    string   `json:"registeredAt"`
+	ExpiresAt       string   `json:"expiresAt"`
+	DaysUntilExpiry int      `json:"daysUntilExpiry"`
+	Nameservers     []string `json:"nameservers"`
+	DNSSEC          bool     `json:"dnssec"`
+	Status          string   `json:"status"`
+	OwnerNote       string   `json:"ownerNote,omitempty"`
+}
+
+type HostnameEndpoint struct {
+	ID                    string  `json:"id"`
+	FQDN                  string  `json:"fqdn"`
+	RegisteredDomainID    string  `json:"registeredDomainId"`
+	RecordType            string  `json:"recordType"`
+	ExpectedValue         string  `json:"expectedValue"`
+	ObservedValue         *string `json:"observedValue"`
+	DNSMatch              bool    `json:"dnsMatch"`
+	ObservedFrom          string  `json:"observedFrom"`
+	ObservedAt            string  `json:"observedAt"`
+	SinglePointDisclaimer string  `json:"singlePointDisclaimer"`
+	TLSStatus             string  `json:"tlsStatus"`
+	TLSIssuer             string  `json:"tlsIssuer"`
+	TLSExpiresAt          *string `json:"tlsExpiresAt"`
+	TLSDaysLeft           *int    `json:"tlsDaysLeft"`
+	HTTPStatus            *int    `json:"httpStatus"`
+	HTTPLatencyMs         *int    `json:"httpLatencyMs"`
+	EndpointHealth        string  `json:"endpointHealth"`
+	DiagnosticNote        string  `json:"diagnosticNote,omitempty"`
+	LinkedServiceID       string  `json:"linkedServiceId,omitempty"`
+	LinkedHostID          string  `json:"linkedHostId,omitempty"`
+	LinkedNginxSiteID     string  `json:"linkedNginxSiteId,omitempty"`
+}
+
+type ServicesPayload struct {
+	Projects []Project         `json:"projects"`
+	Services []BusinessService `json:"services"`
+}
+
+type DomainsPayload struct {
+	Domains   []RegisteredDomain `json:"domains"`
+	Endpoints []HostnameEndpoint `json:"endpoints"`
+}
+
+type ChatScope struct {
+	Type      string `json:"type"`
+	TargetID  string `json:"targetId,omitempty"`
+	Label     string `json:"label"`
+	Sublabel  string `json:"sublabel,omitempty"`
+	RoutePath string `json:"routePath,omitempty"`
+}
+
+type ChatCitation struct {
+	Label string `json:"label"`
+	Route string `json:"route"`
+}
+
+type ChatMessage struct {
+	ID                     string         `json:"id"`
+	Role                   string         `json:"role"`
+	Content                string         `json:"content"`
+	CreatedAt              string         `json:"createdAt"`
+	Citations              []ChatCitation `json:"citations,omitempty"`
+	ReadOnlyGuardTriggered bool           `json:"readOnlyGuardTriggered,omitempty"`
+}
+
+type ChatSession struct {
+	ID        string        `json:"id"`
+	Title     string        `json:"title"`
+	Scope     ChatScope     `json:"scope"`
+	CreatedAt string        `json:"createdAt"`
+	UpdatedAt string        `json:"updatedAt"`
+	Messages  []ChatMessage `json:"messages"`
+}
+
+// ============================================================================
+// 4. Baota Panel Bridge Plugin (bt-panel) DTOs — NEVER expose raw API keys
+// ============================================================================
+
+// BtPanelBinding describes a host's Baota Panel bridge binding state.
+// Security invariant: NEVER include a raw API key field in this struct.
+type BtPanelBinding struct {
+	HostID        string `json:"hostId"`
+	Bound         bool   `json:"bound"`
+	PanelURL      string `json:"panelUrl"`
+	APIKeyMasked  string `json:"apiKeyMasked"`
+	SkipTLSVerify bool   `json:"skipTlsVerify"`
+	BtVersion     string `json:"btVersion"`
+	LastStatus    string `json:"lastStatus"`
+	LastError     string `json:"lastError"`
+	LastCheckedAt string `json:"lastCheckedAt"`
+}
+
+type UpsertBtBindingRequest struct {
+	PanelURL      string `json:"panelUrl"`
+	APIKey        string `json:"apiKey"`
+	SkipTLSVerify bool   `json:"skipTlsVerify"`
+	Actor         string `json:"actor,omitempty"`
+}
+
+type BtTestConnectionRequest struct {
+	PanelURL      string `json:"panelUrl,omitempty"`
+	APIKey        string `json:"apiKey,omitempty"`
+	SkipTLSVerify *bool  `json:"skipTlsVerify,omitempty"`
+}
+
+type BtTestConnectionResponse struct {
+	OK        bool   `json:"ok"`
+	BtVersion string `json:"btVersion"`
+	System    string `json:"system"`
+	Message   string `json:"message"`
+	CheckedAt string `json:"checkedAt"`
+}
+
+type BtSystemInfo struct {
+	System        string   `json:"system"`
+	Version       string   `json:"version"`
+	MemTotalMB    *float64 `json:"memTotalMb"`
+	MemRealUsedMB *float64 `json:"memRealUsedMb"`
+}
+
+type BtSite struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Status      string `json:"status"`
+	PS          string `json:"ps"`
+	Addtime     string `json:"addtime"`
+	Edate       string `json:"edate"`
+	ProjectType string `json:"projectType"`
+}
+
+type BtFirewallRule struct {
+	ID       int    `json:"id"`
+	Port     string `json:"port"`
+	Protocol string `json:"protocol,omitempty"`
+	Types    string `json:"types,omitempty"`
+	Source   string `json:"source,omitempty"`
+	PS       string `json:"ps"`
+	Addtime  string `json:"addtime"`
+	Status   string `json:"status"`
+}
+
+type BtCrontab struct {
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Cycle   string `json:"cycle"`
+	Status  string `json:"status"`
+	Addtime string `json:"addtime"`
+	Echo    string `json:"echo"`
+}
+
+type BtDatabase struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	Username    string `json:"username"`
+	Type        string `json:"type"`
+	PS          string `json:"ps"`
+	Addtime     string `json:"addtime"`
+	BackupCount int    `json:"backupCount"`
+}
+
+type BtProject struct {
+	ID          int      `json:"id"`
+	Name        string   `json:"name"`
+	ProjectType string   `json:"projectType"`
+	Path        string   `json:"path"`
+	RunStatus   string   `json:"runStatus"`
+	Port        string   `json:"port"`
+	RunCmd      string   `json:"runCmd"`
+	Domains     []string `json:"domains"`
+	PS          string   `json:"ps"`
+	Addtime     string   `json:"addtime"`
+}
+
+type BtProjectLogsResponse struct {
+	HostID      string   `json:"hostId"`
+	Project     string   `json:"project"`
+	ProjectType string   `json:"projectType"`
+	Tail        int      `json:"tail"`
+	Lines       []string `json:"lines"`
+	FetchedAt   string   `json:"fetchedAt"`
+}
+
+type BtPanelOverview struct {
+	Binding       BtPanelBinding   `json:"binding"`
+	System        *BtSystemInfo    `json:"system"`
+	Sites         []BtSite         `json:"sites"`
+	Projects      []BtProject      `json:"projects"`
+	FirewallRules []BtFirewallRule `json:"firewallRules"`
+	Crontabs      []BtCrontab      `json:"crontabs"`
+	Databases     []BtDatabase     `json:"databases"`
+	FetchedAt     string           `json:"fetchedAt"`
+	Warnings      []string         `json:"warnings"`
+}
+
+type BtPanelActionRequest struct {
+	Action          string            `json:"action"`
+	TargetID        string            `json:"targetId,omitempty"`
+	TargetLabel     string            `json:"targetLabel"`
+	Params          map[string]string `json:"params,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
+	Actor           string            `json:"actor,omitempty"`
+	ViaConfirmation bool              `json:"viaConfirmation"`
+}
+
+type BtPanelActionResponse struct {
+	OK       bool          `json:"ok"`
+	Result   AuditResult   `json:"result"`
+	Message  string        `json:"message"`
+	Output   string        `json:"output,omitempty"`
+	AuditLog AuditLogEntry `json:"auditLog"`
+}
+
+// ============================================================================
+// 5. Docker Plugin V2 DTOs (Logs, Safe Inspect Summary, Compose File Editor)
+// ============================================================================
+
+type DockerLogsResponse struct {
+	HostID    string   `json:"hostId"`
+	Container string   `json:"container"`
+	Tail      int      `json:"tail"`
+	Lines     []string `json:"lines"`
+	FetchedAt string   `json:"fetchedAt"`
+}
+
+type DockerMount struct {
+	Type        string `json:"type"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	RW          bool   `json:"rw"`
+}
+
+// DockerInspectSummary returns read-only container diagnostics.
+// Security invariant: EnvKeys MUST contain strictly environment variable key
+// names only — NEVER raw secret/env values.
+type DockerInspectSummary struct {
+	HostID             string        `json:"hostId"`
+	Container          string        `json:"container"`
+	ID                 string        `json:"id"`
+	Image              string        `json:"image"`
+	State              string        `json:"state"`
+	Status             string        `json:"status"`
+	StartedAt          string        `json:"startedAt"`
+	RestartCount       int           `json:"restartCount"`
+	RestartPolicy      string        `json:"restartPolicy"`
+	Networks           []string      `json:"networks"`
+	Ports              []string      `json:"ports"`
+	Mounts             []DockerMount `json:"mounts"`
+	EnvKeys            []string      `json:"envKeys"`
+	ComposeProject     string        `json:"composeProject,omitempty"`
+	ComposeService     string        `json:"composeService,omitempty"`
+	ComposeWorkdir     string        `json:"composeWorkdir,omitempty"`
+	ComposeConfigFiles []string      `json:"composeConfigFiles"`
+}
+
+type ComposeFileResponse struct {
+	HostID    string `json:"hostId"`
+	Project   string `json:"project"`
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	Editable  bool   `json:"editable"`
+	BackupDir string `json:"backupDir"`
+}
+
+type UpdateComposeFileRequest struct {
+	Content         string `json:"content"`
+	ApplyUp         bool   `json:"applyUp"`
+	Reason          string `json:"reason,omitempty"`
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type UpdateComposeFileResponse struct {
+	OK         bool          `json:"ok"`
+	Project    string        `json:"project"`
+	Path       string        `json:"path"`
+	BackupPath string        `json:"backupPath,omitempty"`
+	Applied    bool          `json:"applied"`
+	Message    string        `json:"message"`
+	Output     string        `json:"output,omitempty"`
+	AuditLog   AuditLogEntry `json:"auditLog"`
+}
+
+// ============================================================================
+// 6. Real-Host Asset Discovery DTOs
+// ============================================================================
+
+type DiscoverySyncResponse struct {
+	OK                bool          `json:"ok"`
+	HostID            string        `json:"hostId"`
+	ProjectsUpserted  int           `json:"projectsUpserted"`
+	ServicesUpserted  int           `json:"servicesUpserted"`
+	InstancesUpserted int           `json:"instancesUpserted"`
+	DomainsUpserted   int           `json:"domainsUpserted"`
+	EndpointsUpserted int           `json:"endpointsUpserted"`
+	LinkedEndpoints   int           `json:"linkedEndpoints"`
+	Warnings          []string      `json:"warnings"`
+	SyncedAt          string        `json:"syncedAt"`
+	AuditLog          AuditLogEntry `json:"auditLog"`
+}

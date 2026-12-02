@@ -9,7 +9,7 @@ import {
   CheckCircle2,
   Clock,
   FolderKanban,
-  RotateCcw,
+  RefreshCw,
   Search,
   WifiOff,
 } from 'lucide-vue-next'
@@ -20,6 +20,7 @@ import PluginDisabledNotice from '@/components/kernel/PluginDisabledNotice.vue'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
+import { formatClockOnly, formatFullLocalTime } from '@/components/host/hostFormat'
 import type { HostAnomaly, ProbeStatus, ServerNode } from '@/types/domain'
 
 const router = useRouter()
@@ -98,7 +99,7 @@ function getMemPercent(srv: ServerNode): number | null {
 function getMemSecondary(srv: ServerNode): string | null {
   const { memUsedGb, memTotalGb } = srv.metrics
   if (memUsedGb === null || memTotalGb === null) return null
-  return `${memUsedGb.toFixed(1)}/${memTotalGb}G`
+  return `${memUsedGb.toFixed(1)}/${memTotalGb.toFixed(1)}G`
 }
 
 function getPrimaryAnomaly(srv: ServerNode): HostAnomaly | undefined {
@@ -111,9 +112,18 @@ function getPrimaryAnomaly(srv: ServerNode): HostAnomaly | undefined {
   return [...srv.anomalies].sort((a, b) => weight[b.severity] - weight[a.severity])[0]
 }
 
+const isCompactFleet = computed(() => opsStore.servers.value.length <= 2)
+const isSingleHost = computed(() => opsStore.servers.value.length <= 1)
+
+const serverGridClass = computed(() => {
+  const count = filteredServers.value.length
+  if (count <= 1) return 'grid grid-cols-1 gap-3 max-w-2xl'
+  if (count === 2) return 'grid grid-cols-1 gap-3 md:grid-cols-2 max-w-5xl'
+  return 'grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3'
+})
+
 function formatClock(iso: string): string {
-  // Display UTC/ISO HH:MM:SS consistently with deterministic mock timestamps
-  return iso.length >= 19 ? iso.slice(11, 19) : iso
+  return formatClockOnly(iso)
 }
 
 function formatAgeLabel(ageSec: number): string {
@@ -153,14 +163,15 @@ function clearFilters() {
   onlyAbnormal.value = false
 }
 
-function handleResetDemo() {
-  opsStore.resetDemoState()
+function handleRefresh() {
+  void pluginStore.hydratePlugins()
+  void opsStore.refreshAll()
 }
 </script>
 
 <template>
   <div class="space-y-3">
-    <!-- Compact Filter & Status Toolbar -->
+    <!-- Compact Filter & Status Toolbar (collapses cleanly when <= 2 hosts) -->
     <InkCard
       as="section"
       seed="servers-filter-bar"
@@ -169,145 +180,277 @@ function handleResetDemo() {
       aria-label="服务器筛选栏"
     >
       <div class="flex flex-col gap-2 px-1 py-0.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <!-- Probe status quick filter pills -->
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
-              :class="
-                selectedProbeStatus === 'all'
-                  ? isLooseleaf
-                    ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
-                    : 'border-primary bg-primary text-primary-foreground shadow-xs'
-                  : 'border-border bg-secondary/70 text-ink-2 hover:bg-surface-hover hover:text-ink'
-              "
-              @click="selectedProbeStatus = 'all'"
+        <!-- Single compact row when 1 host -->
+        <div v-if="isSingleHost" class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2 text-xs text-ink-2">
+            <span class="font-medium text-ink">受管主机</span>
+            <Badge variant="secondary" size="xs" mono>
+              {{ opsStore.summaryStats.value.onlineServers }}/{{ opsStore.summaryStats.value.totalServers }} 在线
+            </Badge>
+            <Badge
+              v-if="opsStore.summaryStats.value.staleServers > 0"
+              variant="stale"
+              size="xs"
+              mono
             >
-              <span>全部节点</span>
-              <span class="font-mono-num text-[11px]">{{ opsStore.summaryStats.value.totalServers }}</span>
-            </button>
+              旧样本 {{ opsStore.summaryStats.value.staleServers }}
+            </Badge>
+            <Badge
+              v-if="opsStore.summaryStats.value.disconnectedServers > 0"
+              variant="danger"
+              size="xs"
+              mono
+            >
+              断联 {{ opsStore.summaryStats.value.disconnectedServers }}
+            </Badge>
+            <Badge
+              v-if="opsStore.summaryStats.value.totalAnomalies > 0"
+              variant="warn"
+              size="xs"
+              mono
+            >
+              {{ opsStore.summaryStats.value.totalAnomalies }} 项异常
+            </Badge>
+          </div>
 
-            <button
-              type="button"
-              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[5px] border px-2 text-xs font-medium transition-all"
-              :class="
-                selectedProbeStatus === 'online'
-                  ? 'll-ink-shadow-sm border-[1.5px] border-[var(--ll-ok-border)] bg-status-ok-bg font-semibold text-status-ok'
-                  : 'border-[var(--ll-border-subtle)] bg-paper-2/70 text-ink-2 hover:border-[var(--ll-border)] hover:bg-surface-hover'
-              "
-              @click="selectedProbeStatus = selectedProbeStatus === 'online' ? 'all' : 'online'"
+          <div class="flex items-center gap-2">
+            <span
+              v-if="opsStore.dataMode.value === 'error'"
+              class="text-[11px] font-medium text-status-danger"
             >
-              <span class="h-1.5 w-1.5 rounded-full bg-status-ok" aria-hidden="true" />
-              <span>在线</span>
-              <span class="font-mono-num text-[11px]">{{ opsStore.summaryStats.value.onlineServers }}</span>
-            </button>
-
-            <button
-              type="button"
-              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[5px] border px-2 text-xs font-medium transition-all"
-              :class="
-                selectedProbeStatus === 'stale'
-                  ? 'll-ink-shadow-sm border-[1.5px] border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg font-semibold text-status-stale'
-                  : 'border-[var(--ll-border-subtle)] bg-paper-2/70 text-ink-2 hover:border-[var(--ll-border)] hover:bg-surface-hover'
-              "
-              @click="selectedProbeStatus = selectedProbeStatus === 'stale' ? 'all' : 'stale'"
+              ohpd 连接异常
+            </span>
+            <span
+              v-else-if="opsStore.lastSyncedAt.value"
+              class="font-mono-num hidden text-[11px] text-ink-muted sm:inline"
+              :title="formatFullLocalTime(opsStore.lastSyncedAt.value)"
             >
-              <span
-                class="h-2 w-2 rounded-full border border-dashed border-status-stale"
-                aria-hidden="true"
+              同步 {{ formatClock(opsStore.lastSyncedAt.value) }}
+            </span>
+            <Button
+              variant="outline"
+              size="xs"
+              :disabled="opsStore.isRefreshing.value"
+              title="从 ohpd 控制面立即刷新实时主机数据"
+              @click="handleRefresh"
+            >
+              <RefreshCw
+                class="h-3 w-3"
+                :class="opsStore.isRefreshing.value ? 'animate-spin' : ''"
               />
-              <span>旧样本</span>
-              <span class="font-mono-num text-[11px]">{{ opsStore.summaryStats.value.staleServers }}</span>
-            </button>
+              <span>刷新</span>
+            </Button>
+          </div>
+        </div>
 
-            <button
-              type="button"
-              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[5px] border px-2 text-xs font-medium transition-all"
-              :class="
-                selectedProbeStatus === 'disconnected'
-                  ? 'll-ink-shadow-sm border-[1.5px] border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
-                  : 'border-[var(--ll-border-subtle)] bg-paper-2/70 text-ink-2 hover:border-[var(--ll-border)] hover:bg-surface-hover'
-              "
-              @click="
-                selectedProbeStatus =
-                  selectedProbeStatus === 'disconnected' ? 'all' : 'disconnected'
-              "
-            >
+        <!-- Multi-host toolbar (compact single row for 2 hosts, 2 rows for >= 3 hosts) -->
+        <template v-else>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <!-- Probe status quick filter pills -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
+                :class="
+                  selectedProbeStatus === 'all'
+                    ? isLooseleaf
+                      ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
+                      : 'border-primary bg-primary text-primary-foreground shadow-xs'
+                    : 'border-border bg-secondary/70 text-ink-2 hover:bg-surface-hover hover:text-ink'
+                "
+                @click="selectedProbeStatus = 'all'"
+              >
+                <span>全部节点</span>
+                <span class="font-mono-num text-[11px]">{{ opsStore.summaryStats.value.totalServers }}</span>
+              </button>
+
+              <button
+                type="button"
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
+                :class="
+                  selectedProbeStatus === 'online'
+                    ? 'border-[var(--ll-ok-border)] bg-status-ok-bg font-semibold text-status-ok'
+                    : 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
+                "
+                @click="selectedProbeStatus = selectedProbeStatus === 'online' ? 'all' : 'online'"
+              >
+                <span class="h-1.5 w-1.5 rounded-full bg-status-ok" aria-hidden="true" />
+                <span>在线</span>
+                <span class="font-mono-num text-[11px]">{{ opsStore.summaryStats.value.onlineServers }}</span>
+              </button>
+
+              <button
+                type="button"
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
+                :class="
+                  selectedProbeStatus === 'stale'
+                    ? 'border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg font-semibold text-status-stale'
+                    : 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
+                "
+                @click="selectedProbeStatus = selectedProbeStatus === 'stale' ? 'all' : 'stale'"
+              >
+                <span
+                  class="h-2 w-2 rounded-full border border-dashed border-status-stale"
+                  aria-hidden="true"
+                />
+                <span>旧样本</span>
+                <span class="font-mono-num text-[11px]">{{ opsStore.summaryStats.value.staleServers }}</span>
+              </button>
+
+              <button
+                type="button"
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
+                :class="
+                  selectedProbeStatus === 'disconnected'
+                    ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
+                    : 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
+                "
+                @click="
+                  selectedProbeStatus =
+                    selectedProbeStatus === 'disconnected' ? 'all' : 'disconnected'
+                "
+              >
+                <span
+                  class="h-1.5 w-1.5 rounded-full border border-status-muted"
+                  aria-hidden="true"
+                />
+                <span>断联</span>
+                <span class="font-mono-num text-[11px]">
+                  {{ opsStore.summaryStats.value.disconnectedServers }}
+                </span>
+              </button>
+            </div>
+
+            <!-- Right action: manual refresh from live ohpd -->
+            <div class="flex items-center gap-2">
               <span
-                class="h-1.5 w-1.5 rounded-full border-[1.5px] border-status-muted"
-                aria-hidden="true"
-              />
-              <span>断联</span>
-              <span class="font-mono-num text-[11px]">
-                {{ opsStore.summaryStats.value.disconnectedServers }}
+                v-if="opsStore.dataMode.value === 'error'"
+                class="text-[11px] font-medium text-status-danger"
+              >
+                ohpd 连接异常
               </span>
+              <span
+                v-else-if="opsStore.lastSyncedAt.value"
+                class="font-mono-num hidden text-[11px] text-ink-muted sm:inline"
+                :title="formatFullLocalTime(opsStore.lastSyncedAt.value)"
+              >
+                同步 {{ formatClock(opsStore.lastSyncedAt.value) }}
+              </span>
+              <Button
+                variant="outline"
+                size="xs"
+                :disabled="opsStore.isRefreshing.value"
+                title="从 ohpd 控制面立即刷新实时主机数据"
+                @click="handleRefresh"
+              >
+                <RefreshCw
+                  class="h-3 w-3"
+                  :class="opsStore.isRefreshing.value ? 'animate-spin' : ''"
+                />
+                <span>刷新</span>
+              </Button>
+            </div>
+          </div>
+
+          <!-- Second compact row: search, region, abnormal toggle (only shown when >= 3 hosts) -->
+          <div v-if="!isCompactFleet" class="flex flex-wrap items-center gap-2">
+            <div class="relative min-w-[200px] flex-1 sm:max-w-[280px]">
+              <Search
+                class="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint"
+                aria-hidden="true"
+              />
+              <Input
+                v-model="searchQuery"
+                size="sm"
+                placeholder="搜索主机名 / ID / IP / 地域 / 系统…"
+                class="pl-7"
+              />
+            </div>
+
+            <select
+              v-model="selectedRegion"
+              aria-label="按地域筛选"
+              :class="
+                isLooseleaf
+                  ? 'll-ink-shadow-sm h-7 cursor-pointer rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2 text-xs text-ink focus:border-[var(--ll-marker)] focus:outline-none'
+                  : 'h-7 cursor-pointer rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-ring focus:outline-none'
+              "
+            >
+              <option value="all">全部地域 ({{ regions.length }})</option>
+              <option v-for="reg in regions" :key="reg" :value="reg">
+                {{ reg }}
+              </option>
+            </select>
+
+            <button
+              type="button"
+              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors"
+              :class="
+                onlyAbnormal
+                  ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
+                  : 'border-border bg-card text-ink-2 hover:bg-surface-hover'
+              "
+              @click="onlyAbnormal = !onlyAbnormal"
+            >
+              <AlertTriangle class="h-3 w-3" aria-hidden="true" />
+              <span>仅看异常主机</span>
+              <span class="font-mono-num text-[11px]">({{ abnormalHostCount }})</span>
             </button>
+
+            <span class="font-mono-num ml-auto text-[11px] text-ink-muted">
+              显示 {{ filteredServers.length }} / {{ opsStore.servers.value.length }} 台
+            </span>
           </div>
-
-          <!-- Right action: reset mock dataset -->
-          <Button
-            variant="outline"
-            size="xs"
-            title="将所有主机状态、异常、服务与审计记录重置为初始原型数据"
-            @click="handleResetDemo"
-          >
-            <RotateCcw class="h-3 w-3" />
-            <span>重置原型数据</span>
-          </Button>
-        </div>
-
-        <!-- Second compact row: search, region, abnormal toggle -->
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="relative min-w-[200px] flex-1 sm:max-w-[280px]">
-            <Search
-              class="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint"
-              aria-hidden="true"
-            />
-            <Input
-              v-model="searchQuery"
-              size="sm"
-              placeholder="搜索主机名 / ID / IP / 地域 / 系统…"
-              class="pl-7"
-            />
-          </div>
-
-          <select
-            v-model="selectedRegion"
-            aria-label="按地域筛选"
-            class="ll-ink-shadow-sm h-7 cursor-pointer rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2 text-xs text-ink focus:border-[var(--ll-marker)] focus:outline-none"
-          >
-            <option value="all">全部地域 ({{ regions.length }})</option>
-            <option v-for="reg in regions" :key="reg" :value="reg">
-              {{ reg }}
-            </option>
-          </select>
-
-          <button
-            type="button"
-            class="ll-ink-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--ll-radius)] border-[1.5px] px-2.5 text-xs font-medium"
-            :class="
-              onlyAbnormal
-                ? 'll-ink-shadow-sm border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
-                : 'border-[var(--ll-border)] bg-surface text-ink-2 hover:bg-surface-hover'
-            "
-            @click="onlyAbnormal = !onlyAbnormal"
-          >
-            <AlertTriangle class="h-3 w-3" aria-hidden="true" />
-            <span>仅看异常主机</span>
-            <span class="font-mono-num text-[11px]">({{ abnormalHostCount }})</span>
-          </button>
-
-          <span class="font-mono-num ml-auto text-[11px] text-ink-muted">
-            显示 {{ filteredServers.length }} / {{ opsStore.servers.value.length }} 台
-          </span>
-        </div>
+        </template>
       </div>
     </InkCard>
 
-    <!-- Empty filter result -->
+    <!-- Loading / Error / Empty states -->
     <InkCard
-      v-if="filteredServers.length === 0"
+      v-if="!opsStore.hasInitialized.value && opsStore.isLoading.value"
+      seed="servers-loading"
+      status="muted"
+      density="crisp"
+      padding="md"
+      class="text-center"
+    >
+      <p class="font-hand text-sm font-semibold text-ink">正在从 ohpd 加载实时主机数据…</p>
+    </InkCard>
+
+    <InkCard
+      v-else-if="opsStore.servers.value.length === 0 && opsStore.dataMode.value === 'error'"
+      seed="servers-api-error"
+      status="danger"
+      density="crisp"
+      padding="md"
+      class="text-center"
+    >
+      <p class="font-hand text-sm font-semibold text-status-danger">无法连接 ohpd 控制面</p>
+      <p v-if="opsStore.apiError.value" class="mt-1 font-mono-num text-xs text-ink-muted">
+        {{ opsStore.apiError.value }}
+      </p>
+      <Button variant="outline" size="xs" class="mt-2.5" @click="handleRefresh">
+        <RefreshCw class="h-3 w-3" />
+        重试连接
+      </Button>
+    </InkCard>
+
+    <InkCard
+      v-else-if="opsStore.servers.value.length === 0"
+      seed="servers-empty-live"
+      status="muted"
+      density="crisp"
+      padding="md"
+      class="text-center"
+    >
+      <p class="font-hand text-sm font-semibold text-ink">当前暂无已注册主机</p>
+      <p class="mt-1 text-xs text-ink-muted">
+        请使用 ohpd register-host 注册宿主机并启动 ohp-probe 只读探针上报。
+      </p>
+    </InkCard>
+
+    <InkCard
+      v-else-if="filteredServers.length === 0"
       seed="servers-empty"
       status="muted"
       density="crisp"
@@ -320,11 +463,11 @@ function handleResetDemo() {
       </Button>
     </InkCard>
 
-    <!-- Compact Multi-Column Server Grid (Nezha-style high-density scan) -->
+    <!-- Compact Multi-Column Server Grid (scales cleanly from 1 host to fleet) -->
     <section
       v-else
       aria-label="服务器列表"
-      class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+      :class="serverGridClass"
     >
       <InkCard
         v-for="srv in filteredServers"
@@ -482,42 +625,58 @@ function handleResetDemo() {
 
           <InkDivider :seed="`srv-div:${srv.id}`" tone="subtle" />
 
-          <!-- ④ 采样时间（严格区分最近采样 vs 样本变化时间） -->
+          <!-- ④ 采样时间（在线单行显示；仅 stale / disconnected 展开最近收到 vs 内容变化） -->
           <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-ink-muted">
-            <div class="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span class="inline-flex items-center gap-1" title="ohpd 最近一次收到探针回报时间">
-                <Clock class="h-3 w-3 shrink-0" aria-hidden="true" />
-                采样 {{ formatClock(srv.lastSampleAt) }}
+            <template v-if="srv.probeStatus === 'online' && !isStaleSample(srv)">
+              <span
+                class="font-mono-num inline-flex items-center gap-1.5 text-ink-muted"
+                :title="`最近采样：${formatFullLocalTime(srv.lastSampleAt)}`"
+              >
+                <span class="h-1.5 w-1.5 rounded-full bg-status-ok" aria-hidden="true" />
+                <span>在线 · {{ formatAgeLabel(srv.sampleAgeSec) }}</span>
               </span>
               <span
-                title="采样内容实际发生变化的最后时刻"
-                :class="
-                  isStaleSample(srv)
-                    ? 'font-medium text-status-stale'
-                    : srv.probeStatus === 'disconnected'
-                      ? 'font-medium text-status-danger'
-                      : ''
-                "
+                class="font-mono-num text-[10.5px] text-ink-faint"
+                :title="formatFullLocalTime(srv.lastSampleAt)"
               >
-                变化 {{ formatClock(srv.lastSampleChangedAt) }}
+                {{ formatClock(srv.lastSampleAt) }}
               </span>
-            </div>
+            </template>
 
-            <span
-              v-if="isStaleSample(srv)"
-              class="font-mono-num text-[10px] font-medium text-status-stale"
-            >
-              停滞 {{ formatAgeLabel(srv.sampleAgeSec) }}
-            </span>
-            <span
-              v-else-if="srv.probeStatus === 'disconnected'"
-              class="font-mono-num text-[10px] font-medium text-status-danger"
-            >
-              失联 {{ formatAgeLabel(srv.sampleAgeSec) }}
-            </span>
-            <span v-else class="font-mono-num text-[10px] text-ink-faint">
-              {{ formatAgeLabel(srv.sampleAgeSec) }}
-            </span>
+            <template v-else>
+              <div class="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span
+                  class="inline-flex items-center gap-1"
+                  :title="`ohpd 最近收到探针回报：${formatFullLocalTime(srv.lastSampleAt)}`"
+                >
+                  <Clock class="h-3 w-3 shrink-0" aria-hidden="true" />
+                  收到 {{ formatClock(srv.lastSampleAt) }}
+                </span>
+                <span
+                  :title="`采样内容最后变更：${formatFullLocalTime(srv.lastSampleChangedAt)}`"
+                  :class="
+                    isStaleSample(srv)
+                      ? 'font-medium text-status-stale'
+                      : 'font-medium text-status-danger'
+                  "
+                >
+                  变化 {{ formatClock(srv.lastSampleChangedAt) }}
+                </span>
+              </div>
+
+              <span
+                v-if="isStaleSample(srv)"
+                class="font-mono-num text-[10px] font-medium text-status-stale"
+              >
+                停滞 {{ formatAgeLabel(srv.sampleAgeSec) }}
+              </span>
+              <span
+                v-else
+                class="font-mono-num text-[10px] font-medium text-status-danger"
+              >
+                失联 {{ formatAgeLabel(srv.sampleAgeSec) }}
+              </span>
+            </template>
           </div>
 
           <!-- ⑤ 首要异常（点击直达目标对象，绝不让用户从概览重新找） -->
@@ -594,15 +753,17 @@ function handleResetDemo() {
           </div>
         </div>
 
-        <!-- ⑥ 承载项目数（仅放数字，具体项目进入单机详情查看） -->
+        <!-- ⑥ 承载项目数 / 快捷进入提示 -->
         <template #footer>
           <div class="flex items-center justify-between gap-2 text-[11px]">
-            <span class="inline-flex items-center gap-1.5 text-ink-2">
+            <span v-if="srv.hostedProjectIds.length > 0" class="inline-flex items-center gap-1.5 text-ink-2">
               <FolderKanban class="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-              <span v-if="srv.hostedProjectIds.length > 0">
+              <span>
                 承载 <strong class="font-mono-num font-semibold text-ink">{{ srv.hostedProjectIds.length }}</strong> 个项目
               </span>
-              <span v-else class="text-ink-muted">承载 <span class="font-mono-num">0</span> 个项目</span>
+            </span>
+            <span v-else class="text-ink-muted">
+              点击查看监控、容器与服务
             </span>
 
             <span class="font-hand inline-flex items-center gap-0.5 text-[12px] font-semibold text-[var(--ll-marker)]">

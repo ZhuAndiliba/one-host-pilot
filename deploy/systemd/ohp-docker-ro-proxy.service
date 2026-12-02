@@ -1,0 +1,38 @@
+[Unit]
+Description=One-Host Pilot Read-Only Docker Unix Socket Proxy (ohp-docker-ro-proxy)
+Documentation=https://github.com/one-host-pilot/one-host-pilot
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=root
+Group=ohp-probe
+RuntimeDirectory=ohp
+RuntimeDirectoryMode=0750
+ExecStart=/usr/local/bin/ohp-docker-ro-proxy --listen /run/ohp/docker-ro.sock --upstream /var/run/docker.sock --group ohp-probe --mode 0660
+Restart=always
+RestartSec=3s
+
+# Minimal hardening (Unix-socket only, no TCP/UDP, read-only filesystem except /run/ohp)
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/run/ohp
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER
+AmbientCapabilities=
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

@@ -1,18 +1,18 @@
 import { computed, ref } from 'vue'
-import {
-  INITIAL_AUDIT_LOGS,
-  INITIAL_HOST_DETAILS,
-  INITIAL_HOSTNAME_ENDPOINTS,
-  INITIAL_PROJECTS,
-  INITIAL_REGISTERED_DOMAINS,
-  INITIAL_SERVERS,
-  INITIAL_SERVICES,
-  INITIAL_UNMAPPED_PROCESSES,
-} from '../data/mockDataset'
+import { ApiError, ohpApi } from '@/lib/api'
+import type {
+  BtTestConnectionRequest,
+  UpsertBtBindingRequest,
+} from '@/lib/api'
 import type {
   ActionFeedback,
   AuditLogEntry,
+  AuditTargetType,
+  BtPanelActionCode,
+  BtProject,
   BusinessService,
+  DeploymentInstance,
+  DiscoverySyncResponse,
   HostDetailBundle,
   HostnameEndpoint,
   NginxSite,
@@ -22,111 +22,40 @@ import type {
   ServerNode,
   SshKey,
   UnmappedHostProcess,
-} from '../types/domain'
+} from '@/types/domain'
 
-const OPS_STORAGE_KEY = 'sc_ops_state_v1'
+export type DataMode = 'live' | 'error'
+
 const DEFAULT_ACTOR = 'lin-admin'
+const DEFAULT_POLL_INTERVAL_MS = 10_000
 
-interface PersistedOpsSnapshot {
-  version: 1
-  servers: ServerNode[]
-  hostDetails: Record<string, HostDetailBundle>
-  projects: Project[]
-  services: BusinessService[]
-  unmappedHostProcesses: UnmappedHostProcess[]
-  registeredDomains: RegisteredDomain[]
-  hostnameEndpoints: HostnameEndpoint[]
-  auditLogs: AuditLogEntry[]
-}
-
-function deepClone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
-}
-
-function createInitialSnapshot(): PersistedOpsSnapshot {
-  return {
-    version: 1,
-    servers: deepClone(INITIAL_SERVERS),
-    hostDetails: deepClone(INITIAL_HOST_DETAILS),
-    projects: deepClone(INITIAL_PROJECTS),
-    services: deepClone(INITIAL_SERVICES),
-    unmappedHostProcesses: deepClone(INITIAL_UNMAPPED_PROCESSES),
-    registeredDomains: deepClone(INITIAL_REGISTERED_DOMAINS),
-    hostnameEndpoints: deepClone(INITIAL_HOSTNAME_ENDPOINTS),
-    auditLogs: deepClone(INITIAL_AUDIT_LOGS),
-  }
-}
-
-function loadSnapshot(): PersistedOpsSnapshot {
-  if (typeof window === 'undefined') return createInitialSnapshot()
-  try {
-    const raw = window.localStorage.getItem(OPS_STORAGE_KEY)
-    if (!raw) return createInitialSnapshot()
-    const parsed = JSON.parse(raw) as Partial<PersistedOpsSnapshot>
-    if (
-      parsed.version !== 1 ||
-      !Array.isArray(parsed.servers) ||
-      !parsed.hostDetails ||
-      !Array.isArray(parsed.services) ||
-      !Array.isArray(parsed.auditLogs)
-    ) {
-      return createInitialSnapshot()
-    }
-    return {
-      version: 1,
-      servers: parsed.servers,
-      hostDetails: parsed.hostDetails,
-      projects: Array.isArray(parsed.projects) ? parsed.projects : deepClone(INITIAL_PROJECTS),
-      services: parsed.services,
-      unmappedHostProcesses: Array.isArray(parsed.unmappedHostProcesses)
-        ? parsed.unmappedHostProcesses
-        : deepClone(INITIAL_UNMAPPED_PROCESSES),
-      registeredDomains: Array.isArray(parsed.registeredDomains)
-        ? parsed.registeredDomains
-        : deepClone(INITIAL_REGISTERED_DOMAINS),
-      hostnameEndpoints: Array.isArray(parsed.hostnameEndpoints)
-        ? parsed.hostnameEndpoints
-        : deepClone(INITIAL_HOSTNAME_ENDPOINTS),
-      auditLogs: parsed.auditLogs,
-    }
-  } catch {
-    return createInitialSnapshot()
-  }
-}
-
-const initial = loadSnapshot()
-
-const servers = ref<ServerNode[]>(initial.servers)
-const hostDetails = ref<Record<string, HostDetailBundle>>(initial.hostDetails)
-const projects = ref<Project[]>(initial.projects)
-const services = ref<BusinessService[]>(initial.services)
-const unmappedHostProcesses = ref<UnmappedHostProcess[]>(initial.unmappedHostProcesses)
-const registeredDomains = ref<RegisteredDomain[]>(initial.registeredDomains)
-const hostnameEndpoints = ref<HostnameEndpoint[]>(initial.hostnameEndpoints)
-const auditLogs = ref<AuditLogEntry[]>(initial.auditLogs)
+const servers = ref<ServerNode[]>([])
+const hostDetails = ref<Record<string, HostDetailBundle>>({})
+const hostAuditLogsMap = ref<Record<string, AuditLogEntry[]>>({})
+const projects = ref<Project[]>([])
+const services = ref<BusinessService[]>([])
+const unmappedHostProcesses = ref<UnmappedHostProcess[]>([])
+const registeredDomains = ref<RegisteredDomain[]>([])
+const hostnameEndpoints = ref<HostnameEndpoint[]>([])
+const auditLogs = ref<AuditLogEntry[]>([])
 
 const pendingAction = ref<PendingKernelAction | null>(null)
+const isExecutingAction = ref<boolean>(false)
 const lastActionFeedback = ref<ActionFeedback | null>(null)
 
-function persistState(): void {
-  if (typeof window === 'undefined') return
-  try {
-    const snapshot: PersistedOpsSnapshot = {
-      version: 1,
-      servers: servers.value,
-      hostDetails: hostDetails.value,
-      projects: projects.value,
-      services: services.value,
-      unmappedHostProcesses: unmappedHostProcesses.value,
-      registeredDomains: registeredDomains.value,
-      hostnameEndpoints: hostnameEndpoints.value,
-      auditLogs: auditLogs.value.slice(0, 200),
-    }
-    window.localStorage.setItem(OPS_STORAGE_KEY, JSON.stringify(snapshot))
-  } catch {
-    // 忽略浏览器存储配额或隐私模式异常
-  }
-}
+const dataMode = ref<DataMode>('live')
+const hasInitialized = ref<boolean>(false)
+const isLoading = ref<boolean>(false)
+const isRefreshing = ref<boolean>(false)
+const isDiscovering = ref<boolean>(false)
+const lastSyncedAt = ref<string | null>(null)
+const apiError = ref<string | null>(null)
+const loadingHostDetailIds = ref<Record<string, boolean>>({})
+const hostDetailErrors = ref<Record<string, string | null>>({})
+const activeHostDetailId = ref<string | null>(null)
+
+let pollTimer: ReturnType<typeof setInterval> | null = null
+let visibilityListenerAttached = false
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -136,21 +65,33 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
-function shortTimeLabel(iso: string): string {
-  return iso.slice(11, 19)
-}
-
-function setFeedback(tone: ActionFeedback['tone'], message: string): void {
+function setFeedback(tone: ActionFeedback['tone'], message: string, detail?: string): void {
+  const trimmedDetail = detail?.trim()
   lastActionFeedback.value = {
     id: uid('fb'),
     tone,
     message,
+    detail: trimmedDetail ? trimmedDetail.slice(0, 600) : undefined,
     timestamp: nowIso(),
   }
 }
 
 function clearFeedback(): void {
   lastActionFeedback.value = null
+}
+
+function upsertAuditLogLocal(entry: AuditLogEntry): void {
+  const deduped = auditLogs.value.filter((item) => item.id !== entry.id)
+  auditLogs.value = [entry, ...deduped].slice(0, 200)
+
+  if (entry.hostId) {
+    const current = hostAuditLogsMap.value[entry.hostId] ?? []
+    const nextHostLogs = [entry, ...current.filter((item) => item.id !== entry.id)].slice(0, 100)
+    hostAuditLogsMap.value = {
+      ...hostAuditLogsMap.value,
+      [entry.hostId]: nextHostLogs,
+    }
+  }
 }
 
 function appendAuditLog(
@@ -161,53 +102,245 @@ function appendAuditLog(
     id: uid('aud'),
     timestamp: entry.timestamp ?? nowIso(),
   }
-  auditLogs.value = [created, ...auditLogs.value].slice(0, 200)
-  persistState()
+  upsertAuditLogLocal(created)
   return created
 }
 
-function recomputeServiceRollup(service: BusinessService): void {
-  if (service.instances.length === 0) {
-    service.runtimeRollupStatus = 'unknown'
-    return
-  }
-  const statuses = service.instances.map((i) => i.status)
-  const runningCount = statuses.filter((s) => s === 'running').length
-  const failedCount = statuses.filter(
-    (s) => s === 'failed' || s === 'exited' || s === 'restarting',
-  ).length
-  const unknownCount = statuses.filter((s) => s === 'unknown').length
-
-  if (runningCount === statuses.length) {
-    service.runtimeRollupStatus = 'healthy'
-  } else if (runningCount > 0) {
-    service.runtimeRollupStatus = 'degraded'
-  } else if (unknownCount === statuses.length) {
-    service.runtimeRollupStatus = 'unknown'
-  } else if (failedCount > 0) {
-    service.runtimeRollupStatus = 'down'
+function upsertServerLocal(node: ServerNode): void {
+  const idx = servers.value.findIndex((s) => s.id === node.id)
+  if (idx === -1) {
+    servers.value = [...servers.value, node]
   } else {
-    service.runtimeRollupStatus = 'unknown'
+    const next = [...servers.value]
+    next[idx] = node
+    servers.value = next
   }
-}
-
-function generateMockFingerprint(seedText: string): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-  let hash = 2166136261
-  for (let i = 0; i < seedText.length; i += 1) {
-    hash ^= seedText.charCodeAt(i)
-    hash = Math.imul(hash, 16777619)
-  }
-  let out = ''
-  for (let i = 0; i < 43; i += 1) {
-    hash = Math.imul(hash ^ (i + 17), 16777619)
-    out += alphabet[Math.abs(hash) % alphabet.length]
-  }
-  return `SHA256:${out}`
 }
 
 /* ============================================================================
- * 内核确认机制
+ * 实时控制面数据同步（ohpd REST API）
+ * ========================================================================== */
+
+async function refreshHosts(): Promise<boolean> {
+  try {
+    const list = await ohpApi.listHosts()
+    servers.value = list
+    dataMode.value = 'live'
+    apiError.value = null
+    lastSyncedAt.value = nowIso()
+    return true
+  } catch (err) {
+    dataMode.value = 'error'
+    apiError.value = err instanceof Error ? err.message : '无法连接 ohpd 控制面'
+    return false
+  }
+}
+
+async function fetchHostDetail(
+  hostId: string,
+  options?: { silent?: boolean },
+): Promise<HostDetailBundle | undefined> {
+  if (!hostId) return undefined
+  const silent = Boolean(options?.silent)
+  if (!silent) {
+    loadingHostDetailIds.value = { ...loadingHostDetailIds.value, [hostId]: true }
+  }
+  try {
+    const bundle = await ohpApi.getHostDetail(hostId)
+    const { host, auditLogs: detailLogs, ...detail } = bundle
+    hostDetails.value = {
+      ...hostDetails.value,
+      [hostId]: detail,
+    }
+    if (host) {
+      upsertServerLocal(host)
+    }
+    if (Array.isArray(detailLogs)) {
+      hostAuditLogsMap.value = {
+        ...hostAuditLogsMap.value,
+        [hostId]: detailLogs,
+      }
+    }
+    hostDetailErrors.value = { ...hostDetailErrors.value, [hostId]: null }
+    dataMode.value = 'live'
+    apiError.value = null
+    lastSyncedAt.value = nowIso()
+    return detail
+  } catch (err) {
+    const msg =
+      err instanceof ApiError && err.status === 404
+        ? '主机不存在于 ohpd 注册列表中'
+        : err instanceof Error
+          ? err.message
+          : '加载单机详情失败'
+    hostDetailErrors.value = { ...hostDetailErrors.value, [hostId]: msg }
+    if (!(err instanceof ApiError && err.status === 404)) {
+      dataMode.value = 'error'
+      apiError.value = msg
+    }
+    return undefined
+  } finally {
+    if (!silent) {
+      const next = { ...loadingHostDetailIds.value }
+      delete next[hostId]
+      loadingHostDetailIds.value = next
+    }
+  }
+}
+
+async function refreshAuditLogs(): Promise<boolean> {
+  try {
+    const logs = await ohpApi.listAudit({ limit: 150 })
+    auditLogs.value = logs
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function refreshServices(): Promise<boolean> {
+  try {
+    const payload = await ohpApi.listServices()
+    projects.value = payload.projects
+    services.value = payload.services
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function refreshDomains(): Promise<boolean> {
+  try {
+    const payload = await ohpApi.listDomains()
+    registeredDomains.value = payload.domains
+    hostnameEndpoints.value = payload.endpoints
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function refreshAll(options?: { silent?: boolean; hostId?: string }): Promise<boolean> {
+  if (isRefreshing.value) return dataMode.value === 'live'
+  const silent = Boolean(options?.silent)
+  isRefreshing.value = true
+  if (!hasInitialized.value && !silent) {
+    isLoading.value = true
+  }
+
+  try {
+    const [hostsRes, auditRes, servicesRes, domainsRes] = await Promise.allSettled([
+      ohpApi.listHosts(),
+      ohpApi.listAudit({ limit: 150 }),
+      ohpApi.listServices(),
+      ohpApi.listDomains(),
+    ])
+
+    let firstError: string | null = null
+
+    if (hostsRes.status === 'fulfilled') {
+      servers.value = hostsRes.value
+    } else {
+      firstError = hostsRes.reason instanceof Error ? hostsRes.reason.message : '主机列表拉取失败'
+    }
+
+    if (auditRes.status === 'fulfilled') {
+      auditLogs.value = auditRes.value
+    } else if (!firstError) {
+      firstError = auditRes.reason instanceof Error ? auditRes.reason.message : '审计日志拉取失败'
+    }
+
+    if (servicesRes.status === 'fulfilled') {
+      projects.value = servicesRes.value.projects
+      services.value = servicesRes.value.services
+    } else if (!firstError) {
+      firstError = servicesRes.reason instanceof Error ? servicesRes.reason.message : '服务列表拉取失败'
+    }
+
+    if (domainsRes.status === 'fulfilled') {
+      registeredDomains.value = domainsRes.value.domains
+      hostnameEndpoints.value = domainsRes.value.endpoints
+    } else if (!firstError) {
+      firstError = domainsRes.reason instanceof Error ? domainsRes.reason.message : '域名资产拉取失败'
+    }
+
+    const detailTarget = options?.hostId ?? activeHostDetailId.value
+    if (detailTarget && hostsRes.status === 'fulfilled') {
+      await fetchHostDetail(detailTarget, { silent: true })
+    }
+
+    if (hostsRes.status === 'fulfilled' && !firstError) {
+      dataMode.value = 'live'
+      apiError.value = null
+      lastSyncedAt.value = nowIso()
+      return true
+    }
+
+    if (hostsRes.status === 'rejected') {
+      dataMode.value = 'error'
+      apiError.value = firstError ?? 'ohpd 控制面暂不可达'
+      return false
+    }
+
+    // Core hosts succeeded even if a secondary endpoint had a transient error
+    dataMode.value = 'live'
+    apiError.value = firstError
+    lastSyncedAt.value = nowIso()
+    return true
+  } finally {
+    hasInitialized.value = true
+    isLoading.value = false
+    isRefreshing.value = false
+  }
+}
+
+function handleVisibilityChange(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    void refreshAll({ silent: true })
+  }
+}
+
+function startPolling(intervalMs = DEFAULT_POLL_INTERVAL_MS): void {
+  if (typeof window === 'undefined') return
+  if (pollTimer === null) {
+    pollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return
+      }
+      void refreshAll({ silent: true })
+    }, intervalMs)
+  }
+  if (!visibilityListenerAttached && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    visibilityListenerAttached = true
+  }
+}
+
+function stopPolling(): void {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  if (visibilityListenerAttached && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+    visibilityListenerAttached = false
+  }
+}
+
+function setActiveHostDetailId(hostId: string | null): void {
+  activeHostDetailId.value = hostId
+}
+
+function isLoadingHostDetail(hostId: string): boolean {
+  return Boolean(loadingHostDetailIds.value[hostId])
+}
+
+function getHostDetailError(hostId: string): string | null {
+  return hostDetailErrors.value[hostId] ?? null
+}
+
+/* ============================================================================
+ * 内核确认机制（对接 POST /api/v1/hosts/:id/actions）
  * ========================================================================== */
 
 function requestConfirm(action: Omit<PendingKernelAction, 'id'>): void {
@@ -217,20 +350,83 @@ function requestConfirm(action: Omit<PendingKernelAction, 'id'>): void {
   }
 }
 
-function confirmPendingAction(): boolean {
+async function confirmPendingAction(): Promise<boolean> {
   const action = pendingAction.value
-  if (!action) return false
-  pendingAction.value = null
-  action.execute()
-  persistState()
-  return true
+  if (!action || isExecutingAction.value) return false
+  isExecutingAction.value = true
+  try {
+    await action.execute()
+    return true
+  } finally {
+    pendingAction.value = null
+    isExecutingAction.value = false
+  }
 }
 
 function cancelPendingAction(): void {
+  if (isExecutingAction.value) return
   const action = pendingAction.value
   if (!action) return
   pendingAction.value = null
   setFeedback('warn', `已取消操作：${action.title}`)
+}
+
+function buildActionFeedbackDetail(output?: string, backupPath?: string): string | undefined {
+  const parts: string[] = []
+  if (backupPath?.trim()) {
+    parts.push(`备份文件: ${backupPath.trim()}`)
+  }
+  if (output?.trim()) {
+    parts.push(output.trim())
+  }
+  return parts.length > 0 ? parts.join('\n') : undefined
+}
+
+async function executeHostAction(params: {
+  hostId: string
+  targetType: AuditTargetType
+  targetObjectId?: string
+  targetLabel: string
+  actionCode: string
+  actionLabel: string
+  reason?: string
+}): Promise<boolean> {
+  try {
+    const resp = await ohpApi.postHostAction(params.hostId, {
+      actor: DEFAULT_ACTOR,
+      targetType: params.targetType,
+      targetObjectId: params.targetObjectId,
+      targetLabel: params.targetLabel,
+      actionCode: params.actionCode,
+      action: params.actionLabel,
+      reason: params.reason,
+      viaConfirmation: true,
+    })
+
+    if (resp.auditLog) {
+      upsertAuditLogLocal(resp.auditLog)
+    }
+
+    const detail = buildActionFeedbackDetail(resp.output, resp.backupPath)
+    if (resp.ok) {
+      setFeedback('success', resp.message || `已完成：${params.actionLabel}`, detail)
+    } else {
+      setFeedback(
+        'error',
+        resp.message || `${params.hostId} 已拦截或执行失败「${params.actionLabel}」。`,
+        detail,
+      )
+    }
+
+    void refreshAuditLogs()
+    void refreshHosts()
+    void fetchHostDetail(params.hostId, { silent: true })
+    return resp.ok
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '请求控制面失败'
+    setFeedback('error', `执行「${params.actionLabel}」失败：${msg}`)
+    return false
+  }
 }
 
 /* ============================================================================
@@ -262,7 +458,14 @@ function endpointById(id: string): HostnameEndpoint | undefined {
 }
 
 function getHostAuditLogs(hostId: string): AuditLogEntry[] {
-  return auditLogs.value.filter((item) => item.hostId === hostId)
+  const merged = new Map<string, AuditLogEntry>()
+  for (const item of auditLogs.value) {
+    if (item.hostId === hostId) merged.set(item.id, item)
+  }
+  for (const item of hostAuditLogsMap.value[hostId] ?? []) {
+    if (!merged.has(item.id)) merged.set(item.id, item)
+  }
+  return Array.from(merged.values()).sort((a, b) => b.timestamp.localeCompare(a.timestamp))
 }
 
 function getHostServices(hostId: string): BusinessService[] {
@@ -315,15 +518,20 @@ const summaryStats = computed(() => {
   }
 
   const degradedServices = services.value.filter(
-    (svc) => svc.runtimeRollupStatus !== 'healthy' || svc.entryCheck.status !== 'ok',
+    (svc) =>
+      svc.runtimeRollupStatus !== 'healthy' ||
+      svc.entryCheck.status === 'fail' ||
+      svc.entryCheck.status === 'warn',
   ).length
 
   const expiringDomains = registeredDomains.value.filter(
-    (d) => d.status === 'expiring_soon' || d.daysUntilExpiry <= 30,
+    (d) =>
+      Boolean(d.expiresAt && d.expiresAt.trim().length > 0) &&
+      (d.status === 'expiring_soon' || d.daysUntilExpiry <= 30),
   ).length
 
   const failingEndpoints = hostnameEndpoints.value.filter(
-    (ep) => ep.endpointHealth === 'error' || ep.endpointHealth === 'degraded' || ep.endpointHealth === 'unknown',
+    (ep) => ep.endpointHealth === 'error' || ep.endpointHealth === 'degraded',
   ).length
 
   return {
@@ -340,28 +548,8 @@ const summaryStats = computed(() => {
 })
 
 /* ============================================================================
- * 受内核确认保护的运维操作（原型模拟 + 完整审计）
+ * 受内核确认保护的运维操作（经 ohpd 确认闸门 + PostgreSQL 审计流水）
  * ========================================================================== */
-
-function ensureHostReachable(hostId: string, actionLabel: string, targetType: AuditLogEntry['targetType'], targetLabel: string): boolean {
-  const host = serverById(hostId)
-  if (!host) return false
-  if (host.probeStatus === 'disconnected') {
-    appendAuditLog({
-      actor: DEFAULT_ACTOR,
-      hostId,
-      targetType,
-      targetLabel,
-      action: actionLabel,
-      result: 'blocked',
-      detail: `目标节点 ${host.name} (${host.id}) 当前处于探针断联状态，内核拒绝下发变更操作，请先排查主机连通性。`,
-      viaConfirmation: true,
-    })
-    setFeedback('error', `${host.id} 处于断联状态，已拦截「${actionLabel}」并记入审计日志。`)
-    return false
-  }
-  return true
-}
 
 function requestAddSshKey(
   hostId: string,
@@ -373,8 +561,7 @@ function requestAddSshKey(
   },
 ): void {
   const host = serverById(hostId)
-  const detail = hostDetailById(hostId)
-  if (!host || !detail) return
+  if (!host) return
 
   const cleanLabel = payload.label.trim()
   const cleanOwner = payload.owner.trim() || DEFAULT_ACTOR
@@ -386,36 +573,23 @@ function requestAddSshKey(
     riskLevel: 'high',
     hostId,
     targetType: 'ssh_key',
+    targetObjectId: cleanLabel,
     targetLabel: cleanLabel,
     actionCode: 'ssh.key.add',
     confirmButtonText: '确认写入公钥',
     commandPreview: `ohpd ssh-key append --host=${host.id} --label="${cleanLabel}" --type=${payload.keyType}`,
-    impactSummary: '写入后持有对应私钥的终端即可通过 SSH 登录该节点，操作将强制记录到全局与单机审计日志。',
-    execute: () => {
-      if (!ensureHostReachable(hostId, '写入 SSH 公钥', 'ssh_key', cleanLabel)) return
-      const fp = generateMockFingerprint(`${hostId}:${cleanLabel}:${payload.publicKeyPreview ?? Date.now()}`)
-      const created: SshKey = {
-        id: uid('ssh'),
-        label: cleanLabel,
-        fingerprint: fp,
-        keyType: payload.keyType,
-        owner: cleanOwner,
-        addedAt: nowIso(),
-        lastUsedAt: null,
-        status: 'active',
-      }
-      detail.sshKeys.unshift(created)
-      appendAuditLog({
-        actor: DEFAULT_ACTOR,
+    impactSummary:
+      '写入后持有对应私钥的终端即可通过 SSH 登录该节点，操作将经 ohpd 闸门校验并写入 PostgreSQL 审计日志。',
+    execute: async () => {
+      await executeHostAction({
         hostId,
         targetType: 'ssh_key',
+        targetObjectId: cleanLabel,
         targetLabel: cleanLabel,
-        action: '新增 SSH 授权公钥',
-        result: 'success',
-        detail: `已向 ${host.id} 写入 ${payload.keyType} 公钥（归属：${cleanOwner}，指纹：${fp.slice(0, 22)}...）。`,
-        viaConfirmation: true,
+        actionCode: 'ssh.key.add',
+        actionLabel: '新增 SSH 授权公钥',
+        reason: `keyType=${payload.keyType}, owner=${cleanOwner}`,
       })
-      setFeedback('success', `已向 ${host.id} 添加 SSH 公钥「${cleanLabel}」。`)
     },
   })
 }
@@ -424,7 +598,7 @@ function requestRevokeSshKey(hostId: string, keyId: string): void {
   const host = serverById(hostId)
   const detail = hostDetailById(hostId)
   const key = detail?.sshKeys.find((k) => k.id === keyId)
-  if (!host || !detail || !key || key.status === 'revoked') return
+  if (!host || !key || key.status === 'revoked') return
 
   requestConfirm({
     title: `吊销 ${host.id} 上的 SSH 公钥`,
@@ -432,25 +606,22 @@ function requestRevokeSshKey(hostId: string, keyId: string): void {
     riskLevel: 'high',
     hostId,
     targetType: 'ssh_key',
+    targetObjectId: key.id,
     targetLabel: key.label,
     actionCode: 'ssh.key.revoke',
     confirmButtonText: '确认吊销',
     commandPreview: `ohpd ssh-key revoke --host=${host.id} --fingerprint="${key.fingerprint}"`,
     impactSummary: '吊销后该私钥无法发起新的 SSH 会话（不影响已建立的现有连接）。',
-    execute: () => {
-      if (!ensureHostReachable(hostId, '吊销 SSH 公钥', 'ssh_key', key.label)) return
-      key.status = 'revoked'
-      appendAuditLog({
-        actor: DEFAULT_ACTOR,
+    execute: async () => {
+      await executeHostAction({
         hostId,
         targetType: 'ssh_key',
+        targetObjectId: key.id,
         targetLabel: key.label,
-        action: '吊销 SSH 公钥',
-        result: 'success',
-        detail: `已从 ${host.id} 吊销 ${key.owner} 的公钥 ${key.label}。`,
-        viaConfirmation: true,
+        actionCode: 'ssh.key.revoke',
+        actionLabel: '吊销 SSH 公钥',
+        reason: `owner=${key.owner}`,
       })
-      setFeedback('success', `已吊销 ${host.id} 的 SSH 公钥「${key.label}」。`)
     },
   })
 }
@@ -459,10 +630,11 @@ function requestToggleFirewallRule(hostId: string, ruleId: string): void {
   const host = serverById(hostId)
   const detail = hostDetailById(hostId)
   const rule = detail?.firewallRules.find((r) => r.id === ruleId)
-  if (!host || !detail || !rule) return
+  if (!host || !rule) return
 
   const nextEnabled = !rule.enabled
   const verb = nextEnabled ? '启用' : '停用'
+  const label = `${rule.portProto} (${rule.engine})`
 
   requestConfirm({
     title: `${verb}防火墙规则 ${rule.portProto}`,
@@ -470,123 +642,166 @@ function requestToggleFirewallRule(hostId: string, ruleId: string): void {
     riskLevel: 'high',
     hostId,
     targetType: 'firewall',
-    targetLabel: `${rule.portProto} (${rule.engine})`,
+    targetObjectId: rule.id,
+    targetLabel: label,
     actionCode: nextEnabled ? 'firewall.rule.enable' : 'firewall.rule.disable',
     confirmButtonText: `确认${verb}规则`,
     commandPreview: `ohpd fw ${nextEnabled ? 'enable' : 'disable'} --host=${host.id} --engine=${rule.engine} --rule=${rule.id}`,
-    impactSummary: `规则状态变更立即生效，请确认不会误封 SSH 管理端口或业务回源流量。`,
-    execute: () => {
-      if (!ensureHostReachable(hostId, `${verb}防火墙规则`, 'firewall', `${rule.portProto} (${rule.engine})`)) {
-        return
-      }
-      rule.enabled = nextEnabled
-      appendAuditLog({
-        actor: DEFAULT_ACTOR,
+    impactSummary: '规则状态变更需经控制面确认闸门校验并记录审计，请确认不会误封 SSH 管理端口。',
+    execute: async () => {
+      await executeHostAction({
         hostId,
         targetType: 'firewall',
-        targetLabel: `${rule.portProto} (${rule.engine})`,
-        action: `${verb}防火墙规则`,
-        result: 'success',
-        detail: `已${verb} ${host.id} 上 ${rule.engine} 规则「${rule.comment}」（${rule.portProto} / ${rule.source} -> ${rule.action}）。`,
-        viaConfirmation: true,
+        targetObjectId: rule.id,
+        targetLabel: label,
+        actionCode: nextEnabled ? 'firewall.rule.enable' : 'firewall.rule.disable',
+        actionLabel: `${verb}防火墙规则`,
+        reason: rule.comment || `${rule.portProto} -> ${rule.action}`,
       })
-      setFeedback('success', `已${verb} ${host.id} 防火墙规则 ${rule.portProto}。`)
     },
   })
 }
 
-function requestSystemdAction(hostId: string, unitName: string, verb: 'reload' | 'restart'): void {
+function requestSystemdAction(
+  hostId: string,
+  unitName: string,
+  verb: 'reload' | 'restart' | 'start' | 'stop',
+): void {
   const host = serverById(hostId)
   const detail = hostDetailById(hostId)
   const unit = detail?.systemdUnits.find((u) => u.name === unitName || u.id === unitName)
-  if (!host || !detail || !unit) return
+  if (!host || !unit) return
 
-  const verbLabel = verb === 'reload' ? '平滑重载' : '重启'
+  const verbMeta: Record<
+    'reload' | 'restart' | 'start' | 'stop',
+    { label: string; risk: 'medium' | 'high'; impact: string }
+  > = {
+    reload: {
+      label: '平滑重载',
+      risk: 'medium',
+      impact: '向主进程发送重载信号（SIGHUP），通常不中断已有连接，结果将写入审计日志。',
+    },
+    restart: {
+      label: '重启',
+      risk: 'high',
+      impact: '重启期间该单元监听的本地端口会短暂中断，操作将经 ohpd 内核闸门执行并写入审计日志。',
+    },
+    start: {
+      label: '启动',
+      risk: 'medium',
+      impact: '在目标主机上拉起该 systemd 服务单元，执行结果将写入审计日志。',
+    },
+    stop: {
+      label: '停止',
+      risk: 'high',
+      impact: '停止该服务后其承接的本地端口与任务会立即中断，请确认不会影响关键控制面服务。',
+    },
+  }
+
+  const meta = verbMeta[verb]
+  const actionCode = `systemd_${verb}`
 
   requestConfirm({
-    title: `${verbLabel} systemd 单元 ${unit.name}`,
+    title: `${meta.label} systemd 单元 ${unit.name}`,
     description: `将在 ${host.name} (${host.id}) 上执行 systemctl ${verb} ${unit.name}。`,
-    riskLevel: verb === 'restart' ? 'high' : 'medium',
+    riskLevel: meta.risk,
     hostId,
     targetType: 'systemd',
+    targetObjectId: unit.name,
     targetLabel: unit.name,
-    actionCode: `systemd.${verb}`,
-    confirmButtonText: `确认${verbLabel}`,
+    actionCode,
+    confirmButtonText: `确认${meta.label}`,
     commandPreview: `systemctl ${verb} ${unit.name}`,
-    impactSummary:
-      verb === 'restart'
-        ? '重启期间该单元监听的本地端口会短暂中断，关联 Nginx 反代或服务实例将重新建立连接。'
-        : '向主进程发送重载信号（SIGHUP），通常不中断已有连接。',
-    execute: () => {
-      if (!ensureHostReachable(hostId, `${verbLabel} systemd 单元`, 'systemd', unit.name)) return
-      const ts = nowIso()
-      const wasFailed = unit.activeState === 'failed'
-      unit.activeState = 'active'
-      unit.subState = 'running'
-      unit.pid = unit.pid ?? Math.floor(20000 + Math.random() * 15000)
-      unit.memoryMb = unit.memoryMb ?? 186
-      unit.since = ts
-      unit.recentLogs.push(
-        `${shortTimeLabel(ts)} ${host.id} systemd[1]: ${verb === 'reload' ? 'Reloaded' : 'Started'} ${unit.name} via ohpd (${DEFAULT_ACTOR}).`,
-      )
-
-      // 同步移除该 unit 对应的异常
-      host.anomalies = host.anomalies.filter(
-        (a) => !(a.targetTab === 'systemd' && a.targetObjectId === unit.id),
-      )
-
-      // 同步更新关联服务实例状态
-      if (unit.linkedServiceId) {
-        const svc = serviceById(unit.linkedServiceId)
-        if (svc) {
-          for (const inst of svc.instances) {
-            if (inst.hostId === hostId && inst.targetObjectId === unit.id) {
-              inst.status = 'running'
-              inst.updatedAt = ts
-              inst.note = `已于 ${shortTimeLabel(ts)} 经内核确认${verbLabel}恢复运行。`
-            }
-          }
-          recomputeServiceRollup(svc)
-
-          // 若是 sg-app-01 上的 edgecraft-console.service 从 failed 恢复，联动恢复 502 Nginx 与域名入口
-          if (wasFailed && unit.id === 'edgecraft-console.service') {
-            const site = detail.nginxSites.find((s) => s.id === 'ngx-sg-console')
-            if (site) {
-              site.status = 'ok'
-              site.httpCheckCode = 200
-            }
-            host.anomalies = host.anomalies.filter((a) => a.id !== 'anom-sg-nginx-502')
-            svc.entryCheck = {
-              ...svc.entryCheck,
-              status: 'ok',
-              httpCode: 200,
-              latencyMs: 31,
-              checkedAt: ts,
-              note: '上游 edgecraft-console.service 已重启恢复，Nginx 返回 HTTP 200。',
-            }
-            const ep = endpointById('ep-console-edge')
-            if (ep) {
-              ep.httpStatus = 200
-              ep.httpLatencyMs = 31
-              ep.endpointHealth = 'ok'
-              ep.observedAt = ts
-              ep.diagnosticNote = '服务已恢复，DNS 与 HTTP 200 均正常。'
-            }
-          }
-        }
-      }
-
-      appendAuditLog({
-        actor: DEFAULT_ACTOR,
+    impactSummary: meta.impact,
+    execute: async () => {
+      await executeHostAction({
         hostId,
         targetType: 'systemd',
+        targetObjectId: unit.name,
         targetLabel: unit.name,
-        action: `${verbLabel} systemd 单元`,
-        result: 'success',
-        detail: `已在 ${host.id} 完成 systemctl ${verb} ${unit.name}，当前状态 active (running)。`,
-        viaConfirmation: true,
+        actionCode,
+        actionLabel: `${meta.label} systemd 单元`,
       })
-      setFeedback('success', `已在 ${host.id} ${verbLabel} ${unit.name}。`)
+    },
+  })
+}
+
+async function getSystemdUnitFile(hostId: string, unitName: string) {
+  return ohpApi.getSystemdUnitFile(hostId, unitName)
+}
+
+function requestUpdateSystemdUnitFile(
+  hostId: string,
+  payload: {
+    unit: string
+    path: string
+    effectiveWritePath: string
+    backupDir: string
+    content: string
+    daemonReload: boolean
+    restartUnit: boolean
+    addedLines: number
+    removedLines: number
+    reason?: string
+    onSuccess?: () => void
+  },
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  const postSteps = [
+    payload.daemonReload ? 'systemctl daemon-reload' : null,
+    payload.restartUnit ? `systemctl restart ${payload.unit}` : null,
+  ].filter(Boolean)
+
+  requestConfirm({
+    title: `保存 systemd 启动文件 ${payload.unit}`,
+    description: `将修改后的单元配置写入 ${payload.effectiveWritePath}（差异：+${payload.addedLines} / -${payload.removedLines} 行）${postSteps.length > 0 ? `，随后执行 ${postSteps.join(' && ')}` : ''}。`,
+    riskLevel: 'high',
+    hostId,
+    targetType: 'systemd',
+    targetObjectId: payload.unit,
+    targetLabel: `${payload.unit} (${payload.effectiveWritePath})`,
+    actionCode: 'systemd_unit_file_update',
+    confirmButtonText: '确认保存并应用',
+    commandPreview: `write ${payload.effectiveWritePath}${postSteps.length > 0 ? ` && ${postSteps.join(' && ')}` : ''}`,
+    impactSummary: `写入前将自动备份原文件到 ${payload.backupDir || '/var/lib/ohp/backups/systemd'}；若写入或 daemon-reload 失败将自动恢复原备份并记入审计日志。`,
+    execute: async () => {
+      try {
+        const resp = await ohpApi.updateSystemdUnitFile(hostId, payload.unit, {
+          content: payload.content,
+          daemonReload: payload.daemonReload,
+          restartUnit: payload.restartUnit,
+          reason:
+            payload.reason ??
+            `+${payload.addedLines}/-${payload.removedLines} lines via unit file editor`,
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+
+        const detail = buildActionFeedbackDetail(resp.output, resp.backupPath)
+        if (resp.ok) {
+          setFeedback('success', resp.message || `已保存 ${payload.unit} 启动文件。`, detail)
+          payload.onSuccess?.()
+        } else {
+          setFeedback(
+            'error',
+            resp.message || `保存 ${payload.unit} 启动文件失败（已回滚或拦截）。`,
+            detail,
+          )
+        }
+
+        void refreshAuditLogs()
+        void refreshHosts()
+        void fetchHostDetail(hostId, { silent: true })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '请求控制面失败'
+        setFeedback('error', `保存 ${payload.unit} 启动文件失败：${msg}`)
+      }
     },
   })
 }
@@ -607,178 +822,537 @@ function requestReloadNginx(hostId: string, siteId?: string): void {
     riskLevel: 'medium',
     hostId,
     targetType: 'nginx',
+    targetObjectId: site?.id ?? 'nginx.service',
     targetLabel,
-    actionCode: 'nginx.reload',
+    actionCode: 'nginx_reload',
     confirmButtonText: '校验并重载 Nginx',
-    commandPreview: `nginx -t && systemctl reload nginx`,
+    commandPreview: 'nginx -t && systemctl reload nginx',
     impactSummary: '采用平滑重载（reload），现有活跃 HTTP/TLS 连接不会被强制断开。',
-    execute: () => {
-      if (!ensureHostReachable(hostId, '重载 Nginx 配置', 'nginx', targetLabel)) return
-      const ts = nowIso()
-      const nginxUnit = detail.systemdUnits.find((u) => u.name === 'nginx.service')
-      if (nginxUnit) {
-        nginxUnit.recentLogs.push(
-          `${shortTimeLabel(ts)} ${host.id} nginx: configuration file /etc/nginx/nginx.conf test is successful; reloaded by ${DEFAULT_ACTOR}.`,
-        )
-      }
-      appendAuditLog({
-        actor: DEFAULT_ACTOR,
+    execute: async () => {
+      await executeHostAction({
         hostId,
         targetType: 'nginx',
+        targetObjectId: site?.id ?? 'nginx.service',
         targetLabel,
-        action: '校验并重载 Nginx',
-        result: 'success',
-        detail: `nginx -t 语法校验通过，已在 ${host.id} 平滑重载配置。`,
-        viaConfirmation: true,
+        actionCode: 'nginx_reload',
+        actionLabel: '校验并重载 Nginx',
       })
-      setFeedback('success', `${host.id} Nginx 配置校验通过并已完成平滑重载。`)
+    },
+  })
+}
+
+function requestDockerAction(
+  hostId: string,
+  containerId: string,
+  verb: 'restart' | 'stop' | 'start' | 'update',
+): void {
+  const host = serverById(hostId)
+  const detail = hostDetailById(hostId)
+  const ctr = detail?.dockerContainers.find((c) => c.id === containerId || c.name === containerId)
+  if (!host || !ctr) return
+
+  const hasCompose = Boolean(ctr.composeService && ctr.composeWorkdir)
+  const actionCode = `docker_${verb}`
+
+  const metaMap: Record<
+    'restart' | 'stop' | 'start' | 'update',
+    {
+      title: string
+      description: string
+      risk: 'medium' | 'high'
+      confirmText: string
+      commandPreview: string
+      impactSummary: string
+      actionLabel: string
+    }
+  > = {
+    restart: {
+      title: `重启 Docker 容器 ${ctr.name}`,
+      description: `在 ${host.name} (${host.id}) 上重启容器 ${ctr.name}（镜像：${ctr.image}，当前状态：${ctr.state}）。`,
+      risk: 'high',
+      confirmText: '确认重启容器',
+      commandPreview: `docker restart ${ctr.name}`,
+      impactSummary: '容器会重新拉起主进程并更新运行健康度，操作将经 ohpd 内核闸门执行并记录审计。',
+      actionLabel: '重启 Docker 容器',
+    },
+    stop: {
+      title: `停止 Docker 容器 ${ctr.name}`,
+      description: `在 ${host.name} (${host.id}) 上停止容器 ${ctr.name}（镜像：${ctr.image}）。`,
+      risk: 'high',
+      confirmText: '确认停止容器',
+      commandPreview: `docker stop ${ctr.name}`,
+      impactSummary: '容器停止后对应端口与业务请求将不可用，操作将经 ohpd 内核闸门执行并写入审计日志。',
+      actionLabel: '停止 Docker 容器',
+    },
+    start: {
+      title: `启动 Docker 容器 ${ctr.name}`,
+      description: `在 ${host.name} (${host.id}) 上启动容器 ${ctr.name}（镜像：${ctr.image}）。`,
+      risk: 'medium',
+      confirmText: '确认启动容器',
+      commandPreview: `docker start ${ctr.name}`,
+      impactSummary: '将重新启动该容器并恢复其映射端口与健康检查，结果写入审计日志。',
+      actionLabel: '启动 Docker 容器',
+    },
+    update: {
+      title: `拉取并更新容器 ${ctr.name}`,
+      description: hasCompose
+        ? `检测到 Compose 服务「${ctr.composeService}」（目录 ${ctr.composeWorkdir}），将拉取最新镜像并重建该服务容器。`
+        : `该容器未绑定 Compose 工作目录，将拉取镜像 ${ctr.image}（仅拉取镜像，不会自动销毁重建非 Compose 容器）。`,
+      risk: 'high',
+      confirmText: hasCompose ? '确认拉取并重建' : '确认拉取最新镜像',
+      commandPreview: hasCompose
+        ? `cd ${ctr.composeWorkdir} && docker compose pull ${ctr.composeService} && docker compose up -d ${ctr.composeService}`
+        : `docker pull ${ctr.image}`,
+      impactSummary: hasCompose
+        ? '拉取新镜像后将通过 docker compose up -d 重建该服务容器，耗时可能持续数十秒，期间服务会短暂切换。'
+        : '仅执行 docker pull 拉取镜像到本地，不强制覆盖运行中的独立容器；后续可按需重启或手动重建。',
+      actionLabel: hasCompose ? 'Compose 拉取并更新容器' : '拉取容器最新镜像',
+    },
+  }
+
+  const meta = metaMap[verb]
+
+  requestConfirm({
+    title: meta.title,
+    description: meta.description,
+    riskLevel: meta.risk,
+    hostId,
+    targetType: 'docker',
+    targetObjectId: ctr.name,
+    targetLabel: ctr.name,
+    actionCode,
+    confirmButtonText: meta.confirmText,
+    commandPreview: meta.commandPreview,
+    impactSummary: meta.impactSummary,
+    execute: async () => {
+      await executeHostAction({
+        hostId,
+        targetType: 'docker',
+        targetObjectId: ctr.name,
+        targetLabel: ctr.name,
+        actionCode,
+        actionLabel: meta.actionLabel,
+      })
     },
   })
 }
 
 function requestRestartContainer(hostId: string, containerId: string): void {
+  requestDockerAction(hostId, containerId, 'restart')
+}
+
+async function getDockerLogs(hostId: string, container: string, tail = 100) {
+  return ohpApi.getDockerLogs(hostId, container, tail)
+}
+
+async function getDockerInspect(hostId: string, container: string) {
+  return ohpApi.getDockerInspect(hostId, container)
+}
+
+async function getComposeFile(hostId: string, project: string) {
+  return ohpApi.getComposeFile(hostId, project)
+}
+
+function requestComposeAction(
+  hostId: string,
+  project: string,
+  verb: 'restart' | 'update',
+  workdir?: string,
+): void {
   const host = serverById(hostId)
-  const detail = hostDetailById(hostId)
-  const ctr = detail?.dockerContainers.find((c) => c.id === containerId)
-  if (!host || !detail || !ctr) return
+  if (!host || !project) return
+
+  const isUpdate = verb === 'update'
+  const actionCode = isUpdate ? 'docker_compose_update' : 'docker_compose_restart'
+  const actionLabel = isUpdate ? 'Compose 整组更新' : 'Compose 整组重启'
 
   requestConfirm({
-    title: `重启 Docker 容器 ${ctr.name}`,
-    description: `在 ${host.name} (${host.id}) 上重启容器 ${ctr.name}（镜像：${ctr.image}，当前状态：${ctr.state}）。`,
+    title: `${actionLabel}：${project}`,
+    description: isUpdate
+      ? `在 ${host.name} (${host.id}) 上对 Compose 项目「${project}」执行整组拉取镜像并重建（pull && up -d）${workdir ? `，工作目录：${workdir}` : ''}。`
+      : `在 ${host.name} (${host.id}) 上重启 Compose 项目「${project}」下的全部容器${workdir ? `，工作目录：${workdir}` : ''}。`,
     riskLevel: 'high',
     hostId,
     targetType: 'docker',
-    targetLabel: ctr.name,
-    actionCode: 'docker.container.restart',
-    confirmButtonText: '确认重启容器',
-    commandPreview: `docker restart ${ctr.name}`,
-    impactSummary: '容器会重新拉起主进程并更新运行健康度；若为 OOM 退出容器，建议同步检查内存限制。',
-    execute: () => {
-      if (!ensureHostReachable(hostId, '重启 Docker 容器', 'docker', ctr.name)) return
-      const ts = nowIso()
-      ctr.state = 'running'
-      ctr.health = 'healthy'
-      ctr.restarts += 1
-      ctr.startedAt = ts
-      ctr.cpuPct = 11.4
-      ctr.memMb = ctr.memMb && ctr.memMb > 0 ? ctr.memMb : 468
-      ctr.recentLogs.push(
-        `${shortTimeLabel(ts)} [container] restarted via ohpd (${DEFAULT_ACTOR}); healthcheck passed.`,
-      )
-
-      // 清理对应容器异常
-      host.anomalies = host.anomalies.filter(
-        (a) => !(a.targetTab === 'docker' && a.targetObjectId === ctr.id),
-      )
-
-      // 联动更新对应服务实例及聚合健康度
-      if (ctr.linkedServiceId) {
-        const svc = serviceById(ctr.linkedServiceId)
-        if (svc) {
-          for (const inst of svc.instances) {
-            if (inst.hostId === hostId && inst.targetObjectId === ctr.id) {
-              inst.status = 'running'
-              inst.updatedAt = ts
-              inst.note = `已于 ${shortTimeLabel(ts)} 经确认重启并恢复 healthy。`
-            }
-          }
-          recomputeServiceRollup(svc)
-          if (svc.id === 'svc-prod-api') {
-            svc.entryCheck = {
-              ...svc.entryCheck,
-              status: 'ok',
-              httpCode: 200,
-              latencyMs: 26,
-              checkedAt: ts,
-              note: '香港 Docker 与东京 systemd 双实例均已恢复运行，入口 HTTP 200。',
-            }
-          } else if (svc.id === 'svc-edge-worker') {
-            svc.entryCheck = {
-              ...svc.entryCheck,
-              status: 'ok',
-              httpCode: 200,
-              latencyMs: 22,
-              checkedAt: ts,
-              note: 'edgecraft-worker 容器已重启恢复健康检查。',
-            }
-          }
-        }
-      }
-
-      appendAuditLog({
-        actor: DEFAULT_ACTOR,
+    targetObjectId: project,
+    targetLabel: `compose:${project}`,
+    actionCode,
+    confirmButtonText: isUpdate ? '确认整组拉取更新' : '确认整组重启',
+    commandPreview: isUpdate
+      ? `docker compose -p ${project} pull && docker compose -p ${project} up -d`
+      : `docker compose -p ${project} restart`,
+    impactSummary: isUpdate
+      ? '将拉取该项目下最新镜像并重建有变更的容器，耗时可能持续数十秒，期间组内服务会短暂切换。'
+      : '将依次重启该 Compose 项目下所有容器，期间对外端口会有短暂中断，结果写入审计日志。',
+    execute: async () => {
+      await executeHostAction({
         hostId,
         targetType: 'docker',
-        targetLabel: ctr.name,
-        action: '重启 Docker 容器',
-        result: 'success',
-        detail: `已在 ${host.id} 重启容器 ${ctr.name}，当前状态 running (healthy)。`,
-        viaConfirmation: true,
+        targetObjectId: project,
+        targetLabel: project,
+        actionCode,
+        actionLabel,
       })
-      setFeedback('success', `已在 ${host.id} 重启容器 ${ctr.name}。`)
+    },
+  })
+}
+
+function requestUpdateComposeFile(
+  hostId: string,
+  payload: {
+    project: string
+    path: string
+    backupDir: string
+    content: string
+    applyUp: boolean
+    addedLines: number
+    removedLines: number
+    reason?: string
+    onSuccess?: () => void
+  },
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  requestConfirm({
+    title: `保存 Compose 配置 · ${payload.project}`,
+    description: `将修改写入 ${payload.path}（差异：+${payload.addedLines} / -${payload.removedLines} 行）并执行语法校验${payload.applyUp ? '，校验通过后立即执行 docker compose up -d' : ''}。`,
+    riskLevel: 'high',
+    hostId,
+    targetType: 'docker',
+    targetObjectId: payload.project,
+    targetLabel: `${payload.project} (${payload.path})`,
+    actionCode: 'docker_compose_file_update',
+    confirmButtonText: payload.applyUp ? '确认保存并应用' : '确认保存配置',
+    commandPreview: `write ${payload.path} && docker compose -f ${payload.path} config -q${payload.applyUp ? ` && docker compose -f ${payload.path} up -d` : ''}`,
+    impactSummary: `写入前将自动备份原文件至 ${payload.backupDir || '/var/lib/ohp/backups/compose'}；若 YAML 语法校验失败将自动恢复原备份并记入审计日志。`,
+    execute: async () => {
+      try {
+        const resp = await ohpApi.updateComposeFile(hostId, payload.project, {
+          content: payload.content,
+          applyUp: payload.applyUp,
+          reason:
+            payload.reason ??
+            `+${payload.addedLines}/-${payload.removedLines} lines via compose editor`,
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+
+        const detail = buildActionFeedbackDetail(resp.output, resp.backupPath)
+        if (resp.ok) {
+          setFeedback('success', resp.message || `已保存 ${payload.project} Compose 配置。`, detail)
+          payload.onSuccess?.()
+        } else {
+          setFeedback(
+            'error',
+            resp.message || `保存 ${payload.project} Compose 配置失败（已自动回滚或拦截）。`,
+            detail,
+          )
+        }
+
+        void refreshAuditLogs()
+        void refreshHosts()
+        void fetchHostDetail(hostId, { silent: true })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '请求控制面失败'
+        setFeedback('error', `保存 ${payload.project} Compose 配置失败：${msg}`)
+      }
     },
   })
 }
 
 /* ============================================================================
- * 低风险直操（非破坏性备注、确认标记、单点观测刷新，同样记录审计）
+ * 宝塔面板桥接插件操作（bt-panel）
+ * ========================================================================== */
+
+async function getBtBinding(hostId: string) {
+  return ohpApi.getBtBinding(hostId)
+}
+
+async function saveBtBinding(
+  hostId: string,
+  payload: Omit<UpsertBtBindingRequest, 'actor'>,
+) {
+  const saved = await ohpApi.saveBtBinding(hostId, {
+    ...payload,
+    actor: DEFAULT_ACTOR,
+  })
+  setFeedback('success', `已保存 ${hostId} 的宝塔面板绑定配置（密钥已加密存储）。`)
+  void refreshAuditLogs()
+  void fetchHostDetail(hostId, { silent: true })
+  return saved
+}
+
+async function testBtConnection(hostId: string, payload?: BtTestConnectionRequest) {
+  return ohpApi.testBtConnection(hostId, payload)
+}
+
+async function getBtOverview(hostId: string) {
+  return ohpApi.getBtOverview(hostId)
+}
+
+async function getBtProjectLogs(
+  hostId: string,
+  projectName: string,
+  projectType = 'Node',
+  tail = 100,
+) {
+  return ohpApi.getBtProjectLogs(hostId, projectName, projectType, tail)
+}
+
+async function discoverHostAssets(hostId?: string): Promise<DiscoverySyncResponse | null> {
+  if (isDiscovering.value) return null
+  const targetHost =
+    (hostId ? serverById(hostId) : undefined) ??
+    servers.value.find((s) => s.probeStatus === 'online') ??
+    servers.value[0]
+  if (!targetHost) {
+    setFeedback('warn', '当前没有已接入的主机可用于真机资产发现。')
+    return null
+  }
+
+  isDiscovering.value = true
+  try {
+    const resp = await ohpApi.discoverHostAssets(targetHost.id, DEFAULT_ACTOR)
+    if (resp.auditLog) {
+      upsertAuditLogLocal(resp.auditLog)
+    }
+    await Promise.all([
+      refreshHosts(),
+      refreshServices(),
+      refreshDomains(),
+      refreshAuditLogs(),
+      fetchHostDetail(targetHost.id, { silent: true }),
+    ])
+    const warnDetail = resp.warnings.length > 0 ? resp.warnings.join('；') : undefined
+    setFeedback(
+      'success',
+      `已从 ${targetHost.name} 同步发现：${resp.servicesUpserted} 个服务、${resp.instancesUpserted} 个实例、${resp.domainsUpserted} 个注册域、${resp.endpointsUpserted} 条入口（已关联 ${resp.linkedEndpoints} 条）。`,
+      warnDetail,
+    )
+    return resp
+  } catch (err) {
+    const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : '资产发现失败'
+    setFeedback('error', `从 ${targetHost.name} 发现真机资产失败：${msg}`)
+    return null
+  } finally {
+    isDiscovering.value = false
+  }
+}
+
+function requestBtProjectAction(
+  hostId: string,
+  project: BtProject,
+  verb: 'start' | 'stop' | 'restart',
+  onSuccess?: () => void,
+): void {
+  const actionMap: Record<'start' | 'stop' | 'restart', BtPanelActionCode> = {
+    start: 'bt_project_start',
+    stop: 'bt_project_stop',
+    restart: 'bt_project_restart',
+  }
+  const verbLabelMap: Record<'start' | 'stop' | 'restart', string> = {
+    start: '启动',
+    stop: '停止',
+    restart: '重启',
+  }
+  const action = actionMap[verb]
+  const verbLabel = verbLabelMap[verb]
+  const projectType = project.projectType || 'Node'
+
+  requestBtAction(hostId, {
+    action,
+    targetId: String(project.id || project.name),
+    targetLabel: project.name,
+    params: {
+      name: project.name,
+      projectType,
+    },
+    title: `${verbLabel}宝塔 ${projectType} 项目 ${project.name}`,
+    description: `将通过宝塔面板 API ${verbLabel} ${projectType} 项目「${project.name}」${project.port ? `（端口 ${project.port}）` : ''}。`,
+    riskLevel: verb === 'start' ? 'medium' : 'high',
+    confirmButtonText: `确认${verbLabel}项目`,
+    commandPreview: `bt ${action} --type=${projectType} --name=${project.name}`,
+    impactSummary:
+      verb === 'stop'
+        ? '停止后该项目进程及对外端口将不可用，操作将写入审计日志。'
+        : verb === 'restart'
+          ? '重启期间该项目会有短暂中断，操作将经 ohpd 确认闸门执行并写入审计日志。'
+          : '启动后将按宝塔项目配置拉起进程并恢复监听端口，结果写入审计日志。',
+    onSuccess,
+  })
+}
+
+function requestInstanceAction(
+  hostId: string,
+  instance: DeploymentInstance,
+  verb: 'start' | 'stop' | 'restart',
+  onSuccess?: () => void,
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  const verbLabel = verb === 'start' ? '启动' : verb === 'stop' ? '停止' : '重启'
+  const actionCode = `instance_${verb}`
+  const targetLabel = instance.processName || instance.targetObjectId
+  const providerLabel =
+    instance.runtimeType === 'docker'
+      ? 'Docker'
+      : instance.runtimeType === 'systemd'
+        ? 'systemd'
+        : instance.runtimeType === 'bt-site'
+          ? '宝塔站点'
+          : `宝塔 ${instance.providerMeta?.projectType || '项目'}`
+
+  requestConfirm({
+    title: `${verbLabel}实例 ${targetLabel}（${providerLabel}）`,
+    description: `在 ${host.name} (${host.id}) 上通过 ${providerLabel} 提供者${verbLabel}实例「${targetLabel}」${instance.port > 0 ? `（端口 :${instance.port}）` : ''}。`,
+    riskLevel: verb === 'start' ? 'medium' : 'high',
+    hostId,
+    targetType: 'service',
+    targetObjectId: instance.id,
+    targetLabel,
+    actionCode,
+    confirmButtonText: `确认${verbLabel}实例`,
+    commandPreview: `POST /api/v1/hosts/${host.id}/actions actionCode=${actionCode} instanceId=${instance.id} (${instance.runtimeType})`,
+    impactSummary:
+      verb === 'stop'
+        ? '停止后该部署实例将中断服务响应；若对应运行时插件已停用，控制面将拒绝执行（HTTP 403）且不触碰真实进程。'
+        : '操作将由 ohpd 按实例运行时提供者派发执行并写入 PostgreSQL 审计流水，完成后自动刷新实例运行状态。',
+    execute: async () => {
+      const ok = await executeHostAction({
+        hostId,
+        targetType: 'service',
+        targetObjectId: instance.id,
+        targetLabel,
+        actionCode,
+        actionLabel: `${verbLabel}部署实例 ${targetLabel}`,
+      })
+      void refreshServices()
+      if (ok) {
+        onSuccess?.()
+      }
+    },
+  })
+}
+
+function requestDeleteBtBinding(hostId: string, panelUrl: string, onSuccess?: () => void): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  requestConfirm({
+    title: `解除 ${host.id} 的宝塔面板绑定`,
+    description: `将移除该主机保存的宝塔面板连接地址（${panelUrl || '已配置地址'}）与加密 API 密钥。`,
+    riskLevel: 'high',
+    hostId,
+    targetType: 'bt_panel',
+    targetObjectId: hostId,
+    targetLabel: panelUrl || hostId,
+    actionCode: 'bt_binding_delete',
+    confirmButtonText: '确认解除绑定',
+    commandPreview: `DELETE /api/v1/hosts/${host.id}/bt/binding`,
+    impactSummary:
+      '仅移除 OH Pilot 中保存的桥接配置，不会影响宿主机上的宝塔面板本身及任何站点、防火墙或数据库。',
+    execute: async () => {
+      try {
+        await ohpApi.deleteBtBinding(hostId, DEFAULT_ACTOR)
+        setFeedback('success', `已解除 ${host.id} 的宝塔面板绑定。`)
+        void refreshAuditLogs()
+        void fetchHostDetail(hostId, { silent: true })
+        onSuccess?.()
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '解除绑定失败'
+        setFeedback('error', `解除宝塔面板绑定失败：${msg}`)
+      }
+    },
+  })
+}
+
+function requestBtAction(
+  hostId: string,
+  payload: {
+    action: BtPanelActionCode
+    targetId?: string
+    targetLabel: string
+    params?: Record<string, string>
+    title: string
+    description: string
+    riskLevel: 'medium' | 'high'
+    confirmButtonText: string
+    commandPreview?: string
+    impactSummary: string
+    onSuccess?: () => void
+  },
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  requestConfirm({
+    title: payload.title,
+    description: payload.description,
+    riskLevel: payload.riskLevel,
+    hostId,
+    targetType: 'bt_panel',
+    targetObjectId: payload.targetId,
+    targetLabel: payload.targetLabel,
+    actionCode: payload.action,
+    confirmButtonText: payload.confirmButtonText,
+    commandPreview: payload.commandPreview,
+    impactSummary: payload.impactSummary,
+    execute: async () => {
+      try {
+        const resp = await ohpApi.runBtAction(hostId, {
+          action: payload.action,
+          targetId: payload.targetId,
+          targetLabel: payload.targetLabel,
+          params: payload.params,
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+
+        const detail = buildActionFeedbackDetail(resp.output)
+        if (resp.ok) {
+          setFeedback('success', resp.message || `已完成：${payload.title}`, detail)
+          payload.onSuccess?.()
+        } else {
+          setFeedback('error', resp.message || `操作被拦截或执行失败：${payload.title}`, detail)
+        }
+
+        void refreshAuditLogs()
+        void fetchHostDetail(hostId, { silent: true })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '请求宝塔面板桥接失败'
+        setFeedback('error', `执行「${payload.title}」失败：${msg}`)
+      }
+    },
+  })
+}
+
+/* ============================================================================
+ * 辅助交互（兼容服务备注、单点刷新与异常本地已阅标记）
  * ========================================================================== */
 
 function updateServiceNote(serviceId: string, note: string): void {
   const svc = serviceById(serviceId)
   if (!svc) return
   svc.opsNote = note.trim()
-  appendAuditLog({
-    actor: DEFAULT_ACTOR,
-    targetType: 'service',
-    targetLabel: svc.name,
-    action: '更新服务运维备注',
-    result: 'success',
-    detail: svc.opsNote ? `已更新备注：${svc.opsNote}` : '已清空服务运维备注。',
-    viaConfirmation: false,
-  })
-  setFeedback('success', `已保存「${svc.name}」的运维备注。`)
+  setFeedback('success', `已更新「${svc.name}」的当前会话备注。`)
 }
 
 function refreshEndpointObservation(endpointId: string): HostnameEndpoint | undefined {
   const ep = endpointById(endpointId)
-  if (!ep) return undefined
-  const ts = nowIso()
-  ep.observedAt = ts
-
-  const linkedHost = ep.linkedHostId ? serverById(ep.linkedHostId) : undefined
-  const linkedSite =
-    ep.linkedHostId && ep.linkedNginxSiteId
-      ? getNginxSiteRef(ep.linkedHostId, ep.linkedNginxSiteId)?.site
-      : undefined
-
-  if (linkedHost?.probeStatus === 'disconnected') {
-    ep.httpStatus = null
-    ep.httpLatencyMs = null
-    ep.endpointHealth = 'unknown'
-  } else if (linkedSite) {
-    ep.httpStatus = linkedSite.httpCheckCode ?? ep.httpStatus
-    if (ep.httpStatus === 200) {
-      const baseLatency = ep.httpLatencyMs ?? 45
-      ep.httpLatencyMs = Math.max(12, baseLatency + Math.floor(Math.random() * 9) - 4)
-      ep.endpointHealth = ep.tlsStatus === 'expiring' ? 'degraded' : 'ok'
-    } else if (ep.httpStatus && ep.httpStatus >= 500) {
-      ep.httpLatencyMs = 15 + Math.floor(Math.random() * 8)
-      ep.endpointHealth = 'error'
-    }
+  void refreshDomains()
+  if (ep) {
+    setFeedback('success', `已从控制面重新同步 ${ep.fqdn} 的最新观测数据。`)
   }
-
-  appendAuditLog({
-    actor: DEFAULT_ACTOR,
-    hostId: ep.linkedHostId,
-    targetType: 'endpoint',
-    targetLabel: ep.fqdn,
-    action: '刷新单点 DNS / HTTP 观测',
-    result: 'success',
-    detail: `主控单点观测完成：${ep.recordType} -> ${ep.observedValue ?? '缺测'}，HTTP ${ep.httpStatus ?? '超时/缺测'}（单点观测不代表全网生效）。`,
-    viaConfirmation: false,
-  })
-  setFeedback('success', `已刷新 ${ep.fqdn} 单点观测结果（HTTP ${ep.httpStatus ?? '超时'}）。`)
   return ep
 }
 
@@ -787,43 +1361,15 @@ function acknowledgeAnomaly(hostId: string, anomalyId: string): void {
   const anomaly = host?.anomalies.find((a) => a.id === anomalyId)
   if (!host || !anomaly) return
   anomaly.acknowledged = !anomaly.acknowledged
-  appendAuditLog({
-    actor: DEFAULT_ACTOR,
-    hostId,
-    targetType: 'host',
-    targetLabel: anomaly.targetLabel,
-    action: anomaly.acknowledged ? '确认已知异常' : '取消异常确认标记',
-    result: 'success',
-    detail: `${anomaly.acknowledged ? '标记已阅' : '恢复未确认'}：${anomaly.title}`,
-    viaConfirmation: false,
-  })
-  persistState()
-}
-
-function resetDemoState(): void {
-  const fresh = createInitialSnapshot()
-  servers.value = fresh.servers
-  hostDetails.value = fresh.hostDetails
-  projects.value = fresh.projects
-  services.value = fresh.services
-  unmappedHostProcesses.value = fresh.unmappedHostProcesses
-  registeredDomains.value = fresh.registeredDomains
-  hostnameEndpoints.value = fresh.hostnameEndpoints
-  auditLogs.value = fresh.auditLogs
-  pendingAction.value = null
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.removeItem(OPS_STORAGE_KEY)
-    } catch {
-      // ignore
-    }
-  }
-  setFeedback('success', '已恢复原型初始仿真数据与审计日志。')
+  setFeedback(
+    'success',
+    `${anomaly.acknowledged ? '已标为已阅' : '已恢复未确认'}：${anomaly.title}`,
+  )
 }
 
 export function useOpsStore() {
   return {
-    // 响应式领域数据
+    // 响应式领域数据（严格源自 ohpd 实时 API）
     servers,
     hostDetails,
     projects,
@@ -832,10 +1378,32 @@ export function useOpsStore() {
     registeredDomains,
     hostnameEndpoints,
     auditLogs,
+    // 实时连接与同步状态
+    dataMode,
+    hasInitialized,
+    isLoading,
+    isRefreshing,
+    isDiscovering,
+    lastSyncedAt,
+    apiError,
+    activeHostDetailId,
     // 内核确认与反馈状态
     pendingAction,
+    isExecutingAction,
     lastActionFeedback,
     summaryStats,
+    // 同步与轮询控制
+    refreshAll,
+    refreshHosts,
+    fetchHostDetail,
+    refreshAuditLogs,
+    refreshServices,
+    refreshDomains,
+    startPolling,
+    stopPolling,
+    setActiveHostDetailId,
+    isLoadingHostDetail,
+    getHostDetailError,
     // 查询方法
     serverById,
     hostDetailById,
@@ -854,6 +1422,7 @@ export function useOpsStore() {
     requestConfirm,
     confirmPendingAction,
     cancelPendingAction,
+    setFeedback,
     clearFeedback,
     appendAuditLog,
     // 业务交互操作
@@ -861,11 +1430,28 @@ export function useOpsStore() {
     requestRevokeSshKey,
     requestToggleFirewallRule,
     requestSystemdAction,
+    getSystemdUnitFile,
+    requestUpdateSystemdUnitFile,
     requestReloadNginx,
+    requestDockerAction,
     requestRestartContainer,
+    getDockerLogs,
+    getDockerInspect,
+    getComposeFile,
+    requestComposeAction,
+    requestUpdateComposeFile,
+    getBtBinding,
+    saveBtBinding,
+    testBtConnection,
+    getBtOverview,
+    getBtProjectLogs,
+    discoverHostAssets,
+    requestDeleteBtBinding,
+    requestBtAction,
+    requestBtProjectAction,
+    requestInstanceAction,
     updateServiceNote,
     refreshEndpointObservation,
     acknowledgeAnomaly,
-    resetDemoState,
   }
 }

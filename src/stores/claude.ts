@@ -1,5 +1,4 @@
 import { computed, ref } from 'vue'
-import { INITIAL_CLAUDE_SESSIONS } from '../data/mockDataset'
 import type {
   ChatCitation,
   ChatMessage,
@@ -17,9 +16,8 @@ const DEFAULT_GLOBAL_SCOPE: ChatScope = {
   routePath: '/',
 }
 
-function deepClone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
-}
+const LEGACY_MOCK_PATTERN =
+  /\b(hk-prod-01|sg-app-01|jp-tyo-02|de-fra-01|us-sjc-01|cn-sh-db-01|bkp-osaka-01|ep-console-edgecraft|ep-api-nebula|svc-prod-api|svc-edge-console|svc-edge-worker|proj-nebula|proj-edgecraft|edgecraft-console|nebulaops\.cn|chat-sess-sg-console|chat-sess-global-triage|chat-sess-hk-oom)\b/i
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -29,18 +27,53 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
+function createEmptyGlobalSession(): ChatSession {
+  const ts = nowIso()
+  return {
+    id: uid('chat-sess'),
+    title: '全局运维排查会话',
+    scope: { ...DEFAULT_GLOBAL_SCOPE },
+    createdAt: ts,
+    updatedAt: ts,
+    messages: [],
+  }
+}
+
+function isLegacyMockSession(session: ChatSession): boolean {
+  if (LEGACY_MOCK_PATTERN.test(session.id) || LEGACY_MOCK_PATTERN.test(session.title)) {
+    return true
+  }
+  const scopeText = `${session.scope?.targetId ?? ''} ${session.scope?.label ?? ''} ${session.scope?.sublabel ?? ''} ${session.scope?.routePath ?? ''}`
+  if (LEGACY_MOCK_PATTERN.test(scopeText)) return true
+  if (
+    Array.isArray(session.messages) &&
+    session.messages.some((m) => LEGACY_MOCK_PATTERN.test(m.content ?? ''))
+  ) {
+    return true
+  }
+  return false
+}
+
 function loadSessions(): ChatSession[] {
-  if (typeof window === 'undefined') return deepClone(INITIAL_CLAUDE_SESSIONS)
+  if (typeof window === 'undefined') return [createEmptyGlobalSession()]
   try {
     const raw = window.localStorage.getItem(CLAUDE_STORAGE_KEY)
-    if (!raw) return deepClone(INITIAL_CLAUDE_SESSIONS)
+    if (!raw) return [createEmptyGlobalSession()]
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return deepClone(INITIAL_CLAUDE_SESSIONS)
+      return [createEmptyGlobalSession()]
     }
-    return parsed as ChatSession[]
+    const cleaned = (parsed as ChatSession[]).filter((s) => s && !isLegacyMockSession(s))
+    if (cleaned.length !== parsed.length) {
+      if (cleaned.length > 0) {
+        window.localStorage.setItem(CLAUDE_STORAGE_KEY, JSON.stringify(cleaned))
+      } else {
+        window.localStorage.removeItem(CLAUDE_STORAGE_KEY)
+      }
+    }
+    return cleaned.length > 0 ? cleaned : [createEmptyGlobalSession()]
   } catch {
-    return deepClone(INITIAL_CLAUDE_SESSIONS)
+    return [createEmptyGlobalSession()]
   }
 }
 
@@ -138,8 +171,9 @@ function deleteSession(sessionId: string): void {
 }
 
 function resetSessions(): void {
-  sessions.value = deepClone(INITIAL_CLAUDE_SESSIONS)
-  activeSessionId.value = sessions.value[0]?.id ?? ''
+  const fresh = createEmptyGlobalSession()
+  sessions.value = [fresh]
+  activeSessionId.value = fresh.id
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(CLAUDE_STORAGE_KEY)
@@ -616,10 +650,16 @@ function getSuggestedPrompts(scope?: ChatScope): string[] {
       '帮我重载对应主机的 Nginx（测试只读保护）',
     ]
   }
+  const ops = useOpsStore()
+  const primaryHost = ops.servers.value[0]
+  const guardPrompt = primaryHost
+    ? `帮我登录 ${primaryHost.id} 重启异常服务（测试只读保护）`
+    : '帮我直接重启一台主机上的服务（测试只读保护）'
+
   return [
-    '按影响面梳理当前最优先处理的故障',
-    '有哪些域名到期、证书临期或 502 异常？',
-    '帮我登录 sg-app-01 重启 edgecraft-console（测试只读保护）',
+    '汇总当前纳管主机的实时负载、异常与探针新鲜度',
+    '有哪些磁盘高水位、容器异常或需要关注的 Nginx 站点？',
+    guardPrompt,
   ]
 }
 

@@ -337,10 +337,8 @@ function handleKeydown(event: KeyboardEvent) {
         <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-snug text-ink-muted">
           <span class="inline-flex items-center gap-1">
             <Lock class="h-3 w-3 shrink-0" aria-hidden="true" />
-            主控 ohpd 侧部署（原型模拟回复）
+            主控只读排查 · 本地规则演示，待接入 Claude 实例
           </span>
-          <span>·</span>
-          <span>会话保存在当前浏览器</span>
           <span>·</span>
           <span>禁止直接执行运维命令</span>
         </p>

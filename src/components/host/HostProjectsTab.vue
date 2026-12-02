@@ -5,11 +5,17 @@ import {
   ArrowRight,
   ArrowUpRight,
   Box,
+  Boxes,
   Cog,
   ExternalLink,
   FolderKanban,
+  Globe,
   Info,
   Layers,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Square,
   Terminal,
 } from 'lucide-vue-next'
 import type {
@@ -20,8 +26,10 @@ import type {
   UnmappedHostProcess,
 } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
+import { usePluginStore } from '@/stores/plugins'
 import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
+import { getManagingPluginId, getRuntimeProviderMeta } from '@/components/services/serviceFormat'
 import { focusFrameClass, formatTimeShort, type HostDetailTabId } from './hostFormat'
 
 const props = defineProps<{
@@ -35,6 +43,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const opsStore = useOpsStore()
+const pluginStore = usePluginStore()
 
 interface HostServiceGroup {
   project: Project | undefined
@@ -126,7 +135,7 @@ function entryStatusLabel(status: BusinessService['entryCheck']['status']): stri
     case 'fail':
       return '入口失败'
     default:
-      return '入口未知'
+      return '未探测'
   }
 }
 
@@ -150,13 +159,29 @@ function envLabel(env: Project['environment'] | undefined): string {
   return '未分类'
 }
 
+function isInstancePluginDisabled(inst: DeploymentInstance): boolean {
+  return !pluginStore.isEnabled(getManagingPluginId(inst))
+}
+
 function goService(serviceId: string) {
   router.push({ path: '/services', query: { service: serviceId } })
 }
 
 function jumpLocalObject(inst: DeploymentInstance) {
-  const targetTab: HostDetailTabId = inst.runtimeType === 'docker' ? 'docker' : 'systemd'
-  emit('focusObject', { tab: targetTab, objectId: inst.targetObjectId })
+  const provider = getRuntimeProviderMeta(inst)
+  emit('focusObject', { tab: provider.hostTab, objectId: inst.targetObjectId })
+}
+
+function triggerInstanceAction(
+  inst: DeploymentInstance,
+  verb: 'start' | 'stop' | 'restart',
+) {
+  if (isInstancePluginDisabled(inst)) return
+  opsStore.requestInstanceAction(props.host.id, inst, verb)
+}
+
+function handleDiscover() {
+  void opsStore.discoverHostAssets(props.host.id)
 }
 </script>
 
@@ -170,7 +195,20 @@ function jumpLocalObject(inst: DeploymentInstance) {
           关系层级：<strong class="font-medium text-ink">项目 → 业务服务 → 本机部署实例</strong>（实例状态与服务外部入口检查严格分离展示）
         </span>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <Button
+          size="xs"
+          variant="outline"
+          :disabled="opsStore.isDiscovering.value"
+          title="从当前主机扫描 Docker Compose、宝塔项目/站点与 Nginx 域名并同步"
+          @click="handleDiscover"
+        >
+          <RefreshCw
+            class="h-3 w-3"
+            :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
+          />
+          <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+        </Button>
         <Badge variant="outline" size="xs" mono>
           {{ groupedByProject.length }} 项目
         </Badge>
@@ -284,10 +322,12 @@ function jumpLocalObject(inst: DeploymentInstance) {
                 >
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <Badge variant="default" size="xs">
+                      <Badge :variant="getRuntimeProviderMeta(inst).badgeVariant" size="xs">
                         <Box v-if="inst.runtimeType === 'docker'" class="h-3 w-3" />
+                        <Boxes v-else-if="inst.runtimeType === 'bt-project'" class="h-3 w-3" />
+                        <Globe v-else-if="inst.runtimeType === 'bt-site'" class="h-3 w-3" />
                         <Cog v-else class="h-3 w-3" />
-                        {{ inst.runtimeType === 'docker' ? 'Docker' : 'systemd' }}
+                        {{ getRuntimeProviderMeta(inst).label }}
                       </Badge>
                       <span class="font-mono-num text-xs font-medium text-ink">
                         {{ inst.targetObjectId }}
@@ -299,21 +339,78 @@ function jumpLocalObject(inst: DeploymentInstance) {
                       />
                     </div>
 
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      class="h-6 px-1.5 text-[11px] text-marker"
-                      @click="jumpLocalObject(inst)"
-                    >
-                      查看本机{{ inst.runtimeType === 'docker' ? '容器' : '单元' }}
-                      <ArrowUpRight class="h-3 w-3" />
-                    </Button>
+                    <div class="flex flex-wrap items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        class="h-6 px-1.5 text-[11px]"
+                        :disabled="isInstancePluginDisabled(inst)"
+                        :title="
+                          isInstancePluginDisabled(inst)
+                            ? '插件已停用 · 真实进程未受影响'
+                            : `重启 ${inst.processName || inst.targetObjectId}`
+                        "
+                        @click="triggerInstanceAction(inst, 'restart')"
+                      >
+                        <RotateCcw class="h-3 w-3" />
+                        重启
+                      </Button>
+                      <Button
+                        v-if="inst.status === 'running'"
+                        size="xs"
+                        variant="ghost"
+                        class="h-6 px-1.5 text-[11px] text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
+                        :disabled="isInstancePluginDisabled(inst)"
+                        :title="
+                          isInstancePluginDisabled(inst)
+                            ? '插件已停用 · 真实进程未受影响'
+                            : `停止 ${inst.processName || inst.targetObjectId}`
+                        "
+                        @click="triggerInstanceAction(inst, 'stop')"
+                      >
+                        <Square class="h-3 w-3" />
+                        停止
+                      </Button>
+                      <Button
+                        v-else
+                        size="xs"
+                        variant="outline"
+                        class="h-6 px-1.5 text-[11px]"
+                        :disabled="isInstancePluginDisabled(inst)"
+                        :title="
+                          isInstancePluginDisabled(inst)
+                            ? '插件已停用 · 真实进程未受影响'
+                            : `启动 ${inst.processName || inst.targetObjectId}`
+                        "
+                        @click="triggerInstanceAction(inst, 'start')"
+                      >
+                        <Play class="h-3 w-3" />
+                        启动
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        class="h-6 px-1.5 text-[11px] text-marker"
+                        @click="jumpLocalObject(inst)"
+                      >
+                        查看{{ getRuntimeProviderMeta(inst).targetObjectLabel }}
+                        <ArrowUpRight class="h-3 w-3" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="isInstancePluginDisabled(inst)"
+                    class="flex items-center justify-between gap-2 rounded-[4px] border border-dashed border-border bg-muted/40 px-2 py-0.5 text-[10.5px] text-ink-muted"
+                  >
+                    <span>插件已停用 · 真实进程未受影响</span>
+                    <Badge variant="outline" size="xs" mono>{{ getManagingPluginId(inst) }}</Badge>
                   </div>
 
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-muted">
-                    <span>进程 <span class="font-mono-num text-ink-2">{{ inst.processName }}</span></span>
-                    <span>版本 <span class="font-mono-num text-ink-2">{{ inst.version }}</span></span>
-                    <span>端口 <span class="font-mono-num text-ink-2">:{{ inst.port }}</span></span>
+                    <span>进程 <span class="font-mono-num text-ink-2">{{ inst.processName || '—' }}</span></span>
+                    <span>版本 <span class="font-mono-num text-ink-2">{{ inst.version || '—' }}</span></span>
+                    <span>端口 <span class="font-mono-num text-ink-2">{{ inst.port > 0 ? `:${inst.port}` : '—' }}</span></span>
                     <span>更新 <span class="font-mono-num">{{ formatTimeShort(inst.updatedAt) }}</span></span>
                   </div>
 
@@ -383,9 +480,23 @@ function jumpLocalObject(inst: DeploymentInstance) {
     </div>
 
     <InkCard v-else :seed="`host-proj-empty-${host.id}`" padding="md">
-      <p class="text-xs text-ink-muted">
-        该主机目前未绑定已注册的业务项目或服务实例。
-      </p>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="text-xs text-ink-muted">
+          该主机目前未绑定已注册的业务项目或服务实例，可从真机自动发现 Compose 栈与宝塔项目。
+        </p>
+        <Button
+          size="xs"
+          variant="outline"
+          :disabled="opsStore.isDiscovering.value"
+          @click="handleDiscover"
+        >
+          <RefreshCw
+            class="h-3 w-3"
+            :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
+          />
+          <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+        </Button>
+      </div>
     </InkCard>
 
     <InkDivider :seed="`host-proj-divider-${host.id}`" label="未归并主机进程审计" />

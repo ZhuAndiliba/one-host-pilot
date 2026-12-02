@@ -3,8 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Activity,
+  Boxes,
   Container,
+  Globe,
   Layers,
+  RefreshCw,
   RotateCcw,
   Search,
   Server,
@@ -22,6 +25,7 @@ import {
   getInstanceStatusMeta,
   getRollupMeta,
   getRunningRatioText,
+  getRuntimeProviderMeta,
   getServiceCardStatus,
   TIER_LABELS,
 } from '@/components/services/serviceFormat'
@@ -102,7 +106,10 @@ const filteredServices = computed<BusinessService[]>(() => {
     }
 
     if (statusFilter.value === 'attention') {
-      const needsAttention = svc.runtimeRollupStatus !== 'healthy' || svc.entryCheck.status !== 'ok'
+      const needsAttention =
+        svc.runtimeRollupStatus !== 'healthy' ||
+        svc.entryCheck.status === 'fail' ||
+        svc.entryCheck.status === 'warn'
       if (!needsAttention) return false
     } else if (statusFilter.value === 'degraded') {
       if (svc.runtimeRollupStatus !== 'degraded' && svc.entryCheck.status !== 'warn') return false
@@ -110,20 +117,26 @@ const filteredServices = computed<BusinessService[]>(() => {
       if (
         svc.runtimeRollupStatus !== 'down' &&
         svc.runtimeRollupStatus !== 'unknown' &&
-        svc.entryCheck.status !== 'fail' &&
-        svc.entryCheck.status !== 'unknown'
+        svc.entryCheck.status !== 'fail'
       ) {
         return false
       }
     } else if (statusFilter.value === 'healthy') {
-      if (svc.runtimeRollupStatus !== 'healthy' || svc.entryCheck.status !== 'ok') return false
+      if (
+        svc.runtimeRollupStatus !== 'healthy' ||
+        svc.entryCheck.status === 'fail' ||
+        svc.entryCheck.status === 'warn'
+      ) {
+        return false
+      }
     }
 
     if (keyword) {
       const hostHaystack = svc.instances
         .map((inst) => {
           const host = opsStore.serverById(inst.hostId)
-          return `${inst.hostId} ${host?.name ?? ''} ${host?.region ?? ''} ${inst.targetObjectId} ${inst.runtimeType}`
+          const provider = getRuntimeProviderMeta(inst)
+          return `${inst.hostId} ${host?.name ?? ''} ${host?.region ?? ''} ${inst.targetObjectId} ${inst.runtimeType} ${provider.label}`
         })
         .join(' ')
       const haystack = `${svc.name} ${svc.summary} ${svc.id} ${proj?.name ?? ''} ${proj?.code ?? ''} ${svc.entryCheck.url} ${hostHaystack}`.toLowerCase()
@@ -138,11 +151,12 @@ const filteredServices = computed<BusinessService[]>(() => {
 const stats = computed(() => {
   const list = allServices.value
   const attention = list.filter(
-    (s) => s.runtimeRollupStatus !== 'healthy' || s.entryCheck.status !== 'ok',
+    (s) =>
+      s.runtimeRollupStatus !== 'healthy' ||
+      s.entryCheck.status === 'fail' ||
+      s.entryCheck.status === 'warn',
   ).length
-  const entryFailed = list.filter(
-    (s) => s.entryCheck.status === 'fail' || s.entryCheck.status === 'unknown',
-  ).length
+  const entryFailed = list.filter((s) => s.entryCheck.status === 'fail').length
   const totalInstances = list.reduce((sum, s) => sum + s.instances.length, 0)
   return {
     total: list.length,
@@ -152,6 +166,10 @@ const stats = computed(() => {
     unmapped: opsStore.unmappedHostProcesses.value.length,
   }
 })
+
+function handleDiscover() {
+  void opsStore.discoverHostAssets()
+}
 
 // 选中状态与 URL ?service=<id> 双向同步
 const selectedServiceId = ref<string>('')
@@ -237,45 +255,102 @@ const statusFilterOptions: Array<{
         </p>
       </div>
 
-      <!-- 紧凑状态读数条 -->
+      <!-- 紧凑状态读数条 + 从真机发现按钮 -->
       <div class="flex flex-wrap items-center gap-2">
-        <div class="ll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface px-2.5 py-1 text-xs">
+        <Button
+          size="xs"
+          variant="outline"
+          :disabled="opsStore.isDiscovering.value"
+          title="从已接入主机扫描 Docker Compose、宝塔项目/站点与 Nginx 域名并同步到控制面"
+          @click="handleDiscover"
+        >
+          <RefreshCw
+            class="h-3 w-3"
+            :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
+          />
+          <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+        </Button>
+
+        <div
+          :class="
+            isLooseleaf
+              ? 'll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface px-2.5 py-1 text-xs'
+              : 'flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs'
+          "
+        >
           <span class="text-ink-muted">业务服务</span>
           <span class="font-mono-num font-semibold text-ink">{{ stats.total }}</span>
           <span class="text-ink-faint">/</span>
           <span class="font-mono-num text-[11px] text-ink-muted">{{ stats.totalInstances }} 实例</span>
         </div>
         <div
-          class="ll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] px-2.5 py-1 text-xs"
-          :class="
+          class="flex items-center gap-1.5 px-2.5 py-1 text-xs"
+          :class="[
+            isLooseleaf ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px]' : 'rounded-md border',
             stats.attention > 0
               ? 'border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn'
-              : 'border-[var(--ll-border)] bg-surface text-ink-2'
-          "
+              : 'border-border bg-card text-ink-2',
+          ]"
         >
           <span>需关注</span>
           <span class="font-mono-num font-semibold">{{ stats.attention }}</span>
         </div>
         <div
-          class="ll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] px-2.5 py-1 text-xs"
-          :class="
+          class="flex items-center gap-1.5 px-2.5 py-1 text-xs"
+          :class="[
+            isLooseleaf ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px]' : 'rounded-md border',
             stats.entryFailed > 0
               ? 'border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
-              : 'border-[var(--ll-border)] bg-surface text-ink-2'
-          "
+              : 'border-border bg-card text-ink-2',
+          ]"
         >
           <span>入口不可用</span>
           <span class="font-mono-num font-semibold">{{ stats.entryFailed }}</span>
         </div>
-        <div class="ll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-dashed border-[var(--ll-border)] bg-paper-2/70 px-2.5 py-1 text-xs text-ink-2">
+        <div
+          v-if="stats.unmapped > 0"
+          :class="
+            isLooseleaf
+              ? 'll-ink-shadow-sm flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-dashed border-[var(--ll-border)] bg-paper-2/70 px-2.5 py-1 text-xs text-ink-2'
+              : 'flex items-center gap-1.5 rounded-md border border-dashed border-border bg-muted/40 px-2.5 py-1 text-xs text-ink-2'
+          "
+        >
           <span>未归并同名进程</span>
           <span class="font-mono-num font-semibold text-ink">{{ stats.unmapped }}</span>
         </div>
       </div>
     </header>
 
+    <!-- 空数据时直接呈现单栏简洁空态（避免右侧 460px 空白列） -->
+    <template v-if="allServices.length === 0">
+      <InkCard seed="services-empty-live" density="crisp" padding="md">
+        <div class="flex flex-col items-center justify-center gap-2 py-8 text-center">
+          <p class="font-hand text-sm font-semibold text-ink">当前暂无纳管业务服务</p>
+          <p class="max-w-md text-xs text-ink-muted">
+            控制面数据库尚未录入项目与业务服务映射；可点击下方按钮直接从真实主机自动发现 Compose 应用栈、工作池与宝塔项目。
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            :disabled="opsStore.isDiscovering.value"
+            @click="handleDiscover"
+          >
+            <RefreshCw
+              class="h-3 w-3"
+              :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
+            />
+            <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+          </Button>
+        </div>
+      </InkCard>
+      <UnmappedProcessesSection v-if="opsStore.unmappedHostProcesses.value.length > 0" />
+    </template>
+
     <!-- 主体：桌面端中栏清单 + 右栏独立滚动详情；窄屏端单栏 + Sheet 抽屉 -->
-    <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_420px] xl:grid-cols-[minmax(0,1fr)_460px]">
+    <div
+      v-else
+      class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_420px] xl:grid-cols-[minmax(0,1fr)_460px]"
+    >
       <!-- 中栏：紧凑筛选 + 服务清单 + 底部未归并进程 -->
       <div class="flex min-w-0 flex-col gap-3">
         <!-- 紧凑筛选条 -->
@@ -434,9 +509,11 @@ const statusFilterOptions: Array<{
                   />
                   <span>{{ getHostShortRegion(opsStore.serverById(inst.hostId)) }}</span>
                   <Container v-if="inst.runtimeType === 'docker'" class="h-3 w-3 text-ink-muted" />
+                  <Boxes v-else-if="inst.runtimeType === 'bt-project'" class="h-3 w-3 text-ink-muted" />
+                  <Globe v-else-if="inst.runtimeType === 'bt-site'" class="h-3 w-3 text-ink-muted" />
                   <Terminal v-else class="h-3 w-3 text-ink-muted" />
                   <span class="font-mono-num text-[10px] text-ink-muted">
-                    {{ inst.runtimeType === 'docker' ? 'Docker' : 'systemd' }}
+                    {{ getRuntimeProviderMeta(inst).shortLabel }}
                   </span>
                 </span>
               </div>
@@ -469,8 +546,8 @@ const statusFilterOptions: Array<{
                     </span>
                   </div>
                   <InkBadge
-                    :status="getEntryCheckMeta(svc.entryCheck.status).badgeStatus"
-                    :label="getEntryCheckMeta(svc.entryCheck.status).label"
+                    :status="getEntryCheckMeta(svc.entryCheck.status, svc.entryCheck).badgeStatus"
+                    :label="getEntryCheckMeta(svc.entryCheck.status, svc.entryCheck).label"
                     size="xs"
                   />
                 </div>
@@ -493,7 +570,21 @@ const statusFilterOptions: Array<{
           </InkCard>
         </div>
 
-        <!-- 筛选无结果占位 -->
+        <!-- 空数据 / 筛选无结果占位 -->
+        <InkCard
+          v-else-if="allServices.length === 0"
+          seed="services-empty-live"
+          density="crisp"
+          padding="md"
+        >
+          <div class="flex flex-col items-center justify-center gap-1.5 py-6 text-center">
+            <p class="font-hand text-sm font-semibold text-ink">当前暂无纳管业务服务</p>
+            <p class="text-[11px] text-ink-muted">
+              控制面数据库尚未录入项目与业务服务映射；宿主机运行状态仍可在「服务器总览」与单机详情中实时查看。
+            </p>
+          </div>
+        </InkCard>
+
         <InkCard v-else seed="services-empty-state" density="crisp" padding="md">
           <div class="flex flex-col items-center justify-center gap-2 py-6 text-center">
             <p class="font-hand text-sm font-semibold text-ink">没有符合当前筛选条件的业务服务</p>

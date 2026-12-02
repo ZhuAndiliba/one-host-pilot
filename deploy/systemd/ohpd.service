@@ -1,0 +1,28 @@
+[Unit]
+Description=One-Host Pilot Control-Plane Server (ohpd)
+Documentation=https://github.com/one-host-pilot/one-host-pilot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/programs/one-host-pilot/backend
+EnvironmentFile=/etc/ohp/ohpd.env
+ExecStart=/usr/local/bin/ohpd serve
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65535
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

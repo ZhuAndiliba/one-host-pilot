@@ -5,7 +5,7 @@ import type { AuditLogEntry, AuditResult, ServerNode } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
-import { formatTimeShort } from './hostFormat'
+import { formatAuditAction, formatFullLocalTime, formatTimeShort } from './hostFormat'
 
 const props = defineProps<{
   host: ServerNode
@@ -71,6 +71,8 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
       return '插件'
     case 'claude':
       return 'Claude 只读'
+    case 'bt_panel':
+      return '宝塔面板'
     default:
       return type
   }
@@ -142,14 +144,19 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
               :key="entry.id"
               class="align-top transition-colors hover:bg-surface-hover"
             >
-              <td class="whitespace-nowrap py-2 pl-3 pr-2 font-mono-num text-[11px] text-ink-2">
+              <td
+                class="whitespace-nowrap py-2 pl-3 pr-2 font-mono-num text-[11px] text-ink-2"
+                :title="formatFullLocalTime(entry.timestamp)"
+              >
                 {{ formatTimeShort(entry.timestamp) }}
               </td>
               <td class="whitespace-nowrap py-2 px-2 font-mono-num text-[11px] text-ink">
                 {{ entry.actor }}
               </td>
               <td class="py-2 px-2">
-                <div class="font-medium text-ink">{{ entry.action }}</div>
+                <div class="font-medium text-ink" :title="entry.action">
+                  {{ formatAuditAction(entry.action) }}
+                </div>
                 <div class="mt-0.5 flex flex-wrap items-center gap-1">
                   <Badge variant="outline" size="xs">
                     {{ targetTypeLabel(entry.targetType) }}
