@@ -1302,7 +1302,8 @@ func (s *PGStore) ListServices(ctx context.Context) (protocol.ServicesPayload, e
 	defer instRows.Close()
 
 	// Collect latest Docker/systemd live states per host for live hydration.
-	liveDocker := make(map[string]map[string]string) // hostID -> containerName -> status
+	liveDocker := make(map[string]map[string]string)       // hostID -> containerName|ID -> status
+	liveDockerByName := make(map[string]map[string]string) // hostID -> containerName -> status
 	liveSystemd := make(map[string]map[string]string)
 	invRows, invErr := s.pool.Query(ctx, `
 		SELECT host_id, docker_containers_json, systemd_units_json
@@ -1317,16 +1318,19 @@ func (s *PGStore) ListServices(ctx context.Context) (protocol.ServicesPayload, e
 				var ctrs []protocol.ProbeDockerContainer
 				if len(dkRaw) > 0 && json.Unmarshal(dkRaw, &ctrs) == nil {
 					m := make(map[string]string, len(ctrs))
+					byName := make(map[string]string, len(ctrs))
 					for _, c := range ctrs {
 						st := mapContainerStateToInstanceStatus(c.State)
 						if c.Name != "" {
 							m[c.Name] = st
+							byName[c.Name] = st
 						}
 						if c.ID != "" {
 							m[c.ID] = st
 						}
 					}
 					liveDocker[hid] = m
+					liveDockerByName[hid] = byName
 				}
 				var units []protocol.ProbeSystemdUnit
 				if len(sdRaw) > 0 && json.Unmarshal(sdRaw, &units) == nil {
@@ -1366,7 +1370,27 @@ func (s *PGStore) ListServices(ctx context.Context) (protocol.ServicesPayload, e
 		switch inst.RuntimeType {
 		case "docker":
 			if hm, ok := liveDocker[inst.HostID]; ok {
-				if st, found := hm[inst.TargetObjectID]; found {
+				if poolPrefix := strings.TrimSpace(inst.ProviderMeta["poolPrefix"]); poolPrefix != "" {
+					// Recompute live poolRunning/poolSize across all containers matching this pool prefix.
+					var liveTotal, liveRunning int
+					for name, st := range liveDockerByName[inst.HostID] {
+						if m := replicaPoolRe.FindStringSubmatch(name); len(m) == 3 && m[1] == poolPrefix {
+							liveTotal++
+							if st == "running" {
+								liveRunning++
+							}
+						}
+					}
+					if liveTotal > 0 {
+						inst.ProviderMeta["poolSize"] = fmt.Sprintf("%d", liveTotal)
+						inst.ProviderMeta["poolRunning"] = fmt.Sprintf("%d", liveRunning)
+						if liveRunning > 0 {
+							inst.Status = "running"
+						} else {
+							inst.Status = "exited"
+						}
+					}
+				} else if st, found := hm[inst.TargetObjectID]; found {
 					inst.Status = st
 				}
 			}
@@ -1621,7 +1645,12 @@ func (s *PGStore) ApplyDiscoveryPlan(ctx context.Context, hostID string, plan Di
 				name = EXCLUDED.name,
 				summary = EXCLUDED.summary,
 				runtime_rollup_status = EXCLUDED.runtime_rollup_status,
-				entry_check_json = CASE WHEN EXCLUDED.entry_check_json <> '{}'::jsonb THEN EXCLUDED.entry_check_json ELSE business_services.entry_check_json END,
+				entry_check_json = CASE
+					WHEN COALESCE(EXCLUDED.entry_check_json->>'url', '') <> '' THEN EXCLUDED.entry_check_json
+					WHEN COALESCE(business_services.entry_check_json->>'url', '') <> '' THEN business_services.entry_check_json
+					WHEN EXCLUDED.entry_check_json <> '{}'::jsonb THEN EXCLUDED.entry_check_json
+					ELSE business_services.entry_check_json
+				END,
 				updated_at = EXCLUDED.updated_at
 			WHERE business_services.source = 'discovered'
 		`, svc.ID, svc.ProjectID, svc.Name, svc.Summary, tier, rollup, string(checkJSON), svc.OpsNote, ts)
@@ -1667,6 +1696,53 @@ func (s *PGStore) ApplyDiscoveryPlan(ctx context.Context, hostID string, plan Di
 			return stats, fmt.Errorf("upsert discovered instance %s (%s): %w", inst.ID, inst.TargetObjectID, err)
 		}
 		stats.InstancesUpserted++
+	}
+
+	// Recompute runtime_rollup_status across ALL hosts' instances for every touched service.
+	touchedSvcIDs := make(map[string]struct{}, len(plan.Services))
+	for _, svc := range plan.Services {
+		touchedSvcIDs[svc.ID] = struct{}{}
+	}
+	for _, inst := range plan.Instances {
+		if inst.ServiceID != "" {
+			touchedSvcIDs[inst.ServiceID] = struct{}{}
+		}
+	}
+	for svcID := range touchedSvcIDs {
+		rows, qErr := tx.Query(ctx, `
+			SELECT status, provider_meta_json
+			FROM deployment_instances
+			WHERE service_id = $1
+		`, svcID)
+		if qErr != nil {
+			return stats, fmt.Errorf("query instances for rollup %s: %w", svcID, qErr)
+		}
+		var allInsts []protocol.DeploymentInstance
+		for rows.Next() {
+			var st string
+			var metaRaw []byte
+			if scanErr := rows.Scan(&st, &metaRaw); scanErr == nil {
+				di := protocol.DeploymentInstance{Status: st}
+				if len(metaRaw) > 0 {
+					var meta map[string]string
+					if json.Unmarshal(metaRaw, &meta) == nil && len(meta) > 0 {
+						di.ProviderMeta = meta
+					}
+				}
+				allInsts = append(allInsts, di)
+			}
+		}
+		rows.Close()
+		if len(allInsts) > 0 {
+			rollup := ComputeServiceRollupStatus(allInsts)
+			if _, uErr := tx.Exec(ctx, `
+				UPDATE business_services
+				SET runtime_rollup_status = $2, updated_at = $3
+				WHERE id = $1
+			`, svcID, rollup, ts); uErr != nil {
+				return stats, fmt.Errorf("update multi-host rollup for %s: %w", svcID, uErr)
+			}
+		}
 	}
 
 	// Track actual persisted domain IDs (in case a domain already existed with a different ID).
@@ -1778,6 +1854,41 @@ func (s *PGStore) ApplyDiscoveryPlan(ctx context.Context, hostID string, plan Di
 		if err != nil {
 			return stats, fmt.Errorf("insert endpoint observation %s: %w", epID, err)
 		}
+	}
+
+	// Prune orphaned auto-discovered services (0 deployment_instances) and projects
+	// (0 business_services) cleanly without ever deleting deployment_instances.
+	if _, err := tx.Exec(ctx, `
+		UPDATE hostname_endpoints
+		SET linked_service_id = NULL, updated_at = $1
+		WHERE linked_service_id IN (
+			SELECT bs.id
+			FROM business_services bs
+			WHERE bs.source = 'discovered'
+			  AND NOT EXISTS (
+				SELECT 1 FROM deployment_instances di WHERE di.service_id = bs.id
+			  )
+		)
+	`, ts); err != nil {
+		return stats, fmt.Errorf("unlink orphaned discovered services: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM business_services bs
+		WHERE bs.source = 'discovered'
+		  AND NOT EXISTS (
+			SELECT 1 FROM deployment_instances di WHERE di.service_id = bs.id
+		  )
+	`); err != nil {
+		return stats, fmt.Errorf("prune orphaned discovered services: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM projects p
+		WHERE p.source = 'discovered'
+		  AND NOT EXISTS (
+			SELECT 1 FROM business_services bs WHERE bs.project_id = p.id
+		  )
+	`); err != nil {
+		return stats, fmt.Errorf("prune orphaned discovered projects: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -110,16 +111,16 @@ func TestPhase8_DiscoveryEngine_ConsolidatesPoolTriLinksAndHonestExpiry(t *testi
 	}
 	var foundPool, foundNezha, foundBtP bool
 	for _, s := range svcs.Services {
-		if s.ID == "svc-wk-browser" {
+		if s.ID == "svc-host-ubuntu-main-wk-browser" {
 			foundPool = true
 			if len(s.Instances) != 1 || !strings.Contains(s.Instances[0].ProcessName, "5 副本池") {
 				t.Fatalf("expected consolidated 5-replica pool instance, got %+v", s.Instances)
 			}
 		}
-		if s.ID == "svc-dashboard" && s.Name == "nezha-dashboard" {
+		if s.ID == "svc-host-ubuntu-main-dashboard" && s.Name == "nezha-dashboard" {
 			foundNezha = true
 		}
-		if s.ID == "svc-bt-p" {
+		if s.ID == "svc-host-ubuntu-main-bt-p" {
 			foundBtP = true
 			if len(s.Instances) != 1 || s.Instances[0].RuntimeType != "bt-project" || s.Instances[0].ManagedBy != "bt-panel" || s.Instances[0].Port != 8912 {
 				t.Fatalf("unexpected bt-project instance: %+v", s.Instances)
@@ -149,11 +150,11 @@ func TestPhase8_DiscoveryEngine_ConsolidatesPoolTriLinksAndHonestExpiry(t *testi
 	for _, ep := range doms.Endpoints {
 		epByFQDN[ep.FQDN] = ep
 	}
-	if epByFQDN["media.example.org"].LinkedServiceID != "svc-libretv-direct" {
-		t.Fatalf("expected media.example.org linked to svc-libretv-direct, got %q", epByFQDN["media.example.org"].LinkedServiceID)
+	if epByFQDN["media.example.org"].LinkedServiceID != "svc-host-ubuntu-main-libretv-direct" {
+		t.Fatalf("expected media.example.org linked to svc-host-ubuntu-main-libretv-direct, got %q", epByFQDN["media.example.org"].LinkedServiceID)
 	}
-	if epByFQDN["api.example.net"].LinkedServiceID != "svc-new-api" {
-		t.Fatalf("expected api.example.net linked to svc-new-api, got %q", epByFQDN["api.example.net"].LinkedServiceID)
+	if epByFQDN["api.example.net"].LinkedServiceID != "svc-host-ubuntu-main-new-api" {
+		t.Fatalf("expected api.example.net linked to svc-host-ubuntu-main-new-api, got %q", epByFQDN["api.example.net"].LinkedServiceID)
 	}
 	if epByFQDN["app.example.org"].LinkedServiceID != "" {
 		t.Fatalf("expected stopped app.example.org to remain unlinked, got %q", epByFQDN["app.example.org"].LinkedServiceID)
@@ -286,5 +287,157 @@ func TestPhase8_UnifiedInstanceControlAndPluginDegradation(t *testing.T) {
 	}, nil)
 	if discRec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on disconnected host instance_restart, got %d: %s", discRec.Code, discRec.Body.String())
+	}
+}
+
+func TestPhase13_MultiHostDiscoveryPreservesEntryURLPoolMetaAndRollup(t *testing.T) {
+	store := NewMemStore()
+	cfg := DefaultConfig()
+	srv := NewServer(cfg, store)
+	srv.SetExecutor(&fakeExecutor{})
+	srv.SetDNSLookup(func(_ context.Context, _ string) ([]string, error) {
+		return []string{"1.2.3.4"}, nil
+	})
+
+	clock := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	srv.SetClock(func() time.Time { return clock })
+
+	regA := registerTestHost(t, srv, "host-a", "Host A (ubuntu)")
+	regB := registerTestHost(t, srv, "host-b", "Host B (krA)")
+
+	// Host A: Compose stack `new-api` with Nginx entry URL + 20-replica wk-browser pool (20/20 running) + 3proxy (running).
+	ctrsA := []protocol.ProbeDockerContainer{
+		{ID: "a-api", Name: "new-api", Image: "calciumion/new-api:latest", ComposeProject: "new-api", ComposeService: "new-api", ComposeWorkdir: "/opt/new-api", State: "running", Ports: []string{"0.0.0.0:65530->3000/tcp"}},
+		{ID: "a-3p", Name: "3proxy", Image: "3proxy:latest", State: "running", Ports: []string{"0.0.0.0:1080->1080/tcp"}},
+	}
+	for i := 1; i <= 20; i++ {
+		ctrsA = append(ctrsA, protocol.ProbeDockerContainer{
+			ID:    fmt.Sprintf("a-wk-%d", i),
+			Name:  fmt.Sprintf("wk-browser-%d", i),
+			Image: "codex-worker-browser:latest",
+			State: "running",
+		})
+	}
+	tlsValid := 365
+	doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", protocol.ProbeReport{
+		HostID:        regA.HostID,
+		CredentialID:  regA.CredentialID,
+		PayloadDigest: "sha256:mh-a",
+		HostMeta:      &protocol.ProbeHostMeta{Hostname: "ubuntu", IP: "10.0.0.1"},
+		Inventory: &protocol.ProbeInventory{
+			DockerContainers: ctrsA,
+			NginxSites: []protocol.ProbeNginxSite{
+				{Name: "api.example.net", ServerNames: []string{"api.example.net"}, ListenPorts: []int{443}, RootOrUpstream: "http://127.0.0.1:65530", Status: "ok", TLSDaysLeft: &tlsValid, ConfigExcerpt: "proxy_pass http://127.0.0.1:65530;"},
+			},
+		},
+	}, probeHeaders(regA))
+
+	// Host B: SAME Compose stack `new-api` WITHOUT Nginx URL + 8-replica wk-browser pool (6/8 running -> degraded) + 3proxy (exited).
+	ctrsB := []protocol.ProbeDockerContainer{
+		{ID: "b-api", Name: "new-api", Image: "calciumion/new-api:latest", ComposeProject: "new-api", ComposeService: "new-api", ComposeWorkdir: "/opt/new-api", State: "running", Ports: []string{"0.0.0.0:65530->3000/tcp"}},
+		{ID: "b-3p", Name: "3proxy", Image: "3proxy:latest", State: "exited", Ports: []string{"0.0.0.0:1080->1080/tcp"}},
+	}
+	for i := 1; i <= 8; i++ {
+		st := "running"
+		if i > 6 {
+			st = "exited"
+		}
+		ctrsB = append(ctrsB, protocol.ProbeDockerContainer{
+			ID:    fmt.Sprintf("b-wk-%d", i),
+			Name:  fmt.Sprintf("wk-browser-%d", i),
+			Image: "codex-worker-browser:latest",
+			State: st,
+		})
+	}
+	doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", protocol.ProbeReport{
+		HostID:        regB.HostID,
+		CredentialID:  regB.CredentialID,
+		PayloadDigest: "sha256:mh-b",
+		HostMeta:      &protocol.ProbeHostMeta{Hostname: "krA", IP: "10.0.0.2"},
+		Inventory: &protocol.ProbeInventory{
+			DockerContainers: ctrsB,
+		},
+	}, probeHeaders(regB))
+
+	// Seed legacy un-scoped discovered project & service rows to verify re-discovery migrates & prunes them cleanly.
+	store.mu.Lock()
+	store.projects["proj-standalone-containers"] = protocol.Project{ID: "proj-standalone-containers", Name: "独立容器服务"}
+	store.services["svc-wk-browser"] = protocol.BusinessService{ID: "svc-wk-browser", ProjectID: "proj-standalone-containers", Name: "wk-browser 工作池"}
+	store.services["svc-dk-3proxy"] = protocol.BusinessService{ID: "svc-dk-3proxy", ProjectID: "proj-standalone-containers", Name: "3proxy"}
+	store.mu.Unlock()
+
+	// Discover Host A first, then Host B.
+	if rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/"+regA.HostID+"/discover", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("discover host-a failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/"+regB.HostID+"/discover", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("discover host-b failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	svcRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/services", nil, nil)
+	if svcRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/services failed: %d", svcRec.Code)
+	}
+	var payload protocol.ServicesPayload
+	_ = json.Unmarshal(svcRec.Body.Bytes(), &payload)
+
+	// 0. Legacy un-scoped rows MUST be pruned and ZERO services may auto-merge across multiple hosts!
+	for _, p := range payload.Projects {
+		if p.ID == "proj-standalone-containers" {
+			t.Fatalf("expected legacy un-scoped project proj-standalone-containers to be pruned")
+		}
+	}
+	byID := make(map[string]protocol.BusinessService, len(payload.Services))
+	for _, s := range payload.Services {
+		byID[s.ID] = s
+		hostSet := make(map[string]struct{})
+		for _, inst := range s.Instances {
+			hostSet[inst.HostID] = struct{}{}
+		}
+		if len(hostSet) != 1 {
+			t.Fatalf("auto-discovered service %s MUST belong to exactly 1 host (no false cross-host merge), got hosts=%v", s.ID, hostSet)
+		}
+	}
+	if _, legacyExists := byID["svc-wk-browser"]; legacyExists {
+		t.Fatalf("expected legacy un-scoped svc-wk-browser to be pruned")
+	}
+	if _, legacyExists := byID["svc-dk-3proxy"]; legacyExists {
+		t.Fatalf("expected legacy un-scoped svc-dk-3proxy to be pruned")
+	}
+
+	// 1. Independent per-host Compose services `svc-host-a-new-api` vs `svc-host-b-new-api` with independent entry URLs.
+	apiA, okA := byID["svc-host-a-new-api"]
+	apiB, okB := byID["svc-host-b-new-api"]
+	if !okA || !okB {
+		t.Fatalf("expected independent svc-host-a-new-api and svc-host-b-new-api, got %+v", byID)
+	}
+	if apiA.EntryCheck.URL != "https://api.example.net" || apiB.EntryCheck.URL != "" {
+		t.Fatalf("expected independent entry URLs (host-a=https://api.example.net, host-b=''), got a=%q b=%q", apiA.EntryCheck.URL, apiB.EntryCheck.URL)
+	}
+	if apiA.RuntimeRollupStatus != "healthy" || apiB.RuntimeRollupStatus != "healthy" {
+		t.Fatalf("expected both new-api services healthy, got a=%s b=%s", apiA.RuntimeRollupStatus, apiB.RuntimeRollupStatus)
+	}
+
+	// 2. Independent per-host replica pools: host-a 20/20 healthy, host-b 6/8 degraded!
+	wkA, okA := byID["svc-host-a-wk-browser"]
+	wkB, okB := byID["svc-host-b-wk-browser"]
+	if !okA || !okB {
+		t.Fatalf("expected independent svc-host-a-wk-browser and svc-host-b-wk-browser")
+	}
+	if len(wkA.Instances) != 1 || wkA.Instances[0].ProviderMeta["poolSize"] != "20" || wkA.Instances[0].ProviderMeta["poolRunning"] != "20" || wkA.RuntimeRollupStatus != "healthy" {
+		t.Fatalf("unexpected host-a pool: rollup=%s inst=%+v", wkA.RuntimeRollupStatus, wkA.Instances)
+	}
+	if len(wkB.Instances) != 1 || wkB.Instances[0].ProviderMeta["poolSize"] != "8" || wkB.Instances[0].ProviderMeta["poolRunning"] != "6" || wkB.RuntimeRollupStatus != "degraded" {
+		t.Fatalf("unexpected host-b pool: rollup=%s inst=%+v", wkB.RuntimeRollupStatus, wkB.Instances)
+	}
+
+	// 3. Independent per-host standalone 3proxy: host-a healthy, host-b down!
+	pA, okA := byID["svc-host-a-dk-3proxy"]
+	pB, okB := byID["svc-host-b-dk-3proxy"]
+	if !okA || !okB {
+		t.Fatalf("expected independent svc-host-a-dk-3proxy and svc-host-b-dk-3proxy")
+	}
+	if pA.RuntimeRollupStatus != "healthy" || pB.RuntimeRollupStatus != "down" {
+		t.Fatalf("expected independent 3proxy statuses (host-a=healthy, host-b=down), got a=%q b=%q", pA.RuntimeRollupStatus, pB.RuntimeRollupStatus)
 	}
 }

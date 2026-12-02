@@ -1,8 +1,12 @@
 import type { InkBadgeStatus, InkCardStatus } from '@/components/looseleaf'
-import type { HostDetailTabId } from '@/components/host/hostFormat'
+import {
+  formatTimeShort,
+  type HostDetailTabId,
+} from '@/components/host/hostFormat'
 import type {
   BusinessService,
   DeploymentInstance,
+  HostnameEndpoint,
   PluginId,
   Project,
   ServerNode,
@@ -30,6 +34,8 @@ export interface RuntimeProviderMeta {
   targetObjectLabel: string
   badgeVariant: 'default' | 'secondary' | 'outline'
 }
+
+export type ServiceRuntimeCategory = 'compose' | 'standalone_pool' | 'bt' | 'systemd'
 
 export function getManagingPluginId(inst: DeploymentInstance): PluginId {
   const managed = inst.managedBy?.trim()
@@ -93,6 +99,101 @@ export function getRuntimeProviderMeta(inst: DeploymentInstance): RuntimeProvide
     targetObjectLabel: '单元',
     badgeVariant: 'secondary',
   }
+}
+
+export function getReplicaPoolStats(
+  inst: DeploymentInstance,
+): { poolSize: number; poolRunning: number } | null {
+  const rawSize = inst.providerMeta?.poolSize
+  if (!rawSize) return null
+  const poolSize = Number.parseInt(rawSize, 10)
+  if (!Number.isFinite(poolSize) || poolSize <= 0) return null
+
+  const rawRunning = inst.providerMeta?.poolRunning
+  if (rawRunning !== undefined && rawRunning !== '') {
+    const parsed = Number.parseInt(rawRunning, 10)
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return { poolSize, poolRunning: Math.min(parsed, poolSize) }
+    }
+  }
+
+  const ratioMatch = `${inst.processName ?? ''} ${inst.note ?? ''}`.match(/(\d+)\s*\/\s*(\d+)/)
+  if (ratioMatch) {
+    const parsed = Number.parseInt(ratioMatch[1] ?? '', 10)
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return { poolSize, poolRunning: Math.min(parsed, poolSize) }
+    }
+  }
+
+  return {
+    poolSize,
+    poolRunning: inst.status === 'running' ? poolSize : 0,
+  }
+}
+
+export function getHostRuntimeCategory(instances: DeploymentInstance[]): ServiceRuntimeCategory {
+  if (instances.some((i) => i.runtimeType === 'bt-project' || i.runtimeType === 'bt-site')) {
+    return 'bt'
+  }
+  if (instances.some((i) => i.runtimeType === 'systemd')) {
+    return 'systemd'
+  }
+  if (
+    instances.some((i) => Boolean(i.providerMeta?.composeProject)) ||
+    (instances.length > 1 && !instances.some((i) => Boolean(i.providerMeta?.poolSize)))
+  ) {
+    return 'compose'
+  }
+  return 'standalone_pool'
+}
+
+export function getHostRuntimePill(instances: DeploymentInstance[]): string {
+  const total = instances.length
+  const running = instances.filter((i) => i.status === 'running').length
+  const first = instances[0]
+  if (!first) return '服务'
+
+  const pool = total === 1 ? getReplicaPoolStats(first) : null
+  if (pool) {
+    return `工作池 · ${pool.poolRunning}/${pool.poolSize}`
+  }
+
+  if (first.runtimeType === 'bt-project' || first.runtimeType === 'bt-site') {
+    const label = getRuntimeProviderMeta(first).label
+    return total > 1 ? `${label} · ${running}/${total}` : label
+  }
+
+  if (first.runtimeType === 'systemd') {
+    return `systemd · ${running}/${total}`
+  }
+
+  if (instances.some((i) => Boolean(i.providerMeta?.composeProject)) || total > 1) {
+    return `Compose · ${running}/${total}`
+  }
+
+  return '独立容器'
+}
+
+export function extractHostname(url?: string | null): string {
+  const clean = (url ?? '').trim()
+  if (!clean) return ''
+  try {
+    const parsed = new URL(clean)
+    return parsed.host || clean
+  } catch {
+    return clean.replace(/^https?:\/\//i, '').split('/')[0] || clean
+  }
+}
+
+export function getShortImageLabel(raw?: string | null): string {
+  const clean = (raw ?? '').trim()
+  if (!clean) return ''
+  const withoutRegistry = clean.replace(/^docker\.io\/(library\/)?/, '')
+  const digestIdx = withoutRegistry.indexOf('@sha256:')
+  if (digestIdx !== -1) {
+    return withoutRegistry.slice(0, digestIdx)
+  }
+  return withoutRegistry
 }
 
 export function getRollupMeta(status: BusinessService['runtimeRollupStatus']): {
@@ -176,12 +277,12 @@ export function getRunningRatioText(service: BusinessService): string {
 
 export function getEntrySummaryText(check: ServiceEntryCheck): string {
   if (check.httpCode === null) {
-    if (!check.url) return '未配置入口'
+    if (!check.url) return '内部服务'
     if (check.url.startsWith('tcp://')) {
-      return check.latencyMs !== null ? `TCP 连通 · ${check.latencyMs}ms` : '未探测'
+      return check.latencyMs !== null ? `TCP 连通 · ${check.latencyMs}ms` : '尚未探测'
     }
     if (check.status === 'unknown') {
-      return check.note && /超时|timeout/i.test(check.note) ? '超时 / 缺测' : '未探测'
+      return check.note && /超时|timeout/i.test(check.note) ? '超时 / 缺测' : '尚未主动 HTTP 探测'
     }
     return '超时 / 缺测'
   }
@@ -200,10 +301,186 @@ export function getHostShortRegion(host?: ServerNode): string {
     .trim()
 }
 
+/** 将 ISO 时间戳格式化为浏览器本地时间（MM-DD HH:mm），绝不裸切 UTC 字符串 */
 export function formatIsoTime(iso?: string | null): string {
-  if (!iso) return '缺测'
-  if (iso.length >= 19 && iso.includes('T')) {
-    return `${iso.slice(5, 10)} ${iso.slice(11, 19)}`
+  if (!iso) return '—'
+  return formatTimeShort(iso)
+}
+
+export interface HostServiceCardModel {
+  key: string
+  hostId: string
+  service: BusinessService
+  project?: Project
+  hostInstances: DeploymentInstance[]
+  uniqueHostCount: number
+  otherHostNames: string[]
+  runtimeCategory: ServiceRuntimeCategory
+  runtimePill: string
+  projectTag: string
+  abnormalCount: number
+  ports: number[]
+  entryHost: string
+  entryProbed: boolean
+  entryHttpCode: number | null
+  entryStatus: BusinessService['entryCheck']['status']
+  workdir: string
+  poolStats: { poolSize: number; poolRunning: number } | null
+  statusDotClass: string
+  statusText: string
+  cardStatus: 'none' | 'ok' | 'degraded' | 'danger' | 'stale'
+  firstInst: DeploymentInstance
+}
+
+export function buildHostServiceCard(params: {
+  hostId: string
+  service: BusinessService
+  hostInstances: DeploymentInstance[]
+  project?: Project
+  linkedEndpoints: HostnameEndpoint[]
+  resolveHostName: (hostId: string) => string
+}): HostServiceCardModel {
+  const { hostId, service, hostInstances, project, linkedEndpoints, resolveHostName } = params
+  const allHostIds = Array.from(new Set(service.instances.map((i) => i.hostId)))
+  const uniqueHostCount = allHostIds.length
+  const otherHostNames = allHostIds
+    .filter((id) => id !== hostId)
+    .map((id) => resolveHostName(id))
+
+  const runtimeCategory = getHostRuntimeCategory(hostInstances)
+  const runtimePill = getHostRuntimePill(hostInstances)
+
+  const projectTag =
+    project?.name &&
+    project.name.trim() !== service.name.trim() &&
+    project.name.trim() !== '独立容器服务'
+      ? project.name.trim()
+      : ''
+
+  const runningCnt = hostInstances.filter((i) => i.status === 'running').length
+  const abnormalCnt = hostInstances.filter((i) => i.status !== 'running').length
+
+  const ports = Array.from(
+    new Set(hostInstances.map((i) => i.port).filter((p) => typeof p === 'number' && p > 0)),
+  ).sort((a, b) => a - b)
+
+  const entryHost = linkedEndpoints[0]?.fqdn || extractHostname(service.entryCheck.url)
+  const entryProbed =
+    service.entryCheck.httpCode !== null || service.entryCheck.status !== 'unknown'
+
+  const workdir =
+    hostInstances.find((i) => i.providerMeta?.composeWorkdir)?.providerMeta?.composeWorkdir ||
+    hostInstances.find((i) => i.providerMeta?.path)?.providerMeta?.path ||
+    ''
+
+  const firstInst = hostInstances[0]!
+  const poolStats = hostInstances.length === 1 ? getReplicaPoolStats(firstInst) : null
+
+  let statusDotClass = 'bg-status-ok'
+  let statusText = '全部运行'
+  let cardStatus: HostServiceCardModel['cardStatus'] = 'none'
+
+  if (service.entryCheck.status === 'fail' || runningCnt === 0) {
+    if (hostInstances.every((i) => i.status === 'unknown')) {
+      statusDotClass = 'bg-status-stale'
+      statusText = '状态未知'
+      cardStatus = 'stale'
+    } else {
+      statusDotClass = 'bg-status-danger'
+      statusText = runningCnt === 0 ? '已停止' : '入口异常'
+      cardStatus = 'danger'
+    }
+  } else if (abnormalCnt > 0 || service.entryCheck.status === 'warn') {
+    statusDotClass = 'bg-status-warn'
+    statusText = abnormalCnt > 0 ? '部分降级' : '入口告警'
+    cardStatus = 'degraded'
+  } else if (poolStats && poolStats.poolRunning < poolStats.poolSize) {
+    statusDotClass = 'bg-status-warn'
+    statusText = '部分降级'
+    cardStatus = 'degraded'
   }
-  return iso
+
+  return {
+    key: `${hostId}::${service.id}`,
+    hostId,
+    service,
+    project,
+    hostInstances,
+    uniqueHostCount,
+    otherHostNames,
+    runtimeCategory,
+    runtimePill,
+    projectTag,
+    abnormalCount: abnormalCnt,
+    ports,
+    entryHost,
+    entryProbed,
+    entryHttpCode: service.entryCheck.httpCode,
+    entryStatus: service.entryCheck.status,
+    workdir,
+    poolStats,
+    statusDotClass,
+    statusText,
+    cardStatus,
+    firstInst,
+  }
+}
+
+export function sortHostServiceCards(cards: HostServiceCardModel[]): HostServiceCardModel[] {
+  const rank: Record<ServiceRuntimeCategory, number> = {
+    compose: 0,
+    bt: 1,
+    standalone_pool: 2,
+    systemd: 3,
+  }
+  return [...cards].sort((a, b) => {
+    const abDiff = (a.abnormalCount > 0 ? 0 : 1) - (b.abnormalCount > 0 ? 0 : 1)
+    if (abDiff !== 0) return abDiff
+    const rDiff = rank[a.runtimeCategory] - rank[b.runtimeCategory]
+    if (rDiff !== 0) return rDiff
+    return a.service.name.localeCompare(b.service.name, undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    })
+  })
+}
+
+export function isServiceCardAttention(card: HostServiceCardModel): boolean {
+  return (
+    card.abnormalCount > 0 ||
+    card.service.entryCheck.status === 'fail' ||
+    card.service.entryCheck.status === 'warn' ||
+    (card.poolStats !== null && card.poolStats.poolRunning < card.poolStats.poolSize)
+  )
+}
+
+export function matchesServiceCardFilter(
+  card: HostServiceCardModel,
+  opts: {
+    keyword: string
+    runtime: 'all' | ServiceRuntimeCategory
+    status?: 'all' | 'attention' | 'healthy'
+    host?: ServerNode
+  },
+): boolean {
+  if (opts.runtime !== 'all' && card.runtimeCategory !== opts.runtime) {
+    return false
+  }
+  if (opts.status && opts.status !== 'all') {
+    const attn = isServiceCardAttention(card)
+    if (opts.status === 'attention' && !attn) return false
+    if (opts.status === 'healthy' && attn) return false
+  }
+  const kw = opts.keyword.trim().toLowerCase()
+  if (kw) {
+    const instHaystack = card.hostInstances
+      .map(
+        (i) =>
+          `${i.targetObjectId} ${i.processName} ${i.version} ${i.port > 0 ? i.port : ''} ${i.runtimeType} ${getRuntimeProviderMeta(i).label} ${i.providerMeta?.composeWorkdir ?? ''} ${i.providerMeta?.path ?? ''}`,
+      )
+      .join(' ')
+    const haystack = `${card.service.name} ${card.service.id} ${card.project?.name ?? ''} ${card.entryHost} ${card.service.entryCheck.url} ${card.workdir} ${opts.host?.name ?? ''} ${opts.host?.ip ?? ''} ${instHaystack}`.toLowerCase()
+    if (!haystack.includes(kw)) return false
+  }
+  return true
 }

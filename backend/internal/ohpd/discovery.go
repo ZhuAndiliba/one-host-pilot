@@ -102,18 +102,41 @@ func ComputeServiceRollupStatus(instances []protocol.DeploymentInstance) string 
 		return "unknown"
 	}
 	var running, failed, unknown int
+	var partialPool bool
 	for _, inst := range instances {
+		// Check replica pool partial degradation when poolRunning/poolSize are recorded.
+		if inst.ProviderMeta != nil {
+			if rawSize, okS := inst.ProviderMeta["poolSize"]; okS {
+				if rawRun, okR := inst.ProviderMeta["poolRunning"]; okR {
+					size, errS := strconv.Atoi(strings.TrimSpace(rawSize))
+					run, errR := strconv.Atoi(strings.TrimSpace(rawRun))
+					if errS == nil && errR == nil && size > 0 {
+						if run == 0 {
+							failed++
+							continue
+						}
+						if run < size {
+							partialPool = true
+							running++
+							continue
+						}
+						running++
+						continue
+					}
+				}
+			}
+		}
 		switch inst.Status {
 		case "running":
 			running++
-		case "failed", "exited", "restarting":
+		case "failed", "exited", "restarting", "down":
 			failed++
 		default:
 			unknown++
 		}
 	}
 	switch {
-	case running == len(instances):
+	case running == len(instances) && !partialPool:
 		return "healthy"
 	case running > 0:
 		return "degraded"
@@ -246,6 +269,8 @@ func BuildDiscoveryPlan(
 	}
 
 	ts := now.UTC().Format(time.RFC3339)
+	hostSlug := slugify(host.ID)
+	hostCode := strings.ToUpper(hostSlug)
 	serviceIdxByID := make(map[string]*discoveredServiceIndex)
 	portToServiceID := make(map[int]string)
 
@@ -303,8 +328,8 @@ func BuildDiscoveryPlan(
 		}
 
 		slug := slugify(compProj)
-		projID := "proj-" + slug
-		svcID := "svc-" + slug
+		projID := fmt.Sprintf("proj-%s-%s", hostSlug, slug)
+		svcID := fmt.Sprintf("svc-%s-%s", hostSlug, slug)
 
 		var (
 			allPorts   []int
@@ -357,7 +382,7 @@ func BuildDiscoveryPlan(
 		plan.Projects = append(plan.Projects, protocol.Project{
 			ID:          projID,
 			Name:        displayName,
-			Code:        strings.ToUpper(slug),
+			Code:        fmt.Sprintf("%s-%s", hostCode, strings.ToUpper(slug)),
 			Owner:       "auto-discovered",
 			Environment: "production",
 			Description: desc,
@@ -411,11 +436,11 @@ func BuildDiscoveryPlan(
 	}
 
 	if len(pooledGroups) > 0 || len(standaloneLeft) > 0 {
-		const standaloneProjID = "proj-standalone-containers"
+		standaloneProjID := fmt.Sprintf("proj-%s-standalone", hostSlug)
 		plan.Projects = append(plan.Projects, protocol.Project{
 			ID:          standaloneProjID,
 			Name:        "独立容器服务",
-			Code:        "STANDALONE",
+			Code:        fmt.Sprintf("%s-STANDALONE", hostCode),
 			Owner:       "auto-discovered",
 			Environment: "shared-infra",
 			Description: "未归属 Compose 栈的独立容器与同镜像副本池",
@@ -441,12 +466,10 @@ func BuildDiscoveryPlan(
 			}
 			rep := members[0]
 			slug := slugify(prefix)
-			svcID := "svc-" + slug
+			svcID := fmt.Sprintf("svc-%s-%s", hostSlug, slug)
 			displayName := prefix + " 工作池"
-			status := "down"
-			if runningCnt == len(members) {
-				status = "running"
-			} else if runningCnt > 0 {
+			status := "exited"
+			if runningCnt > 0 {
 				status = "running"
 			}
 			rollup := "down"
@@ -474,8 +497,9 @@ func BuildDiscoveryPlan(
 				Note:           fmt.Sprintf("已自动合并 %d 个同镜像副本容器（%s .. %s）", len(members), members[0].Name, members[len(members)-1].Name),
 				ManagedBy:      "docker",
 				ProviderMeta: map[string]string{
-					"poolPrefix": prefix,
-					"poolSize":   strconv.Itoa(len(members)),
+					"poolPrefix":  prefix,
+					"poolSize":    strconv.Itoa(len(members)),
+					"poolRunning": strconv.Itoa(runningCnt),
 				},
 			}
 			plan.Services = append(plan.Services, protocol.BusinessService{
@@ -497,7 +521,7 @@ func BuildDiscoveryPlan(
 		sort.Slice(standaloneLeft, func(i, j int) bool { return standaloneLeft[i].Name < standaloneLeft[j].Name })
 		for _, c := range standaloneLeft {
 			slug := slugify(c.Name)
-			svcID := "svc-dk-" + slug
+			svcID := fmt.Sprintf("svc-%s-dk-%s", hostSlug, slug)
 			cPorts := ExtractPublishedHostPorts(c.Ports)
 			firstPort := 0
 			if len(cPorts) > 0 {
@@ -546,8 +570,8 @@ func BuildDiscoveryPlan(
 				continue
 			}
 			slug := slugify(bp.Name)
-			projID := "proj-bt-" + slug
-			svcID := "svc-bt-" + slug
+			projID := fmt.Sprintf("proj-%s-bt-%s", hostSlug, slug)
+			svcID := fmt.Sprintf("svc-%s-bt-%s", hostSlug, slug)
 
 			portNum, _ := strconv.Atoi(strings.TrimSpace(bp.Port))
 			instStatus := "exited"
@@ -596,7 +620,7 @@ func BuildDiscoveryPlan(
 			plan.Projects = append(plan.Projects, protocol.Project{
 				ID:          projID,
 				Name:        displayName,
-				Code:        "BT-" + strings.ToUpper(slug),
+				Code:        fmt.Sprintf("%s-BT-%s", hostCode, strings.ToUpper(slug)),
 				Owner:       "bt-panel",
 				Environment: "production",
 				Description: summary,

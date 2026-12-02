@@ -1221,39 +1221,93 @@ async function getBtProjectLogs(
 
 async function discoverHostAssets(hostId?: string): Promise<DiscoverySyncResponse | null> {
   if (isDiscovering.value) return null
-  const targetHost =
-    (hostId ? serverById(hostId) : undefined) ??
-    servers.value.find((s) => s.probeStatus === 'online') ??
-    servers.value[0]
-  if (!targetHost) {
+
+  let targets: ServerNode[] = []
+  if (hostId) {
+    const exact = serverById(hostId)
+    if (exact) targets = [exact]
+  } else {
+    const online = servers.value.filter((s) => s.probeStatus === 'online')
+    targets = online.length > 0 ? online : [...servers.value]
+  }
+
+  if (targets.length === 0) {
     setFeedback('warn', '当前没有已接入的主机可用于真机资产发现。')
     return null
   }
 
   isDiscovering.value = true
   try {
-    const resp = await ohpApi.discoverHostAssets(targetHost.id, DEFAULT_ACTOR)
-    if (resp.auditLog) {
-      upsertAuditLogLocal(resp.auditLog)
+    let lastResp: DiscoverySyncResponse | null = null
+    const succeededNames: string[] = []
+    const syncedHostIds: string[] = []
+    const failedMessages: string[] = []
+    const warnings: string[] = []
+    let totalServices = 0
+    let totalInstances = 0
+    let totalDomains = 0
+    let totalEndpoints = 0
+    let totalLinked = 0
+
+    for (const target of targets) {
+      try {
+        const resp = await ohpApi.discoverHostAssets(target.id, DEFAULT_ACTOR)
+        lastResp = resp
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+        succeededNames.push(target.name)
+        syncedHostIds.push(target.id)
+        totalServices += resp.servicesUpserted
+        totalInstances += resp.instancesUpserted
+        totalDomains += resp.domainsUpserted
+        totalEndpoints += resp.endpointsUpserted
+        totalLinked += resp.linkedEndpoints
+        if (resp.warnings.length > 0) {
+          warnings.push(...resp.warnings.map((w) => `${target.name}: ${w}`))
+        }
+      } catch (err) {
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : '资产发现失败'
+        failedMessages.push(`${target.name}: ${msg}`)
+      }
     }
-    await Promise.all([
-      refreshHosts(),
-      refreshServices(),
-      refreshDomains(),
-      refreshAuditLogs(),
-      fetchHostDetail(targetHost.id, { silent: true }),
-    ])
-    const warnDetail = resp.warnings.length > 0 ? resp.warnings.join('；') : undefined
-    setFeedback(
-      'success',
-      `已从 ${targetHost.name} 同步发现：${resp.servicesUpserted} 个服务、${resp.instancesUpserted} 个实例、${resp.domainsUpserted} 个注册域、${resp.endpointsUpserted} 条入口（已关联 ${resp.linkedEndpoints} 条）。`,
-      warnDetail,
-    )
-    return resp
-  } catch (err) {
-    const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : '资产发现失败'
-    setFeedback('error', `从 ${targetHost.name} 发现真机资产失败：${msg}`)
-    return null
+
+    if (syncedHostIds.length > 0) {
+      await Promise.all([
+        refreshHosts(),
+        refreshServices(),
+        refreshDomains(),
+        refreshAuditLogs(),
+        ...syncedHostIds.map((id) => fetchHostDetail(id, { silent: true })),
+      ])
+    }
+
+    if (succeededNames.length === 0) {
+      setFeedback('error', `真机资产发现失败：${failedMessages.join('；')}`)
+      return null
+    }
+
+    const detailParts = [...warnings, ...failedMessages]
+    const detail = detailParts.length > 0 ? detailParts.join('；') : undefined
+    if (targets.length === 1) {
+      setFeedback(
+        'success',
+        `已从 ${succeededNames[0]} 同步发现：${totalServices} 项服务、${totalInstances} 个实例、${totalDomains} 个注册域、${totalEndpoints} 条入口（已关联 ${totalLinked} 条）。`,
+        detail,
+      )
+    } else {
+      setFeedback(
+        failedMessages.length > 0 ? 'warn' : 'success',
+        `已同步 ${succeededNames.length} 台主机（${succeededNames.join('、')}）：发现 ${totalServices} 项服务、${totalInstances} 个实例、${totalDomains} 个注册域、${totalEndpoints} 条入口。`,
+        detail,
+      )
+    }
+    return lastResp
   } finally {
     isDiscovering.value = false
   }

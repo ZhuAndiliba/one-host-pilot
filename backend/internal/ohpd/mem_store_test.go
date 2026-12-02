@@ -847,6 +847,11 @@ func (m *MemStore) ApplyDiscoveryPlan(_ context.Context, _ string, plan Discover
 		stats.ProjectsUpserted++
 	}
 	for _, s := range plan.Services {
+		if prev, exists := m.services[s.ID]; exists {
+			if strings.TrimSpace(s.EntryCheck.URL) == "" && strings.TrimSpace(prev.EntryCheck.URL) != "" {
+				s.EntryCheck = prev.EntryCheck
+			}
+		}
 		m.services[s.ID] = s
 		stats.ServicesUpserted++
 	}
@@ -859,12 +864,51 @@ func (m *MemStore) ApplyDiscoveryPlan(_ context.Context, _ string, plan Discover
 		stats.DomainsUpserted++
 	}
 	for _, ep := range plan.Endpoints {
-		m.endpoints[ep.ID] = ep
+		// Mirror PG ON CONFLICT (fqdn) semantics when migrating legacy linked_service_id.
+		existingKey := ep.ID
+		for id, prev := range m.endpoints {
+			if prev.FQDN == ep.FQDN {
+				existingKey = id
+				if ep.LinkedServiceID == "" {
+					ep.LinkedServiceID = prev.LinkedServiceID
+				}
+				ep.ID = id
+				break
+			}
+		}
+		m.endpoints[existingKey] = ep
 		stats.EndpointsUpserted++
 		if ep.LinkedServiceID != "" {
 			stats.LinkedEndpoints++
 		}
 	}
+
+	// Prune orphaned services (0 deployment instances) and projects (0 services).
+	svcHasInst := make(map[string]bool, len(m.instances))
+	for _, inst := range m.instances {
+		svcHasInst[inst.ServiceID] = true
+	}
+	for svcID := range m.services {
+		if !svcHasInst[svcID] {
+			delete(m.services, svcID)
+			for epID, ep := range m.endpoints {
+				if ep.LinkedServiceID == svcID {
+					ep.LinkedServiceID = ""
+					m.endpoints[epID] = ep
+				}
+			}
+		}
+	}
+	projHasSvc := make(map[string]bool, len(m.services))
+	for _, svc := range m.services {
+		projHasSvc[svc.ProjectID] = true
+	}
+	for projID := range m.projects {
+		if !projHasSvc[projID] {
+			delete(m.projects, projID)
+		}
+	}
+
 	return stats, nil
 }
 

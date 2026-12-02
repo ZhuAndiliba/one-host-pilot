@@ -1,36 +1,26 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useRouter } from 'vue-router'
-import {
-  ArrowRight,
-  ArrowUpRight,
-  Box,
-  Boxes,
-  Cog,
-  ExternalLink,
-  FolderKanban,
-  Globe,
-  Info,
-  Layers,
-  Play,
-  RefreshCw,
-  RotateCcw,
-  Square,
-  Terminal,
-} from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { Info, RefreshCw, RotateCcw, Search, Terminal } from 'lucide-vue-next'
 import type {
   BusinessService,
-  DeploymentInstance,
-  Project,
   ServerNode,
   UnmappedHostProcess,
 } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
-import { usePluginStore } from '@/stores/plugins'
-import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
-import { Badge, Button } from '@/components/ui'
-import { getManagingPluginId, getRuntimeProviderMeta } from '@/components/services/serviceFormat'
-import { focusFrameClass, formatTimeShort, type HostDetailTabId } from './hostFormat'
+import { InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
+import { Badge, Button, Input, Sheet } from '@/components/ui'
+import ServiceAppCard from '@/components/services/ServiceAppCard.vue'
+import ServiceDetailPanel from '@/components/services/ServiceDetailPanel.vue'
+import {
+  buildHostServiceCard,
+  getRuntimeProviderMeta,
+  isServiceCardAttention,
+  matchesServiceCardFilter,
+  sortHostServiceCards,
+  type HostServiceCardModel,
+  type ServiceRuntimeCategory,
+} from '@/components/services/serviceFormat'
+import { focusFrameClass, type HostDetailTabId } from './hostFormat'
 
 const props = defineProps<{
   host: ServerNode
@@ -41,143 +31,123 @@ const emit = defineEmits<{
   focusObject: [payload: { tab: HostDetailTabId; objectId: string }]
 }>()
 
-const router = useRouter()
 const opsStore = useOpsStore()
-const pluginStore = usePluginStore()
+const hasPendingConfirm = computed(() => opsStore.pendingAction.value !== null)
 
-interface HostServiceGroup {
-  project: Project | undefined
-  projectId: string
-  services: Array<{
-    service: BusinessService
-    localInstances: DeploymentInstance[]
-    remoteHostIds: string[]
-  }>
-}
+const searchQuery = ref('')
+const runtimeFilter = ref<'all' | ServiceRuntimeCategory>('all')
+
+const drawerOpen = ref(false)
+const selectedServiceId = ref<string>('')
 
 const hostServices = computed(() => opsStore.getHostServices(props.host.id))
 
-const groupedByProject = computed<HostServiceGroup[]>(() => {
-  const map = new Map<string, HostServiceGroup>()
-
-  // 确保 hostedProjectIds 中即使暂时无实例的项目也保留分组轮廓
-  for (const pid of props.host.hostedProjectIds) {
-    map.set(pid, {
-      project: opsStore.projectById(pid),
-      projectId: pid,
-      services: [],
-    })
-  }
-
+const hostCards = computed<HostServiceCardModel[]>(() => {
+  const list: HostServiceCardModel[] = []
   for (const svc of hostServices.value) {
     const localInstances = svc.instances.filter((i) => i.hostId === props.host.id)
-    const remoteHostIds = Array.from(
-      new Set(svc.instances.filter((i) => i.hostId !== props.host.id).map((i) => i.hostId)),
-    )
-    let group = map.get(svc.projectId)
-    if (!group) {
-      group = {
+    if (localInstances.length === 0) continue
+    list.push(
+      buildHostServiceCard({
+        hostId: props.host.id,
+        service: svc,
+        hostInstances: localInstances,
         project: opsStore.projectById(svc.projectId),
-        projectId: svc.projectId,
-        services: [],
-      }
-      map.set(svc.projectId, group)
-    }
-    group.services.push({
-      service: svc,
-      localInstances,
-      remoteHostIds,
-    })
+        linkedEndpoints: opsStore.getEndpointsByService(svc.id),
+        resolveHostName: (id) => opsStore.serverById(id)?.name ?? id,
+      }),
+    )
   }
-
-  return Array.from(map.values()).filter((g) => g.services.length > 0 || g.project)
+  return sortHostServiceCards(list)
 })
+
+const totalLocalInstances = computed(() =>
+  hostCards.value.reduce((sum, c) => sum + c.hostInstances.length, 0),
+)
+
+const abnormalCardCount = computed(
+  () => hostCards.value.filter((c) => isServiceCardAttention(c)).length,
+)
+
+const availableCategories = computed<ServiceRuntimeCategory[]>(() => {
+  const present = new Set(hostCards.value.map((c) => c.runtimeCategory))
+  const order: ServiceRuntimeCategory[] = ['compose', 'standalone_pool', 'bt', 'systemd']
+  return order.filter((cat) => present.has(cat))
+})
+
+const categoryLabels: Record<ServiceRuntimeCategory, string> = {
+  compose: 'Compose',
+  standalone_pool: '独立与工作池',
+  bt: '宝塔',
+  systemd: 'systemd',
+}
+
+const filteredCards = computed<HostServiceCardModel[]>(() =>
+  hostCards.value.filter((card) =>
+    matchesServiceCardFilter(card, {
+      keyword: searchQuery.value,
+      runtime: runtimeFilter.value,
+      host: props.host,
+    }),
+  ),
+)
+
+const hasActiveFilters = computed(
+  () => searchQuery.value.trim() !== '' || runtimeFilter.value !== 'all',
+)
 
 const unmappedProcesses = computed<UnmappedHostProcess[]>(() =>
   opsStore.getHostUnmappedProcesses(props.host.id),
 )
 
-function instanceBadgeStatus(status: DeploymentInstance['status']) {
-  if (status === 'running') return 'ok'
-  if (status === 'restarting') return 'warn'
-  if (status === 'failed' || status === 'exited') return 'danger'
-  return 'unknown'
+const selectedService = computed<BusinessService | undefined>(() =>
+  selectedServiceId.value ? opsStore.serviceById(selectedServiceId.value) : undefined,
+)
+
+watch(
+  () => props.host.id,
+  () => {
+    drawerOpen.value = false
+    selectedServiceId.value = ''
+    searchQuery.value = ''
+    runtimeFilter.value = 'all'
+  },
+)
+
+function resetFilters() {
+  searchQuery.value = ''
+  runtimeFilter.value = 'all'
 }
 
-function instanceStatusLabel(status: DeploymentInstance['status']): string {
-  switch (status) {
-    case 'running':
-      return '运行中'
-    case 'exited':
-      return '已退出'
-    case 'restarting':
-      return '重启中'
-    case 'failed':
-      return '失败'
-    default:
-      return '状态未知'
-  }
+function isCardFocused(card: HostServiceCardModel): boolean {
+  if (!props.focusId) return false
+  if (props.focusId === card.service.id) return true
+  return card.hostInstances.some(
+    (inst) => inst.id === props.focusId || inst.targetObjectId === props.focusId,
+  )
 }
 
-function entryBadgeStatus(status: BusinessService['entryCheck']['status']) {
-  if (status === 'ok') return 'ok'
-  if (status === 'warn') return 'warn'
-  if (status === 'fail') return 'danger'
-  return 'unknown'
+function openCardDrawer(card: HostServiceCardModel) {
+  selectedServiceId.value = card.service.id
+  drawerOpen.value = true
 }
 
-function entryStatusLabel(status: BusinessService['entryCheck']['status']): string {
-  switch (status) {
-    case 'ok':
-      return '入口正常'
-    case 'warn':
-      return '入口告警'
-    case 'fail':
-      return '入口失败'
-    default:
-      return '未探测'
-  }
+function handleDrawerOpenChange(open: boolean) {
+  if (!open && hasPendingConfirm.value) return
+  drawerOpen.value = open
 }
 
-function rollupLabel(status: BusinessService['runtimeRollupStatus']): string {
-  switch (status) {
-    case 'healthy':
-      return '全部实例健康'
-    case 'degraded':
-      return '部分实例降级'
-    case 'down':
-      return '全部实例不可用'
-    default:
-      return '实例状态未知'
-  }
+function handleJumpRuntime(card: HostServiceCardModel) {
+  const provider = getRuntimeProviderMeta(card.firstInst)
+  emit('focusObject', {
+    tab: provider.hostTab,
+    objectId: card.firstInst.targetObjectId,
+  })
 }
 
-function envLabel(env: Project['environment'] | undefined): string {
-  if (env === 'production') return '生产环境'
-  if (env === 'staging') return '预发环境'
-  if (env === 'shared-infra') return '共享基础设施'
-  return '未分类'
-}
-
-function isInstancePluginDisabled(inst: DeploymentInstance): boolean {
-  return !pluginStore.isEnabled(getManagingPluginId(inst))
-}
-
-function goService(serviceId: string) {
-  router.push({ path: '/services', query: { service: serviceId } })
-}
-
-function jumpLocalObject(inst: DeploymentInstance) {
-  const provider = getRuntimeProviderMeta(inst)
-  emit('focusObject', { tab: provider.hostTab, objectId: inst.targetObjectId })
-}
-
-function triggerInstanceAction(
-  inst: DeploymentInstance,
-  verb: 'start' | 'stop' | 'restart',
-) {
-  if (isInstancePluginDisabled(inst)) return
-  opsStore.requestInstanceAction(props.host.id, inst, verb)
+function handleFocusLocalObject(payload: { tab: HostDetailTabId; objectId: string }) {
+  drawerOpen.value = false
+  emit('focusObject', payload)
 }
 
 function handleDiscover() {
@@ -186,21 +156,90 @@ function handleDiscover() {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- 顶部结构说明条 -->
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-      <div class="flex items-center gap-1.5">
-        <Layers class="h-3.5 w-3.5 text-marker" />
-        <span>
-          关系层级：<strong class="font-medium text-ink">项目 → 业务服务 → 本机部署实例</strong>（实例状态与服务外部入口检查严格分离展示）
+  <div class="space-y-3">
+    <!-- 简洁单行工具栏（对齐 HostDockerTab 风格） -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span
+          class="font-mono-num inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 text-[11.5px] text-ink-2"
+        >
+          <span
+            class="h-1.5 w-1.5 shrink-0 rounded-full"
+            :class="abnormalCardCount > 0 ? 'bg-status-warn' : 'bg-status-ok'"
+          />
+          <span class="font-medium text-ink">{{ hostCards.length }} 项服务</span>
+          <span class="text-ink-faint">·</span>
+          <span>{{ totalLocalInstances }} 实例</span>
         </span>
+
+        <Badge v-if="abnormalCardCount > 0" variant="warn" size="xs" mono>
+          异常 {{ abnormalCardCount }}
+        </Badge>
+
+        <!-- 仅当本机存在 >1 种运行时分类时展示筛选胶囊 -->
+        <div
+          v-if="availableCategories.length > 1"
+          role="group"
+          aria-label="按运行时类型筛选"
+          class="inline-flex h-7 items-center rounded-md border border-border bg-muted/40 p-0.5"
+        >
+          <button
+            type="button"
+            class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium whitespace-nowrap transition-colors"
+            :class="
+              runtimeFilter === 'all'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            "
+            @click="runtimeFilter = 'all'"
+          >
+            全部
+          </button>
+          <button
+            v-for="cat in availableCategories"
+            :key="cat"
+            type="button"
+            class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium whitespace-nowrap transition-colors"
+            :class="
+              runtimeFilter === cat
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            "
+            @click="runtimeFilter = cat"
+          >
+            {{ categoryLabels[cat] }}
+          </button>
+        </div>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
+
+      <div class="flex flex-wrap items-center gap-1.5">
+        <div v-if="hostCards.length > 0" class="relative w-44 sm:w-56">
+          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
+          <Input
+            v-model="searchQuery"
+            size="sm"
+            placeholder="搜索服务、容器、端口、域名或目录…"
+            class="pl-8"
+          />
+        </div>
+
+        <Button
+          v-if="hasActiveFilters"
+          size="xs"
+          variant="ghost"
+          class="h-7 px-2"
+          @click="resetFilters"
+        >
+          <RotateCcw class="h-3 w-3" />
+          <span>重置</span>
+        </Button>
+
         <Button
           size="xs"
           variant="outline"
+          class="h-7"
           :disabled="opsStore.isDiscovering.value"
-          title="从当前主机扫描 Docker Compose、宝塔项目/站点与 Nginx 域名并同步"
+          title="从当前主机扫描 Docker Compose、工作池、宝塔项目与 Nginx 域名并同步"
           @click="handleDiscover"
         >
           <RefreshCw
@@ -209,280 +248,19 @@ function handleDiscover() {
           />
           <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
         </Button>
-        <Badge variant="outline" size="xs" mono>
-          {{ groupedByProject.length }} 项目
-        </Badge>
-        <Badge variant="outline" size="xs" mono>
-          {{ hostServices.length }} 服务
-        </Badge>
-        <Badge v-if="unmappedProcesses.length > 0" variant="warn" size="xs" mono>
-          {{ unmappedProcesses.length }} 未归并进程
-        </Badge>
       </div>
     </div>
 
-    <!-- 按项目分组展示服务与本机部署实例 -->
-    <div v-if="groupedByProject.length > 0" class="space-y-3">
-      <InkCard
-        v-for="group in groupedByProject"
-        :key="group.projectId"
-        :seed="`host-proj-${host.id}-${group.projectId}`"
-        padding="sm"
-      >
-        <template #header>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex min-w-0 flex-wrap items-center gap-2">
-              <FolderKanban class="h-4 w-4 shrink-0 text-marker" />
-              <span class="font-hand text-[15px] font-semibold text-ink">
-                {{ group.project?.name ?? group.projectId }}
-              </span>
-              <Badge v-if="group.project?.code" variant="secondary" size="xs" mono>
-                {{ group.project.code }}
-              </Badge>
-              <Badge variant="outline" size="xs">
-                {{ envLabel(group.project?.environment) }}
-              </Badge>
-            </div>
-            <span v-if="group.project?.owner" class="text-[11px] text-ink-muted">
-              负责人：{{ group.project.owner }}
-            </span>
-          </div>
-          <p v-if="group.project?.description" class="mt-1 text-xs text-ink-muted">
-            {{ group.project.description }}
-          </p>
-        </template>
-
-        <div v-if="group.services.length === 0" class="py-2 text-xs text-ink-muted">
-          该主机已标记归属此项目，当前未绑定具体业务服务实例。
-        </div>
-
-        <div v-else class="space-y-2.5">
-          <div
-            v-for="entry in group.services"
-            :key="entry.service.id"
-            :data-focus-id="entry.service.id"
-            class="rounded-[var(--ll-radius)] border border-[var(--ll-border)] bg-paper px-3 py-2.5"
-            :class="focusFrameClass(focusId === entry.service.id)"
-          >
-            <!-- 服务头：路径 + 跳转服务总览 -->
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div class="min-w-0 flex-1 space-y-0.5">
-                <div class="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span class="text-ink-muted">{{ group.project?.name ?? group.projectId }}</span>
-                  <ArrowRight class="h-3 w-3 text-ink-faint" />
-                  <span class="font-hand text-[14px] font-semibold text-ink">{{ entry.service.name }}</span>
-                  <Badge variant="secondary" size="xs" mono>
-                    {{ entry.service.tier }}
-                  </Badge>
-                  <Badge
-                    v-if="entry.remoteHostIds.length > 0"
-                    variant="outline"
-                    size="xs"
-                  >
-                    跨机部署 · 另在 {{ entry.remoteHostIds.join(', ') }}
-                  </Badge>
-                </div>
-                <p class="text-xs text-ink-muted">
-                  {{ entry.service.summary }}
-                </p>
-              </div>
-
-              <Button
-                size="xs"
-                variant="outline"
-                class="shrink-0"
-                @click="goService(entry.service.id)"
-              >
-                服务总览
-                <ExternalLink class="h-3 w-3" />
-              </Button>
-            </div>
-
-            <!-- 状态分离对比栏：本机实例状态 vs 外部入口检查 -->
-            <div class="mt-2.5 grid grid-cols-1 gap-2 lg:grid-cols-12">
-              <!-- 左：本机部署实例（占 7 列） -->
-              <div
-                class="space-y-1.5 rounded-[var(--ll-radius)] border border-ink-border-subtle bg-surface p-2 lg:col-span-7"
-              >
-                <div class="flex items-center justify-between gap-2 text-[11px]">
-                  <span class="font-medium text-ink-2">
-                    本机部署实例 ({{ entry.localInstances.length }} / {{ entry.service.instances.length }})
-                  </span>
-                  <span class="text-ink-muted">
-                    服务实例聚合：{{ rollupLabel(entry.service.runtimeRollupStatus) }}
-                  </span>
-                </div>
-
-                <div
-                  v-for="inst in entry.localInstances"
-                  :key="inst.id"
-                  :data-focus-id="inst.id"
-                  class="flex flex-col gap-1.5 rounded-[4px] border border-ink-border-subtle bg-paper/70 px-2 py-1.5"
-                  :class="focusFrameClass(focusId === inst.id)"
-                >
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <Badge :variant="getRuntimeProviderMeta(inst).badgeVariant" size="xs">
-                        <Box v-if="inst.runtimeType === 'docker'" class="h-3 w-3" />
-                        <Boxes v-else-if="inst.runtimeType === 'bt-project'" class="h-3 w-3" />
-                        <Globe v-else-if="inst.runtimeType === 'bt-site'" class="h-3 w-3" />
-                        <Cog v-else class="h-3 w-3" />
-                        {{ getRuntimeProviderMeta(inst).label }}
-                      </Badge>
-                      <span class="font-mono-num text-xs font-medium text-ink">
-                        {{ inst.targetObjectId }}
-                      </span>
-                      <InkBadge
-                        :status="instanceBadgeStatus(inst.status)"
-                        :label="instanceStatusLabel(inst.status)"
-                        size="xs"
-                      />
-                    </div>
-
-                    <div class="flex flex-wrap items-center gap-1">
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        class="h-6 px-1.5 text-[11px]"
-                        :disabled="isInstancePluginDisabled(inst)"
-                        :title="
-                          isInstancePluginDisabled(inst)
-                            ? '插件已停用 · 真实进程未受影响'
-                            : `重启 ${inst.processName || inst.targetObjectId}`
-                        "
-                        @click="triggerInstanceAction(inst, 'restart')"
-                      >
-                        <RotateCcw class="h-3 w-3" />
-                        重启
-                      </Button>
-                      <Button
-                        v-if="inst.status === 'running'"
-                        size="xs"
-                        variant="ghost"
-                        class="h-6 px-1.5 text-[11px] text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
-                        :disabled="isInstancePluginDisabled(inst)"
-                        :title="
-                          isInstancePluginDisabled(inst)
-                            ? '插件已停用 · 真实进程未受影响'
-                            : `停止 ${inst.processName || inst.targetObjectId}`
-                        "
-                        @click="triggerInstanceAction(inst, 'stop')"
-                      >
-                        <Square class="h-3 w-3" />
-                        停止
-                      </Button>
-                      <Button
-                        v-else
-                        size="xs"
-                        variant="outline"
-                        class="h-6 px-1.5 text-[11px]"
-                        :disabled="isInstancePluginDisabled(inst)"
-                        :title="
-                          isInstancePluginDisabled(inst)
-                            ? '插件已停用 · 真实进程未受影响'
-                            : `启动 ${inst.processName || inst.targetObjectId}`
-                        "
-                        @click="triggerInstanceAction(inst, 'start')"
-                      >
-                        <Play class="h-3 w-3" />
-                        启动
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        class="h-6 px-1.5 text-[11px] text-marker"
-                        @click="jumpLocalObject(inst)"
-                      >
-                        查看{{ getRuntimeProviderMeta(inst).targetObjectLabel }}
-                        <ArrowUpRight class="h-3 w-3" />
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div
-                    v-if="isInstancePluginDisabled(inst)"
-                    class="flex items-center justify-between gap-2 rounded-[4px] border border-dashed border-border bg-muted/40 px-2 py-0.5 text-[10.5px] text-ink-muted"
-                  >
-                    <span>插件已停用 · 真实进程未受影响</span>
-                    <Badge variant="outline" size="xs" mono>{{ getManagingPluginId(inst) }}</Badge>
-                  </div>
-
-                  <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-muted">
-                    <span>进程 <span class="font-mono-num text-ink-2">{{ inst.processName || '—' }}</span></span>
-                    <span>版本 <span class="font-mono-num text-ink-2">{{ inst.version || '—' }}</span></span>
-                    <span>端口 <span class="font-mono-num text-ink-2">{{ inst.port > 0 ? `:${inst.port}` : '—' }}</span></span>
-                    <span>更新 <span class="font-mono-num">{{ formatTimeShort(inst.updatedAt) }}</span></span>
-                  </div>
-
-                  <p v-if="inst.note" class="text-[11px] leading-snug text-ink-2">
-                    {{ inst.note }}
-                  </p>
-                </div>
-              </div>
-
-              <!-- 右：服务入口检查（独立展示，占 5 列） -->
-              <div
-                class="flex flex-col justify-between gap-1.5 rounded-[var(--ll-radius)] border border-ink-border-subtle bg-surface p-2 lg:col-span-5"
-              >
-                <div class="space-y-1">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[11px] font-medium text-ink-2">服务入口检查（独立于单实例）</span>
-                    <InkBadge
-                      :status="entryBadgeStatus(entry.service.entryCheck.status)"
-                      :label="entryStatusLabel(entry.service.entryCheck.status)"
-                      size="xs"
-                    />
-                  </div>
-
-                  <div class="truncate font-mono-num text-xs text-ink" :title="entry.service.entryCheck.url">
-                    {{ entry.service.entryCheck.url }}
-                  </div>
-
-                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-muted">
-                    <span>
-                      状态码：
-                      <span
-                        class="font-mono-num font-medium"
-                        :class="
-                          entry.service.entryCheck.httpCode === null
-                            ? 'text-ink-faint'
-                            : entry.service.entryCheck.httpCode >= 500
-                              ? 'text-status-danger'
-                              : entry.service.entryCheck.httpCode >= 400
-                                ? 'text-status-warn'
-                                : 'text-status-ok'
-                        "
-                      >
-                        {{ entry.service.entryCheck.httpCode ?? '无 HTTP 码' }}
-                      </span>
-                    </span>
-                    <MetricReading
-                      label="延迟"
-                      :value="entry.service.entryCheck.latencyMs"
-                      unit=" ms"
-                      layout="inline"
-                      missing-text="缺测"
-                    />
-                  </div>
-                </div>
-
-                <p
-                  v-if="entry.service.entryCheck.note"
-                  class="rounded-[4px] bg-paper px-2 py-1 text-[11px] leading-snug text-ink-2"
-                >
-                  {{ entry.service.entryCheck.note }}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </InkCard>
-    </div>
-
-    <InkCard v-else :seed="`host-proj-empty-${host.id}`" padding="md">
+    <!-- 空状态：尚未发现服务 -->
+    <InkCard
+      v-if="hostCards.length === 0"
+      :seed="`host-proj-empty-${host.id}`"
+      density="crisp"
+      padding="md"
+    >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <p class="text-xs text-ink-muted">
-          该主机目前未绑定已注册的业务项目或服务实例，可从真机自动发现 Compose 栈与宝塔项目。
+          当前主机尚未发现业务服务，可点击右侧按钮扫描 Docker Compose、工作池与宝塔项目。
         </p>
         <Button
           size="xs"
@@ -499,71 +277,124 @@ function handleDiscover() {
       </div>
     </InkCard>
 
-    <InkDivider :seed="`host-proj-divider-${host.id}`" label="未归并主机进程审计" />
-
-    <!-- 未归并的同名/独立进程 -->
+    <!-- 筛选无匹配 -->
     <InkCard
-      :seed="`host-unmapped-${host.id}`"
-      :status="unmappedProcesses.length > 0 ? 'warn' : 'none'"
-      status-position="left"
-      padding="sm"
+      v-else-if="filteredCards.length === 0"
+      :seed="`host-proj-filter-empty-${host.id}`"
+      density="crisp"
+      padding="md"
     >
-      <template #header>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5">
-            <Terminal class="h-4 w-4 text-ink-2" />
-            <h3 class="font-hand text-[14px] font-semibold text-ink">
-              未自动归并为业务服务的同名 / 独立进程
-            </h3>
-            <Badge variant="secondary" size="xs" mono>
-              {{ unmappedProcesses.length }}
-            </Badge>
-          </div>
-          <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
-            <Info class="h-3 w-3" />
-            同名进程（如 node / worker）绝不自动归并为同一业务服务
-          </span>
-        </div>
-      </template>
-
-      <div v-if="unmappedProcesses.length === 0" class="py-1.5 text-xs text-ink-muted">
-        当前主机没有游离或未显式归并的同名进程。
-      </div>
-
-      <div v-else class="space-y-2">
-        <div
-          v-for="proc in unmappedProcesses"
-          :key="proc.id"
-          :data-focus-id="proc.id"
-          class="rounded-[var(--ll-radius)] border border-dashed border-[var(--ll-border)] bg-paper px-3 py-2 text-xs"
-          :class="focusFrameClass(focusId === proc.id)"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-mono-num font-semibold text-ink">{{ proc.processName }}</span>
-              <Badge variant="outline" size="xs" mono>PID {{ proc.pid }}</Badge>
-              <Badge variant="secondary" size="xs">{{ proc.runtimeType }}</Badge>
-              <Badge variant="warn" size="xs">未归并为业务服务</Badge>
-            </div>
-            <MetricReading
-              label="内存"
-              :value="proc.memMb"
-              unit=" MB"
-              layout="inline"
-              missing-text="缺测"
-            />
-          </div>
-
-          <div class="mt-1.5 space-y-0.5 font-mono-num text-[11px] text-ink-2">
-            <div class="break-all">CMD: {{ proc.commandLine }}</div>
-            <div class="text-ink-muted">CWD: {{ proc.cwd }}</div>
-          </div>
-
-          <p class="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
-            归并隔离说明：{{ proc.reason }}
-          </p>
-        </div>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="text-xs text-ink-muted">当前筛选条件下无匹配服务。</p>
+        <Button size="xs" variant="outline" @click="resetFilters">清空筛选</Button>
       </div>
     </InkCard>
+
+    <!-- 3 列响应式服务应用卡片栅格 -->
+    <div
+      v-else
+      class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+    >
+      <ServiceAppCard
+        v-for="card in filteredCards"
+        :key="card.key"
+        :card="card"
+        seed-prefix="host-proj-card"
+        :selected="drawerOpen && selectedServiceId === card.service.id"
+        :focused="isCardFocused(card)"
+        @select="openCardDrawer"
+        @jump-runtime="handleJumpRuntime"
+      />
+    </div>
+
+    <!-- 未归并主机进程审计：仅存在未归并进程时才渲染，0 条时彻底隐藏 -->
+    <template v-if="unmappedProcesses.length > 0">
+      <InkDivider :seed="`host-proj-divider-${host.id}`" label="未归并主机进程审计" />
+
+      <InkCard
+        :seed="`host-unmapped-${host.id}`"
+        status="warn"
+        status-position="left"
+        padding="sm"
+      >
+        <template #header>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <Terminal class="h-4 w-4 text-ink-2" />
+              <h3 class="font-hand text-[14px] font-semibold text-ink">
+                未自动归并为业务服务的同名 / 独立进程
+              </h3>
+              <Badge variant="secondary" size="xs" mono>
+                {{ unmappedProcesses.length }}
+              </Badge>
+            </div>
+            <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+              <Info class="h-3 w-3" />
+              同名进程（如 node / worker）绝不自动归并为同一业务服务
+            </span>
+          </div>
+        </template>
+
+        <div class="space-y-2">
+          <div
+            v-for="proc in unmappedProcesses"
+            :key="proc.id"
+            :data-focus-id="proc.id"
+            class="rounded-[var(--ll-radius)] border border-dashed border-[var(--ll-border)] bg-paper px-3 py-2 text-xs"
+            :class="focusFrameClass(focusId === proc.id)"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono-num font-semibold text-ink">{{ proc.processName }}</span>
+                <Badge variant="outline" size="xs" mono>PID {{ proc.pid }}</Badge>
+                <Badge variant="secondary" size="xs">{{ proc.runtimeType }}</Badge>
+                <Badge variant="warn" size="xs">未归并为业务服务</Badge>
+              </div>
+              <MetricReading
+                label="内存"
+                :value="proc.memMb"
+                unit=" MB"
+                layout="inline"
+                missing-text="缺测"
+              />
+            </div>
+
+            <div class="mt-1.5 space-y-0.5 font-mono-num text-[11px] text-ink-2">
+              <div class="break-all">CMD: {{ proc.commandLine }}</div>
+              <div class="text-ink-muted">CWD: {{ proc.cwd }}</div>
+            </div>
+
+            <p class="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
+              归并隔离说明：{{ proc.reason }}
+            </p>
+          </div>
+        </div>
+      </InkCard>
+    </template>
+
+    <!-- 右侧滑出服务详情抽屉 -->
+    <Sheet
+      :open="drawerOpen && Boolean(selectedService)"
+      :prevent-close="hasPendingConfirm"
+      side="right"
+      size="lg"
+      :title="selectedService?.name ?? '服务详情'"
+      :description="
+        selectedService
+          ? `${selectedService.instances.length} 个部署实例 · 点击可受控启停或跳转本机运行时`
+          : undefined
+      "
+      @update:open="handleDrawerOpenChange"
+    >
+      <ServiceDetailPanel
+        v-if="selectedService"
+        :service="selectedService"
+        :focus-host-id="host.id"
+        show-overview-link
+        in-host-detail
+        @focus-local-object="handleFocusLocalObject"
+        @close-drawer="drawerOpen = false"
+      />
+    </Sheet>
   </div>
 </template>
