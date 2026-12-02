@@ -32,6 +32,7 @@ import type {
   BtProject,
   BtProjectLogsResponse,
   BtSite,
+  HostSSHConfig,
   ServerNode,
 } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
@@ -54,6 +55,7 @@ const loading = ref(false)
 const loadError = ref<string | null>(null)
 const binding = ref<BtPanelBinding | null>(null)
 const overview = ref<BtPanelOverview | null>(null)
+const hostSshConfig = ref<HostSSHConfig | null>(null)
 const showConfigForm = ref(false)
 
 // Binding configuration form state
@@ -64,6 +66,44 @@ const isSavingBinding = ref(false)
 const isTesting = ref(false)
 const testResult = ref<BtTestConnectionResponse | null>(null)
 const formError = ref<string | null>(null)
+
+const isLocalMaster = computed<boolean>(
+  () => hostSshConfig.value?.isLocalHost ?? props.host.id === 'host-ubuntu-main',
+)
+
+const remoteHostAddr = computed<string>(() => {
+  const candidates = [hostSshConfig.value?.sshHost, props.host.ip]
+  for (const raw of candidates) {
+    const clean = (raw ?? '').trim()
+    if (
+      clean &&
+      clean !== '127.0.0.1' &&
+      clean.toLowerCase() !== 'localhost' &&
+      clean !== '::1' &&
+      clean !== '0.0.0.0'
+    ) {
+      return clean
+    }
+  }
+  return ''
+})
+
+const suggestedPanelUrl = computed<string>(() => {
+  if (!isLocalMaster.value && remoteHostAddr.value) {
+    const addr = remoteHostAddr.value.includes(':')
+      ? `[${remoteHostAddr.value}]`
+      : remoteHostAddr.value
+    return `http://${addr}:8888`
+  }
+  return 'http://127.0.0.1:8888'
+})
+
+const isLoopbackUrlOnRemote = computed<boolean>(() => {
+  if (isLocalMaster.value) return false
+  const raw = formPanelUrl.value.trim()
+  if (!raw) return false
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(:|\/|$)/i.test(raw)
+})
 
 // Firewall quick-add form + filter
 const fwPort = ref('')
@@ -90,7 +130,7 @@ const hasAnyFirewallMeta = computed(() =>
 )
 
 function syncFormFromBinding(b: BtPanelBinding) {
-  formPanelUrl.value = b.panelUrl || 'http://127.0.0.1:8888'
+  formPanelUrl.value = b.panelUrl || suggestedPanelUrl.value
   formApiKey.value = ''
   formSkipTls.value = Boolean(b.skipTlsVerify)
 }
@@ -101,7 +141,11 @@ async function loadData(options?: { silent?: boolean }) {
   }
   loadError.value = null
   try {
-    const b = await opsStore.getBtBinding(props.host.id)
+    const [b, sshCfg] = await Promise.all([
+      opsStore.getBtBinding(props.host.id),
+      opsStore.getHostSshConfig(props.host.id).catch(() => null),
+    ])
+    hostSshConfig.value = sshCfg
     binding.value = b
     if (!showConfigForm.value) {
       syncFormFromBinding(b)
@@ -569,8 +613,18 @@ function firewallPolicyVariant(types?: string) {
               v-model="formPanelUrl"
               size="sm"
               mono
-              placeholder="http://127.0.0.1:8888"
+              :placeholder="suggestedPanelUrl"
             />
+            <div
+              v-if="isLoopbackUrlOnRemote"
+              class="mt-1 flex items-start gap-1.5 rounded-md border border-[var(--ll-warn-border)] bg-status-warn-bg/75 px-2 py-1.5 text-[11px] leading-snug text-status-warn"
+            >
+              <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                注意：宝塔 API 由主控机发起，远端主机填 127.0.0.1 会连到主控机自身；请填写主控可达地址（如
+                <span class="font-mono-num font-medium">{{ suggestedPanelUrl }}</span>）。
+              </span>
+            </div>
           </label>
 
           <label class="space-y-1 text-[11px] text-ink-muted">

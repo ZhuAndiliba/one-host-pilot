@@ -123,14 +123,76 @@ type DiscoveryApplyStats struct {
 	LinkedEndpoints   int
 }
 
+// HostSSHConfigRecord represents per-host master SSH target settings in host_ssh_configs.
+type HostSSHConfigRecord struct {
+	HostID          string
+	SSHHost         string
+	SSHPort         int
+	SSHUser         string
+	PubkeyInstalled bool
+	LastTestStatus  string
+	LastTestError   string
+	LastTestedAt    *time.Time
+}
+
+// PluginSettingsRecord holds non-sensitive config and AES-256-GCM encrypted secrets
+// for a global plugin (or "kernel").
+// Security invariant: NEVER serialize PluginSettingsRecord directly to HTTP; always
+// convert via ToDTO() so only SecretsMasked is returned.
+type PluginSettingsRecord struct {
+	PluginID      string
+	Config        map[string]string
+	SecretsEnc    map[string]string
+	SecretsMasked map[string]string
+	UpdatedBy     string
+	UpdatedAt     *time.Time
+}
+
+// ToDTO converts PluginSettingsRecord into a secret-free PluginSettingsDTO.
+func (r *PluginSettingsRecord) ToDTO(pluginID string) protocol.PluginSettingsDTO {
+	cfg := make(map[string]string)
+	masked := make(map[string]string)
+	if r != nil {
+		if r.PluginID != "" {
+			pluginID = r.PluginID
+		}
+		for k, v := range r.Config {
+			cfg[k] = v
+		}
+		for k, v := range r.SecretsMasked {
+			masked[k] = v
+		}
+		return protocol.PluginSettingsDTO{
+			PluginID:      pluginID,
+			Config:        cfg,
+			SecretsMasked: masked,
+			UpdatedBy:     r.UpdatedBy,
+			UpdatedAt:     formatTimestamp(r.UpdatedAt),
+		}
+	}
+	return protocol.PluginSettingsDTO{
+		PluginID:      pluginID,
+		Config:        cfg,
+		SecretsMasked: masked,
+	}
+}
+
 // Store defines the persistence boundary for ohpd.
 type Store interface {
 	Ping(ctx context.Context) error
 
-	// Registration & Credentials
+	// Registration, Metadata & Credentials
 	RegisterHost(ctx context.Context, req protocol.RegisterHostRequest, cred GeneratedCredential, now time.Time) (protocol.RegisterHostResponse, error)
+	UpdateHostMeta(ctx context.Context, hostID string, req protocol.UpdateHostRequest, now time.Time) (*protocol.ServerNode, error)
 	AuthenticateProbe(ctx context.Context, hostID, credID, bearerToken string, now time.Time) error
+	ListHostCredentials(ctx context.Context, hostID string) ([]protocol.HostCredentialSummary, error)
+	RotateHostCredential(ctx context.Context, hostID, label string, revokeExisting bool, cred GeneratedCredential, actor string, now time.Time) (protocol.RotateCredentialResponse, error)
 	RevokeCredential(ctx context.Context, credID, actor string, now time.Time) error
+
+	// Per-host Master SSH Target Config
+	GetHostSSHConfig(ctx context.Context, hostID string) (*HostSSHConfigRecord, error)
+	UpsertHostSSHConfig(ctx context.Context, rec HostSSHConfigRecord, now time.Time) (*HostSSHConfigRecord, error)
+	UpdateHostSSHTestResult(ctx context.Context, hostID, sshHost string, sshPort int, sshUser, status, errMsg string, setPubkeyInstalled bool, testedAt time.Time) error
 
 	// Probe Ingestion & Freshness State Machine
 	IngestProbeReport(ctx context.Context, params IngestReportParams) (IngestReportResult, error)
@@ -141,10 +203,13 @@ type Store interface {
 	GetHost(ctx context.Context, hostID string, now time.Time) (*protocol.ServerNode, error)
 	GetHostDetail(ctx context.Context, hostID string, now time.Time, historyLimit int) (*protocol.HostDetailBundle, error)
 
-	// Plugins (disabling NEVER deletes data)
+	// Plugins & Generic Encrypted Global Plugin Settings (disabling NEVER deletes data)
 	ListPlugins(ctx context.Context) ([]protocol.PluginConfig, error)
+	PluginExists(ctx context.Context, pluginID string) (bool, error)
 	IsPluginEnabled(ctx context.Context, pluginID string) (bool, error)
 	SetPluginEnabled(ctx context.Context, pluginID string, enabled bool, actor string, now time.Time) (*protocol.PluginConfig, error)
+	GetPluginSettings(ctx context.Context, pluginID string) (*PluginSettingsRecord, error)
+	UpsertPluginSettings(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error)
 
 	// Per-host Baota Panel Bindings (bt-panel plugin)
 	GetBtBinding(ctx context.Context, hostID string) (*BtBindingRecord, error)

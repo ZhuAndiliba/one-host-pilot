@@ -635,3 +635,160 @@ export interface DiscoverySyncResponse {
   syncedAt: string
   auditLog: AuditLogEntry
 }
+
+/* ============================================================================
+ * 8. 内核信息、主机设置/凭据/SSH 配置与全局插件配置
+ * ========================================================================== */
+
+export interface HostCredentialSummary {
+  credentialId: string
+  hostId: string
+  label: string
+  createdAt: string
+  lastUsedAt: string
+  revokedAt: string
+  active: boolean
+}
+
+export interface RegisterHostRequest {
+  id: string
+  name: string
+  hostname?: string
+  region?: string
+  provider?: string
+  os?: string
+  kernel?: string
+  ip?: string
+  role?: string
+  actor?: string
+}
+
+export interface RegisterHostResponse {
+  hostId: string
+  name: string
+  credentialId: string
+  token: string
+}
+
+export interface UpdateHostRequest {
+  name?: string
+  region?: string
+  provider?: string
+  role?: string
+  ip?: string
+  actor?: string
+}
+
+export interface RotateCredentialRequest {
+  label?: string
+  revokeExisting: boolean
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface RotateCredentialResponse {
+  ok: boolean
+  hostId: string
+  credentialId: string
+  token: string
+  createdAt: string
+  auditLog: AuditLogEntry
+}
+
+export interface HostSSHConfig {
+  hostId: string
+  sshHost: string
+  sshPort: number
+  sshUser: string
+  pubkeyInstalled: boolean
+  lastTestStatus: string
+  lastTestError: string
+  lastTestedAt: string
+  masterPublicKey: string
+  addPubkeyCommand: string
+  isLocalHost?: boolean
+}
+
+export interface UpsertHostSSHConfigRequest {
+  sshHost: string
+  sshPort: number
+  sshUser: string
+  pubkeyInstalled: boolean
+  actor?: string
+}
+
+export interface TestHostSSHRequest {
+  sshHost?: string
+  sshPort?: number
+  sshUser?: string
+}
+
+export interface TestHostSSHResponse {
+  ok: boolean
+  hostId: string
+  sshTarget: string
+  remoteHostname: string
+  remoteOs: string
+  remoteArch: string
+  latencyMs: number
+  message: string
+  testedAt: string
+}
+
+export interface RemoteInstallProbeRequest {
+  serverUrl: string
+  interval?: string
+  noDockerRo: boolean
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface RemoteInstallProbeResponse {
+  ok: boolean
+  hostId: string
+  credentialId: string
+  serverUrl: string
+  message: string
+  output: string
+  auditLog: AuditLogEntry
+}
+
+export interface KernelInfoResponse {
+  version: string
+  masterPublicKey: string
+  addPubkeyCommand: string
+  staleThresholdSec: number
+  disconnectThresholdSec: number
+  reportIntervalSec: number
+  availableArtifacts: string[]
+  listenAddr: string
+  defaultProbeServerUrl?: string
+}
+
+export interface PluginSettingsDTO {
+  pluginId: string
+  config: Record<string, string>
+  secretsMasked: Record<string, string>
+  updatedBy: string
+  updatedAt: string
+}
+
+export interface UpdatePluginSettingsRequest {
+  config?: Record<string, string>
+  secrets?: Record<string, string>
+  clearSecrets?: string[]
+  actor?: string
+}
+
+export interface AuthStatusResponse {
+  authEnabled: boolean
+  authenticated: boolean
+  expiresAt?: string
+}
+
+export interface AuthLoginResponse {
+  ok: boolean
+  authenticated: boolean
+  expiresAt?: string
+  message?: string
+}

@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   FolderKanban,
+  Plus,
   RefreshCw,
   Search,
   WifiOff,
@@ -16,6 +17,7 @@ import {
 import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import type { InkCardStatus } from '@/components/looseleaf'
 import { Badge, Button, Input } from '@/components/ui'
+import AddHostDialog from '@/components/host/AddHostDialog.vue'
 import PluginDisabledNotice from '@/components/kernel/PluginDisabledNotice.vue'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
@@ -32,6 +34,7 @@ const searchQuery = ref('')
 const selectedRegion = ref<string>('all')
 const selectedProbeStatus = ref<'all' | ProbeStatus>('all')
 const onlyAbnormal = ref(false)
+const addHostOpen = ref(false)
 
 const monitoringEnabled = computed(() => pluginStore.isEnabled('monitoring'))
 
@@ -240,6 +243,14 @@ function handleRefresh() {
               />
               <span>刷新</span>
             </Button>
+            <Button
+              size="xs"
+              title="登记新受管主机并生成主控直下探针安装命令"
+              @click="addHostOpen = true"
+            >
+              <Plus class="h-3 w-3" />
+              <span>添加主机</span>
+            </Button>
           </div>
         </div>
 
@@ -348,6 +359,14 @@ function handleRefresh() {
                   :class="opsStore.isRefreshing.value ? 'animate-spin' : ''"
                 />
                 <span>刷新</span>
+              </Button>
+              <Button
+                size="xs"
+                title="登记新受管主机并生成主控直下探针安装命令"
+                @click="addHostOpen = true"
+              >
+                <Plus class="h-3 w-3" />
+                <span>添加主机</span>
               </Button>
             </div>
           </div>
@@ -774,5 +793,7 @@ function handleRefresh() {
         </template>
       </InkCard>
     </section>
+
+    <AddHostDialog v-model:open="addHostOpen" />
   </div>
 </template>

@@ -19,24 +19,42 @@ const (
 	DefaultStaleThreshold      = 120 * time.Second
 	DefaultDisconnectThreshold = 180 * time.Second
 	DefaultReportIntervalSec   = 15
+	DefaultSessionTTL          = 168 * time.Hour // 7 days
+	DefaultMasterSSHPubkeyPath = "/etc/ohp/ssh/ohp_ed25519.pub"
+	DefaultMasterSSHKeyPath    = "/etc/ohp/ssh/ohp_ed25519"
+	DefaultMasterSSHKnownHosts = "/etc/ohp/ssh/known_hosts"
+	DefaultLocalHostID         = "host-ubuntu-main"
+	DefaultDistDir             = "/var/lib/ohp/dist"
+	DefaultInstallScriptPath   = "/programs/one-host-pilot/deploy/install-probe.sh"
 )
 
 // Config holds runtime settings for ohpd.
 type Config struct {
-	DatabaseURL         string
-	SecretKeyHex        string
-	ListenAddr          string
-	StaleThreshold      time.Duration
-	DisconnectThreshold time.Duration
-	SweepInterval       time.Duration
-	ReportIntervalSec   int
-	CORSAllowedOrigins  []string
+	DatabaseURL           string
+	SecretKeyHex          string
+	AdminKey              string
+	SessionTTL            time.Duration
+	ListenAddr            string
+	ProbeListenAddr       string
+	StaleThreshold        time.Duration
+	DisconnectThreshold   time.Duration
+	SweepInterval         time.Duration
+	ReportIntervalSec     int
+	CORSAllowedOrigins    []string
+	MasterSSHPubkeyPath   string
+	MasterSSHKeyPath      string
+	MasterSSHKnownHosts   string
+	LocalHostID           string
+	DefaultProbeServerURL string
+	DistDir               string
+	InstallScriptPath     string
 }
 
 // DefaultConfig returns a Config populated with production-safe defaults.
 func DefaultConfig() Config {
 	return Config{
 		ListenAddr:          DefaultListenAddr,
+		SessionTTL:          DefaultSessionTTL,
 		StaleThreshold:      DefaultStaleThreshold,
 		DisconnectThreshold: DefaultDisconnectThreshold,
 		SweepInterval:       10 * time.Second,
@@ -45,6 +63,12 @@ func DefaultConfig() Config {
 			"http://localhost:5173",
 			"http://127.0.0.1:5173",
 		},
+		MasterSSHPubkeyPath: DefaultMasterSSHPubkeyPath,
+		MasterSSHKeyPath:    DefaultMasterSSHKeyPath,
+		MasterSSHKnownHosts: DefaultMasterSSHKnownHosts,
+		LocalHostID:         DefaultLocalHostID,
+		DistDir:             DefaultDistDir,
+		InstallScriptPath:   DefaultInstallScriptPath,
 	}
 }
 
@@ -63,6 +87,36 @@ func LoadConfigFromEnv() (Config, error) {
 
 	cfg.DatabaseURL = strings.TrimSpace(os.Getenv("OHP_DATABASE_URL"))
 	cfg.SecretKeyHex = strings.TrimSpace(os.Getenv("OHP_SECRET_KEY"))
+	cfg.AdminKey = strings.TrimSpace(os.Getenv("OHP_ADMIN_KEY"))
+	cfg.ProbeListenAddr = strings.TrimSpace(os.Getenv("OHP_PROBE_LISTEN_ADDR"))
+	if v := strings.TrimSpace(os.Getenv("OHP_SESSION_TTL_HOURS")); v != "" {
+		hours, err := strconv.Atoi(v)
+		if err != nil || hours <= 0 {
+			return cfg, fmt.Errorf("invalid OHP_SESSION_TTL_HOURS=%q", v)
+		}
+		cfg.SessionTTL = time.Duration(hours) * time.Hour
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_MASTER_SSH_PUBKEY_PATH")); v != "" {
+		cfg.MasterSSHPubkeyPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_MASTER_SSH_KEY_PATH")); v != "" {
+		cfg.MasterSSHKeyPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_MASTER_SSH_KNOWN_HOSTS")); v != "" {
+		cfg.MasterSSHKnownHosts = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_LOCAL_HOST_ID")); v != "" {
+		cfg.LocalHostID = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_DEFAULT_PROBE_SERVER_URL")); v != "" {
+		cfg.DefaultProbeServerURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_DIST_DIR")); v != "" {
+		cfg.DistDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_INSTALL_SCRIPT_PATH")); v != "" {
+		cfg.InstallScriptPath = v
+	}
 	if v := strings.TrimSpace(os.Getenv("OHP_LISTEN_ADDR")); v != "" {
 		cfg.ListenAddr = v
 	}

@@ -202,6 +202,12 @@ func normalizeActionCode(code string) string {
 		return "systemd_stop"
 	case "nginx_reload", "nginx.reload":
 		return "nginx_reload"
+	case "ufw_allow", "ufw.allow":
+		return "ufw_allow"
+	case "ufw_deny", "ufw.deny":
+		return "ufw_deny"
+	case "ufw_delete", "ufw.delete":
+		return "ufw_delete"
 	default:
 		return c
 	}
@@ -336,6 +342,20 @@ func (e *LocalExecutor) RunHostAction(ctx context.Context, _ string, req protoco
 			return ActionExecResult{Output: combined}, fmt.Errorf("%w: nginx -s reload failed: %v", ErrCommandFailed, err)
 		}
 		return ActionExecResult{Output: combined}, nil
+
+	case "ufw_allow", "ufw_deny", "ufw_delete":
+		spec, err := BuildUFWCommand(action, req.Params, target, []int{22})
+		if err != nil {
+			return ActionExecResult{}, err
+		}
+		cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		out, err := e.runner()(cmdCtx, "", "ufw", spec.Args...)
+		snippet := truncateOutput(out)
+		if err != nil {
+			return ActionExecResult{Output: snippet}, fmt.Errorf("%w: ufw %s: %v", ErrCommandFailed, strings.Join(spec.Args, " "), err)
+		}
+		return ActionExecResult{Output: snippet}, nil
 
 	default:
 		return ActionExecResult{}, fmt.Errorf("%w: %q", ErrUnsupportedAction, action)

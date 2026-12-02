@@ -125,4 +125,19 @@ func TestMigrateLiveDatabase(t *testing.T) {
 	if !managedByExists || !sourceExists {
 		t.Fatalf("expected managed_by and source columns, got managed_by=%v source=%v", managedByExists, sourceExists)
 	}
+
+	var pluginSettingsExists, hostSSHExists, credLabelExists bool
+	err = pool.QueryRow(ctx, `
+		SELECT
+			to_regclass('public.plugin_settings') IS NOT NULL,
+			to_regclass('public.host_ssh_configs') IS NOT NULL,
+			EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='host_credentials' AND column_name='label')
+	`).Scan(&pluginSettingsExists, &hostSSHExists, &credLabelExists)
+	if err != nil {
+		t.Fatalf("check Phase 9 schema: %v", err)
+	}
+	if !pluginSettingsExists || !hostSSHExists || !credLabelExists {
+		t.Fatalf("expected Phase 9 tables/columns, got plugin_settings=%v host_ssh_configs=%v label=%v",
+			pluginSettingsExists, hostSSHExists, credLabelExists)
+	}
 }

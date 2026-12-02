@@ -803,6 +803,11 @@ func (s *Server) enrichFirewallRemarksFromBt(ctx context.Context, hostID string,
 			if err != nil {
 				return
 			}
+			// Never poll Baota in the background when the binding is in error state
+			// (e.g. wrong API key or IP lockout); require explicit user test/refresh/save.
+			if strings.EqualFold(strings.TrimSpace(rec.LastStatus), "error") {
+				return
+			}
 			client, err := s.newBtClientFromRecord(rec, btEnrichTimeout)
 			if err != nil {
 				return

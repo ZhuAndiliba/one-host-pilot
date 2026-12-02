@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Globe,
   Layers,
+  LogOut,
   Menu,
   Monitor,
   Moon,
@@ -25,6 +26,7 @@ import { InkBadge, InkDivider } from '@/components/looseleaf'
 import { Badge, Button, Sheet } from '@/components/ui'
 import KernelConfirmDialog from '@/components/kernel/KernelConfirmDialog.vue'
 import ClaudeDrawer from '@/components/claude/ClaudeDrawer.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
@@ -34,6 +36,7 @@ import type { ThemeMode } from '@/types/domain'
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 const themeStore = useThemeStore()
 const pluginStore = usePluginStore()
 const opsStore = useOpsStore()
@@ -175,6 +178,11 @@ function formatSyncClock(iso: string | null): string {
 function handleManualSync() {
   void pluginStore.hydratePlugins()
   void opsStore.refreshAll()
+}
+
+function handleLogout() {
+  mobileNavOpen.value = false
+  void authStore.logout()
 }
 </script>
 
@@ -418,6 +426,18 @@ function handleManualSync() {
             </RouterLink>
           </div>
         </div>
+
+        <!-- Single-Key Session Logout Button (only when admin auth enabled) -->
+        <button
+          v-if="authStore.authEnabled.value && authStore.authenticated.value"
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-border bg-card px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          title="清除当前浏览器会话并返回管理密钥验证页"
+          @click="handleLogout"
+        >
+          <LogOut class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>退出登录</span>
+        </button>
       </div>
     </aside>
 
@@ -607,6 +627,17 @@ function handleManualSync() {
             切换皮肤
           </button>
         </div>
+
+        <!-- Mobile Session Logout Button -->
+        <button
+          v-if="authStore.authEnabled.value && authStore.authenticated.value"
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-border bg-card px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          @click="handleLogout"
+        >
+          <LogOut class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>退出登录</span>
+        </button>
       </div>
     </Sheet>
 

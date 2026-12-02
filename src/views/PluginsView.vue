@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   Activity,
   ArrowUpRight,
+  Check,
+  Copy,
   Cpu,
   FileClock,
   Info,
@@ -12,16 +14,18 @@ import {
   Palette,
   PenTool,
   RotateCcw,
+  Settings2,
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider } from '@/components/looseleaf'
 import { Badge, Button, Switch } from '@/components/ui'
+import PluginSettingsSheet from '@/components/plugins/PluginSettingsSheet.vue'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
 import { formatAuditAction, formatFullLocalTime, formatTimeShort } from '@/components/host/hostFormat'
-import type { AuditResult, AuditTargetType } from '@/types/domain'
+import type { AuditResult, AuditTargetType, KernelInfoResponse, PluginId } from '@/types/domain'
 
 const router = useRouter()
 const pluginStore = usePluginStore()
@@ -30,6 +34,65 @@ const themeStore = useThemeStore()
 
 const isLooseleaf = themeStore.isLooseleaf
 const auditFilter = ref<'all' | AuditResult>('all')
+
+const kernelInfo = ref<KernelInfoResponse | null>(null)
+const copiedPubkey = ref(false)
+let copiedPubkeyTimer: ReturnType<typeof setTimeout> | null = null
+
+const settingsSheetOpen = ref(false)
+const editingPluginId = ref<PluginId | null>(null)
+const editingPluginName = ref<string>('')
+
+const GLOBAL_CONFIGURABLE_PLUGINS = new Set<PluginId>(['claude', 'domains'])
+const HOST_SCOPED_PLUGINS = new Set<PluginId>(['bt-panel'])
+
+const kernelArchSummary = computed(() => {
+  const artifacts = kernelInfo.value?.availableArtifacts ?? []
+  const archs: string[] = []
+  if (artifacts.some((a) => a.includes('amd64'))) archs.push('amd64')
+  if (artifacts.some((a) => a.includes('arm64'))) archs.push('arm64')
+  return archs.length > 0 ? archs.join(' / ') : '待构建'
+})
+
+onMounted(async () => {
+  try {
+    kernelInfo.value = await opsStore.getKernelInfo()
+  } catch {
+    kernelInfo.value = null
+  }
+})
+
+async function copyMasterPubkeyCommand() {
+  const cmd = kernelInfo.value?.addPubkeyCommand
+  if (!cmd) return
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(cmd)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = cmd
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    copiedPubkey.value = true
+    if (copiedPubkeyTimer) clearTimeout(copiedPubkeyTimer)
+    copiedPubkeyTimer = setTimeout(() => {
+      copiedPubkey.value = false
+    }, 2200)
+  } catch {
+    opsStore.setFeedback('warn', '浏览器剪贴板受限，请在「主机设置」中手动复制公钥命令。')
+  }
+}
+
+function openPluginSettings(id: PluginId, name: string) {
+  editingPluginId.value = id
+  editingPluginName.value = name
+  settingsSheetOpen.value = true
+}
 
 const KERNEL_CAPABILITIES = [
   {
@@ -129,6 +192,36 @@ function goHostAudit(hostId: string) {
         <span class="text-xs text-ink-muted">
           提供 OH Pilot 所有上层插件共用的身份、连接、确认、审计与默认主题底座
         </span>
+      </div>
+
+      <!-- 实时微内核运行信息条（版本 / 探针阈值 / 托管架构 / 主控 SSH 公钥一键复制） -->
+      <div
+        v-if="kernelInfo"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/35 px-3 py-2 text-xs"
+      >
+        <div class="font-mono-num flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-2">
+          <span class="font-medium text-ink">ohpd v{{ kernelInfo.version }}</span>
+          <span class="text-ink-faint">·</span>
+          <span>
+            旧样本 <strong class="text-ink">{{ kernelInfo.staleThresholdSec }}s</strong> / 断联
+            <strong class="text-ink">{{ kernelInfo.disconnectThresholdSec }}s</strong>
+          </span>
+          <span class="text-ink-faint">·</span>
+          <span>
+            已托管探针架构：<strong class="text-ink">{{ kernelArchSummary }}</strong>
+          </span>
+        </div>
+
+        <Button
+          v-if="kernelInfo.addPubkeyCommand"
+          size="xs"
+          :variant="copiedPubkey ? 'default' : 'outline'"
+          @click="copyMasterPubkeyCommand"
+        >
+          <Check v-if="copiedPubkey" class="h-3 w-3" />
+          <Copy v-else class="h-3 w-3" />
+          <span>{{ copiedPubkey ? '已复制公钥命令' : '复制主控 SSH 公钥命令' }}</span>
+        </Button>
       </div>
 
       <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -393,6 +486,13 @@ function goHostAudit(hostId: string) {
                     <Badge v-if="!plugin.defaultEnabled" variant="muted" size="xs">
                       默认关闭
                     </Badge>
+                    <Badge
+                      v-if="HOST_SCOPED_PLUGINS.has(plugin.id)"
+                      variant="outline"
+                      size="xs"
+                    >
+                      按主机单独配置
+                    </Badge>
                   </div>
                   <p class="text-xs leading-relaxed text-ink-2">
                     {{ plugin.shortDesc }}
@@ -400,6 +500,16 @@ function goHostAudit(hostId: string) {
                 </div>
 
                 <div class="flex shrink-0 items-center gap-2 pt-0.5">
+                  <Button
+                    v-if="GLOBAL_CONFIGURABLE_PLUGINS.has(plugin.id)"
+                    size="xs"
+                    variant="outline"
+                    class="h-6 px-2 text-[11px]"
+                    @click="openPluginSettings(plugin.id, plugin.name)"
+                  >
+                    <Settings2 class="h-3 w-3" />
+                    配置
+                  </Button>
                   <InkBadge
                     :status="plugin.enabled ? 'ok' : 'muted'"
                     :label="plugin.enabled ? '已启用' : '已停用'"
@@ -668,5 +778,11 @@ function goHostAudit(hostId: string) {
         </div>
       </InkCard>
     </section>
+
+    <PluginSettingsSheet
+      v-model:open="settingsSheetOpen"
+      :plugin-id="editingPluginId"
+      :plugin-name="editingPluginName"
+    />
   </div>
 </template>

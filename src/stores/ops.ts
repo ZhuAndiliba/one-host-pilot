@@ -13,15 +13,23 @@ import type {
   BusinessService,
   DeploymentInstance,
   DiscoverySyncResponse,
+  FirewallRule,
   HostDetailBundle,
   HostnameEndpoint,
   NginxSite,
   PendingKernelAction,
   Project,
   RegisteredDomain,
+  RegisterHostRequest,
+  RemoteInstallProbeResponse,
+  RotateCredentialResponse,
   ServerNode,
   SshKey,
+  TestHostSSHRequest,
   UnmappedHostProcess,
+  UpdateHostRequest,
+  UpdatePluginSettingsRequest,
+  UpsertHostSSHConfigRequest,
 } from '@/types/domain'
 
 export type DataMode = 'live' | 'error'
@@ -390,6 +398,7 @@ async function executeHostAction(params: {
   actionCode: string
   actionLabel: string
   reason?: string
+  params?: Record<string, string>
 }): Promise<boolean> {
   try {
     const resp = await ohpApi.postHostAction(params.hostId, {
@@ -400,6 +409,7 @@ async function executeHostAction(params: {
       actionCode: params.actionCode,
       action: params.actionLabel,
       reason: params.reason,
+      params: params.params,
       viaConfirmation: true,
     })
 
@@ -622,6 +632,111 @@ function requestRevokeSshKey(hostId: string, keyId: string): void {
         actionLabel: '吊销 SSH 公钥',
         reason: `owner=${key.owner}`,
       })
+    },
+  })
+}
+
+function requestUfwAddRule(
+  hostId: string,
+  payload: {
+    port: string
+    proto: 'tcp' | 'udp' | 'any'
+    ruleAction: 'allow' | 'deny'
+    comment?: string
+    onSuccess?: () => void
+  },
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  const port = payload.port.trim()
+  const proto = payload.proto
+  const comment = (payload.comment ?? '').trim()
+  const isAllow = payload.ruleAction === 'allow'
+  const actionCode = isAllow ? 'ufw_allow' : 'ufw_deny'
+  const portSpec = proto === 'any' ? port : `${port}/${proto}`
+  const verbLabel = isAllow ? '放行' : '拒绝'
+  const targetLabel = comment ? `${portSpec} (${comment})` : portSpec
+
+  const actionParams: Record<string, string> = {
+    port,
+    proto,
+  }
+  if (comment) {
+    actionParams.comment = comment
+  }
+
+  requestConfirm({
+    title: `${verbLabel} UFW 端口 ${portSpec}`,
+    description: `在 ${host.name} (${host.id}) 上通过原生 UFW 添加${verbLabel}规则 ${portSpec}${comment ? `（备注：${comment}）` : ''}。`,
+    riskLevel: isAllow ? 'medium' : 'high',
+    hostId,
+    targetType: 'firewall',
+    targetObjectId: portSpec,
+    targetLabel,
+    actionCode,
+    confirmButtonText: `确认${verbLabel}端口`,
+    commandPreview: `ufw ${payload.ruleAction} ${portSpec}${comment ? ` comment '${comment}'` : ''}`,
+    impactSummary:
+      '操作经 ohpd 内核闸门执行并写入审计日志（SSH 管理端口受防锁死保护）。规则变更后探针将在下一次 15 秒心跳同步最新规则表。',
+    execute: async () => {
+      const ok = await executeHostAction({
+        hostId,
+        targetType: 'firewall',
+        targetObjectId: portSpec,
+        targetLabel,
+        actionCode,
+        actionLabel: `${verbLabel} UFW 端口 ${portSpec}`,
+        params: actionParams,
+      })
+      if (ok) {
+        payload.onSuccess?.()
+      }
+    },
+  })
+}
+
+function requestUfwDeleteRule(
+  hostId: string,
+  rule: FirewallRule,
+  onSuccess?: () => void,
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  const cleanPortProto = rule.portProto.replace(/\s*\(v6\)\s*$/i, '').trim()
+  const ruleAction = rule.action === 'deny' ? 'deny' : 'allow'
+  const targetLabel = rule.comment ? `${cleanPortProto} (${rule.comment})` : cleanPortProto
+
+  requestConfirm({
+    title: `删除 UFW 规则 ${ruleAction} ${cleanPortProto}`,
+    description: `在 ${host.name} (${host.id}) 上删除原生 UFW 防火墙规则：${ruleAction} ${cleanPortProto}${rule.comment ? `（备注：${rule.comment}）` : ''}。`,
+    riskLevel: 'high',
+    hostId,
+    targetType: 'firewall',
+    targetObjectId: cleanPortProto,
+    targetLabel,
+    actionCode: 'ufw_delete',
+    confirmButtonText: '确认删除规则',
+    commandPreview: `ufw --force delete ${ruleAction} ${cleanPortProto}`,
+    impactSummary:
+      '删除放行规则可能导致对应端口的公网访问立即中断（SSH 管理端口受防锁死保护）。变更后探针将在下一次 15 秒心跳同步最新规则表。',
+    execute: async () => {
+      const ok = await executeHostAction({
+        hostId,
+        targetType: 'firewall',
+        targetObjectId: cleanPortProto,
+        targetLabel,
+        actionCode: 'ufw_delete',
+        actionLabel: `删除 UFW 规则 ${cleanPortProto}`,
+        params: {
+          portProto: cleanPortProto,
+          ruleAction,
+        },
+      })
+      if (ok) {
+        onSuccess?.()
+      }
     },
   })
 }
@@ -1337,6 +1452,236 @@ function requestBtAction(
 }
 
 /* ============================================================================
+ * 内核信息、主机注册/设置/凭据轮换、主控 SSH 配置与全局插件配置
+ * ========================================================================== */
+
+async function getKernelInfo() {
+  return ohpApi.getKernelInfo()
+}
+
+async function registerHost(payload: Omit<RegisterHostRequest, 'actor'>) {
+  const resp = await ohpApi.registerHost({
+    ...payload,
+    actor: DEFAULT_ACTOR,
+  })
+  setFeedback('success', `已注册主机「${resp.name}」(${resp.hostId}) 并签发一次性探针凭据。`)
+  void refreshHosts()
+  void refreshAuditLogs()
+  return resp
+}
+
+async function updateHostMeta(
+  hostId: string,
+  payload: Omit<UpdateHostRequest, 'actor'>,
+) {
+  const updated = await ohpApi.updateHost(hostId, {
+    ...payload,
+    actor: DEFAULT_ACTOR,
+  })
+  const idx = servers.value.findIndex((s) => s.id === hostId)
+  if (idx !== -1) {
+    servers.value = [
+      ...servers.value.slice(0, idx),
+      updated,
+      ...servers.value.slice(idx + 1),
+    ]
+  }
+  setFeedback('success', `已更新主机「${updated.name}」的基础信息。`)
+  void refreshAuditLogs()
+  void refreshHosts()
+  void fetchHostDetail(hostId, { silent: true })
+  return updated
+}
+
+async function listHostCredentials(hostId: string) {
+  return ohpApi.listHostCredentials(hostId)
+}
+
+function requestRotateCredential(
+  hostId: string,
+  opts: {
+    label?: string
+    revokeExisting: boolean
+    onRotated: (resp: RotateCredentialResponse) => void
+  },
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  requestConfirm({
+    title: `重新签发 ${host.name} 的探针凭据`,
+    description: opts.revokeExisting
+      ? `将为 ${host.id} 生成全新的 32 字节一次性探针 Token，并立即吊销旧的有效凭据。`
+      : `将为 ${host.id} 增发一枚全新的 32 字节一次性探针 Token（保留现有凭据，便于无缝切换）。`,
+    riskLevel: opts.revokeExisting ? 'high' : 'medium',
+    hostId,
+    targetType: 'host',
+    targetObjectId: host.id,
+    targetLabel: host.name,
+    actionCode: 'credential_rotate',
+    confirmButtonText: '确认重新签发',
+    commandPreview: `POST /api/v1/hosts/${host.id}/credentials/rotate (revokeExisting=${opts.revokeExisting})`,
+    impactSummary: opts.revokeExisting
+      ? '旧凭据将立即失效，需在客户机执行新生成的安装命令以恢复探针上报；新 Token 仅本次明文展示一次。'
+      : '新 Token 仅本次明文展示一次，控制面数据库仅存储其 SHA-256 哈希。',
+    execute: async () => {
+      try {
+        const resp = await ohpApi.rotateHostCredential(hostId, {
+          label: opts.label?.trim() || undefined,
+          revokeExisting: opts.revokeExisting,
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+        setFeedback('success', `已为 ${host.name} 签发新探针凭据 ${resp.credentialId}。`)
+        void refreshAuditLogs()
+        void refreshHosts()
+        opts.onRotated(resp)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '重新签发凭据失败'
+        setFeedback('error', `重新签发探针凭据失败：${msg}`)
+      }
+    },
+  })
+}
+
+function requestRevokeCredential(
+  hostId: string,
+  credentialId: string,
+  label: string,
+  onRevoked?: () => void,
+): void {
+  const host = serverById(hostId)
+  if (!host) return
+
+  requestConfirm({
+    title: `吊销探针凭据 ${credentialId}`,
+    description: `将立即吊销主机 ${host.name} (${host.id}) 的探针凭据「${label || credentialId}」。`,
+    riskLevel: 'high',
+    hostId,
+    targetType: 'host',
+    targetObjectId: credentialId,
+    targetLabel: label ? `${credentialId} (${label})` : credentialId,
+    actionCode: 'credential_revoke',
+    confirmButtonText: '确认吊销凭据',
+    commandPreview: `POST /api/v1/hosts/${host.id}/credentials/${credentialId}/revoke`,
+    impactSummary: '使用该凭据的 ohp-probe 将立刻收到 HTTP 401 并停止上报，操作写入审计日志。',
+    execute: async () => {
+      try {
+        await ohpApi.revokeHostCredential(hostId, credentialId, DEFAULT_ACTOR)
+        setFeedback('success', `已吊销探针凭据 ${credentialId}。`)
+        void refreshAuditLogs()
+        void refreshHosts()
+        onRevoked?.()
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '吊销凭据失败'
+        setFeedback('error', `吊销探针凭据失败：${msg}`)
+      }
+    },
+  })
+}
+
+async function getHostSshConfig(hostId: string) {
+  return ohpApi.getHostSshConfig(hostId)
+}
+
+async function saveHostSshConfig(
+  hostId: string,
+  payload: Omit<UpsertHostSSHConfigRequest, 'actor'>,
+) {
+  const saved = await ohpApi.saveHostSshConfig(hostId, {
+    ...payload,
+    actor: DEFAULT_ACTOR,
+  })
+  setFeedback('success', `已保存 ${hostId} 的主控 SSH 运维接入配置。`)
+  void refreshAuditLogs()
+  return saved
+}
+
+async function testHostSsh(hostId: string, overrides?: TestHostSSHRequest) {
+  const res = await ohpApi.testHostSsh(hostId, overrides)
+  void refreshAuditLogs()
+  return res
+}
+
+function requestRemoteInstallProbe(
+  hostId: string,
+  hostName: string,
+  options: {
+    serverUrl: string
+    interval?: string
+    noDockerRo: boolean
+    onCompleted?: (resp: RemoteInstallProbeResponse) => void
+  },
+): void {
+  const cleanUrl = options.serverUrl.trim().replace(/\/+$/, '')
+  if (!cleanUrl) return
+
+  requestConfirm({
+    title: `通过 SSH 远程安装探针 · ${hostName}`,
+    description: `将通过主控 SSH 公钥登录目标主机 ${hostName} (${hostId})，自动签发新探针凭据并从 ${cleanUrl} 下载安装只读 ohp-probe${options.noDockerRo ? '' : '（含 Docker 只读代理）'}。`,
+    riskLevel: 'high',
+    hostId,
+    targetType: 'host',
+    targetObjectId: hostId,
+    targetLabel: hostName,
+    actionCode: 'probe_remote_install',
+    confirmButtonText: '确认远程安装探针',
+    commandPreview: `ssh -> curl -fsSL "${cleanUrl}/install/probe.sh" | bash -s -- --server "${cleanUrl}" --host-id "${hostId}" --token [REDACTED]${options.noDockerRo ? ' --no-docker-ro' : ''}`,
+    impactSummary:
+      '将在目标主机创建只读非特权用户 ohp-probe 并启动 systemd 上报服务（0 监听端口），安装输出中的 Token 将自动脱敏，操作写入审计日志。',
+    execute: async () => {
+      try {
+        const resp = await ohpApi.remoteInstallProbe(hostId, {
+          serverUrl: cleanUrl,
+          interval: options.interval,
+          noDockerRo: options.noDockerRo,
+          actor: DEFAULT_ACTOR,
+          viaConfirmation: true,
+        })
+        if (resp.auditLog) {
+          upsertAuditLogLocal(resp.auditLog)
+        }
+        if (resp.ok) {
+          setFeedback(
+            'success',
+            resp.message || `已通过 SSH 在 ${hostName} 完成探针安装（凭据 ${resp.credentialId}），约 10–15 秒自动亮绿灯上线。`,
+          )
+        } else {
+          setFeedback('error', resp.message || `在 ${hostName} 远程安装探针失败。`)
+        }
+        void refreshAuditLogs()
+        void refreshHosts()
+        void fetchHostDetail(hostId, { silent: true })
+        options.onCompleted?.(resp)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'SSH 远程安装探针失败'
+        setFeedback('error', `在 ${hostName} 远程安装探针失败：${msg}`)
+      }
+    },
+  })
+}
+
+async function getPluginSettings(pluginId: string) {
+  return ohpApi.getPluginSettings(pluginId)
+}
+
+async function savePluginSettings(
+  pluginId: string,
+  payload: Omit<UpdatePluginSettingsRequest, 'actor'>,
+) {
+  const saved = await ohpApi.savePluginSettings(pluginId, {
+    ...payload,
+    actor: DEFAULT_ACTOR,
+  })
+  setFeedback('success', `已保存插件「${pluginId}」的全局配置（密钥已加密存库）。`)
+  void refreshAuditLogs()
+  return saved
+}
+
+/* ============================================================================
  * 辅助交互（兼容服务备注、单点刷新与异常本地已阅标记）
  * ========================================================================== */
 
@@ -1429,6 +1774,8 @@ export function useOpsStore() {
     requestAddSshKey,
     requestRevokeSshKey,
     requestToggleFirewallRule,
+    requestUfwAddRule,
+    requestUfwDeleteRule,
     requestSystemdAction,
     getSystemdUnitFile,
     requestUpdateSystemdUnitFile,
@@ -1450,6 +1797,18 @@ export function useOpsStore() {
     requestBtAction,
     requestBtProjectAction,
     requestInstanceAction,
+    getKernelInfo,
+    registerHost,
+    updateHostMeta,
+    listHostCredentials,
+    requestRotateCredential,
+    requestRevokeCredential,
+    getHostSshConfig,
+    saveHostSshConfig,
+    testHostSsh,
+    requestRemoteInstallProbe,
+    getPluginSettings,
+    savePluginSettings,
     updateServiceNote,
     refreshEndpointObservation,
     acknowledgeAnomaly,

@@ -487,15 +487,16 @@ type HostDetailBundle struct {
 }
 
 type HostActionRequest struct {
-	Actor           string `json:"actor,omitempty"`
-	TargetType      string `json:"targetType"`
-	TargetObjectID  string `json:"targetObjectId,omitempty"`
-	TargetLabel     string `json:"targetLabel"`
-	ActionCode      string `json:"actionCode"`
-	Action          string `json:"action,omitempty"`
-	Reason          string `json:"reason,omitempty"`
-	ConfirmToken    string `json:"confirmToken,omitempty"`
-	ViaConfirmation bool   `json:"viaConfirmation"`
+	Actor           string            `json:"actor,omitempty"`
+	TargetType      string            `json:"targetType"`
+	TargetObjectID  string            `json:"targetObjectId,omitempty"`
+	TargetLabel     string            `json:"targetLabel"`
+	ActionCode      string            `json:"actionCode"`
+	Action          string            `json:"action,omitempty"`
+	Params          map[string]string `json:"params,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
+	ConfirmToken    string            `json:"confirmToken,omitempty"`
+	ViaConfirmation bool              `json:"viaConfirmation"`
 }
 
 type HostActionResponse struct {
@@ -889,4 +890,154 @@ type DiscoverySyncResponse struct {
 	Warnings          []string      `json:"warnings"`
 	SyncedAt          string        `json:"syncedAt"`
 	AuditLog          AuditLogEntry `json:"auditLog"`
+}
+
+// ============================================================================
+// 7. Kernel Info, Host Settings/Credentials/SSH Config, Global Plugin Settings
+// ============================================================================
+
+// HostCredentialSummary describes a per-host probe credential.
+// Security invariant: NEVER include raw token or token_hash fields.
+type HostCredentialSummary struct {
+	CredentialID string `json:"credentialId"`
+	HostID       string `json:"hostId"`
+	Label        string `json:"label"`
+	CreatedAt    string `json:"createdAt"`
+	LastUsedAt   string `json:"lastUsedAt"`
+	RevokedAt    string `json:"revokedAt"`
+	Active       bool   `json:"active"`
+}
+
+type UpdateHostRequest struct {
+	Name     string `json:"name,omitempty"`
+	Region   string `json:"region,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Role     string `json:"role,omitempty"`
+	IP       string `json:"ip,omitempty"`
+	Actor    string `json:"actor,omitempty"`
+}
+
+type RotateCredentialRequest struct {
+	Label           string `json:"label,omitempty"`
+	RevokeExisting  bool   `json:"revokeExisting"`
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+// RotateCredentialResponse carries a one-time newly minted probe bearer token.
+type RotateCredentialResponse struct {
+	OK           bool          `json:"ok"`
+	HostID       string        `json:"hostId"`
+	CredentialID string        `json:"credentialId"`
+	Token        string        `json:"token"`
+	CreatedAt    string        `json:"createdAt"`
+	AuditLog     AuditLogEntry `json:"auditLog"`
+}
+
+type HostSSHConfig struct {
+	HostID           string `json:"hostId"`
+	IsLocalHost      bool   `json:"isLocalHost,omitempty"`
+	SSHHost          string `json:"sshHost"`
+	SSHPort          int    `json:"sshPort"`
+	SSHUser          string `json:"sshUser"`
+	PubkeyInstalled  bool   `json:"pubkeyInstalled"`
+	LastTestStatus   string `json:"lastTestStatus"`
+	LastTestError    string `json:"lastTestError"`
+	LastTestedAt     string `json:"lastTestedAt"`
+	MasterPublicKey  string `json:"masterPublicKey"`
+	AddPubkeyCommand string `json:"addPubkeyCommand"`
+}
+
+type UpsertHostSSHConfigRequest struct {
+	SSHHost         string `json:"sshHost"`
+	SSHPort         int    `json:"sshPort"`
+	SSHUser         string `json:"sshUser"`
+	PubkeyInstalled bool   `json:"pubkeyInstalled"`
+	Actor           string `json:"actor,omitempty"`
+}
+
+type TestHostSSHRequest struct {
+	SSHHost string `json:"sshHost,omitempty"`
+	SSHPort int    `json:"sshPort,omitempty"`
+	SSHUser string `json:"sshUser,omitempty"`
+}
+
+type TestHostSSHResponse struct {
+	OK             bool   `json:"ok"`
+	HostID         string `json:"hostId"`
+	SSHTarget      string `json:"sshTarget"`
+	RemoteHostname string `json:"remoteHostname"`
+	RemoteOS       string `json:"remoteOs"`
+	RemoteArch     string `json:"remoteArch"`
+	LatencyMs      int64  `json:"latencyMs"`
+	Message        string `json:"message"`
+	TestedAt       string `json:"testedAt"`
+}
+
+type RemoteInstallProbeRequest struct {
+	ServerURL       string `json:"serverUrl"`
+	Interval        string `json:"interval,omitempty"`
+	NoDockerRo      bool   `json:"noDockerRo,omitempty"`
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type RemoteInstallProbeResponse struct {
+	OK           bool          `json:"ok"`
+	HostID       string        `json:"hostId"`
+	CredentialID string        `json:"credentialId"`
+	ServerURL    string        `json:"serverUrl"`
+	Message      string        `json:"message"`
+	Output       string        `json:"output,omitempty"`
+	AuditLog     AuditLogEntry `json:"auditLog"`
+}
+
+type KernelInfoResponse struct {
+	Version                string   `json:"version"`
+	MasterPublicKey        string   `json:"masterPublicKey"`
+	AddPubkeyCommand       string   `json:"addPubkeyCommand"`
+	StaleThresholdSec      int      `json:"staleThresholdSec"`
+	DisconnectThresholdSec int      `json:"disconnectThresholdSec"`
+	ReportIntervalSec      int      `json:"reportIntervalSec"`
+	AvailableArtifacts     []string `json:"availableArtifacts"`
+	ListenAddr             string   `json:"listenAddr"`
+	DefaultProbeServerURL  string   `json:"defaultProbeServerUrl,omitempty"`
+}
+
+// PluginSettingsDTO returns non-sensitive config and masked secret previews.
+// Security invariant: NEVER include raw plaintext secret values.
+type PluginSettingsDTO struct {
+	PluginID      string            `json:"pluginId"`
+	Config        map[string]string `json:"config"`
+	SecretsMasked map[string]string `json:"secretsMasked"`
+	UpdatedBy     string            `json:"updatedBy"`
+	UpdatedAt     string            `json:"updatedAt"`
+}
+
+type UpdatePluginSettingsRequest struct {
+	Config       map[string]string `json:"config,omitempty"`
+	Secrets      map[string]string `json:"secrets,omitempty"`
+	ClearSecrets []string          `json:"clearSecrets,omitempty"`
+	Actor        string            `json:"actor,omitempty"`
+}
+
+// ============================================================================
+// 8. Single-Key Admin Authentication DTOs
+// ============================================================================
+
+type AuthStatusResponse struct {
+	AuthEnabled   bool   `json:"authEnabled"`
+	Authenticated bool   `json:"authenticated"`
+	ExpiresAt     string `json:"expiresAt,omitempty"`
+}
+
+type AuthLoginRequest struct {
+	Key string `json:"key"`
+}
+
+type AuthLoginResponse struct {
+	OK            bool   `json:"ok"`
+	Authenticated bool   `json:"authenticated"`
+	ExpiresAt     string `json:"expiresAt,omitempty"`
+	Message       string `json:"message,omitempty"`
 }

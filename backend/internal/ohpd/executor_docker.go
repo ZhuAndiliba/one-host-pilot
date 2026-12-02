@@ -150,6 +150,10 @@ func (e *LocalExecutor) InspectDockerContainer(ctx context.Context, hostID, cont
 		return protocol.DockerInspectSummary{}, fmt.Errorf("%w: docker inspect %s: %s (%v)", ErrCommandFailed, container, truncateString(msg, 240), err)
 	}
 
+	return parseDockerInspectSummary(hostID, container, raw)
+}
+
+func parseDockerInspectSummary(hostID, container string, raw []byte) (protocol.DockerInspectSummary, error) {
 	var items []dockerInspectJSON
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return protocol.DockerInspectSummary{}, fmt.Errorf("parse docker inspect %s: %w", container, err)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -290,6 +291,48 @@ func checkBaotaError(raw []byte) error {
 	return nil
 }
 
+// isFatalBaotaError returns true for authentication, IP-ban, lockout, timeout,
+// or transport errors where issuing additional Baota API calls would be futile
+// and could trip Baota's 20-failure 1-hour IP ban.
+func isFatalBaotaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"密钥校验失败",
+		"禁止",
+		"ip校验失败",
+		"ip白名单",
+		"非法请求",
+		"接口未开启",
+		"api未开启",
+		"connection refused",
+		"no such host",
+		"i/o timeout",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // extractRowList parses Baota list responses across legacy and 13.x formats:
 // bare `[...]`, `{"data":[...]}`, `{"data":{"data":[...]}}`, `{"message":{"data":[...]}}`.
 func extractRowList(raw []byte) ([]map[string]any, error) {
@@ -457,6 +500,9 @@ func (c *Client) listDockerSites(ctx context.Context) ([]protocol.BtSite, error)
 // sites, gracefully tolerating older panels that do not expose /mod/docker/com/*.
 func (c *Client) ListSites(ctx context.Context) ([]protocol.BtSite, error) {
 	legacy, legacyErr := c.listLegacySites(ctx)
+	if legacyErr != nil && isFatalBaotaError(legacyErr) {
+		return nil, legacyErr
+	}
 	dockerSites, dockerErr := c.listDockerSites(ctx)
 
 	if legacyErr != nil && dockerErr != nil {
@@ -567,6 +613,9 @@ func (c *Client) listFirewallNewRules(ctx context.Context) ([]protocol.BtFirewal
 // PgSQL数据库端口放行), and falls back cleanly to legacy table=firewall on older panels.
 func (c *Client) ListFirewallRules(ctx context.Context) ([]protocol.BtFirewallRule, error) {
 	legacyRules, legacyErr := c.listLegacyFirewallRules(ctx)
+	if legacyErr != nil && isFatalBaotaError(legacyErr) {
+		return nil, legacyErr
+	}
 	legacyRemarks := make(map[string]string, len(legacyRules))
 	for _, r := range legacyRules {
 		p := strings.TrimSpace(r.Port)
@@ -697,23 +746,30 @@ func (c *Client) listPgSQLDatabases(ctx context.Context) ([]protocol.BtDatabase,
 	modelForm := url.Values{}
 	modelForm.Set("data", string(modelData))
 	if raw, err := c.postForm(ctx, "/database/pgsql/get_list", modelForm); err == nil {
-		if checkBaotaError(raw) == nil {
+		if baotaErr := checkBaotaError(raw); baotaErr == nil {
 			if rows, parseErr := extractRowList(raw); parseErr == nil {
 				anyOK = true
 				appendRows(rows, 200000)
 			}
+		} else if isFatalBaotaError(baotaErr) {
+			return nil, baotaErr
 		}
 	} else {
+		if isFatalBaotaError(err) {
+			return nil, err
+		}
 		firstErr = err
 	}
 
 	// 2. Baota pgsql_manager plugin (/plugin?action=a&name=pgsql_manager&s=get_database_list)
 	if raw, err := c.postForm(ctx, "/plugin?action=a&name=pgsql_manager&s=get_database_list", nil); err == nil {
-		if checkBaotaError(raw) == nil {
+		if baotaErr := checkBaotaError(raw); baotaErr == nil {
 			if rows, parseErr := extractRowList(raw); parseErr == nil {
 				anyOK = true
 				appendRows(rows, 100000)
 			}
+		} else if isFatalBaotaError(baotaErr) {
+			return nil, baotaErr
 		}
 	} else if firstErr == nil {
 		firstErr = err
@@ -729,6 +785,9 @@ func (c *Client) listPgSQLDatabases(ctx context.Context) ([]protocol.BtDatabase,
 // pgsql_manager PostgreSQL databases, ignoring pgsql_manager if not installed.
 func (c *Client) ListDatabases(ctx context.Context) ([]protocol.BtDatabase, error) {
 	mysqlDBs, mysqlErr := c.listMySQLDatabases(ctx)
+	if mysqlErr != nil && isFatalBaotaError(mysqlErr) {
+		return nil, mysqlErr
+	}
 	pgDBs, pgErr := c.listPgSQLDatabases(ctx)
 
 	if mysqlErr != nil && pgErr != nil {
@@ -771,6 +830,11 @@ func (c *Client) FetchOverview(ctx context.Context, binding protocol.BtPanelBind
 	sysInfo, err := c.GetSystemTotal(ctx)
 	if err != nil {
 		overview.Warnings = append(overview.Warnings, fmt.Sprintf("系统概览拉取失败：%v", err))
+		// Fail-fast circuit breaker: on auth/IP-ban/transport failure, STOP immediately
+		// so we never fire 10+ sub-requests and trip Baota's 20-failure IP ban.
+		if isFatalBaotaError(err) {
+			return overview, nil
+		}
 	} else {
 		overview.System = sysInfo
 		if sysInfo.Version != "" {
@@ -780,24 +844,36 @@ func (c *Client) FetchOverview(ctx context.Context, binding protocol.BtPanelBind
 
 	if sites, err := c.ListSites(ctx); err != nil {
 		overview.Warnings = append(overview.Warnings, fmt.Sprintf("站点列表拉取失败：%v", err))
+		if isFatalBaotaError(err) {
+			return overview, nil
+		}
 	} else {
 		overview.Sites = sites
 	}
 
 	if projects, err := c.ListProjects(ctx); err != nil {
 		overview.Warnings = append(overview.Warnings, fmt.Sprintf("项目管理列表拉取失败：%v", err))
+		if isFatalBaotaError(err) {
+			return overview, nil
+		}
 	} else {
 		overview.Projects = projects
 	}
 
 	if rules, err := c.ListFirewallRules(ctx); err != nil {
 		overview.Warnings = append(overview.Warnings, fmt.Sprintf("防火墙规则拉取失败：%v", err))
+		if isFatalBaotaError(err) {
+			return overview, nil
+		}
 	} else {
 		overview.FirewallRules = rules
 	}
 
 	if crons, err := c.ListCrontabs(ctx); err != nil {
 		overview.Warnings = append(overview.Warnings, fmt.Sprintf("计划任务拉取失败：%v", err))
+		if isFatalBaotaError(err) {
+			return overview, nil
+		}
 	} else {
 		overview.Crontabs = crons
 	}

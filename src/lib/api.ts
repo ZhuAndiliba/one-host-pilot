@@ -2,6 +2,8 @@ import type {
   AuditLogEntry,
   AuditResult,
   AuditTargetType,
+  AuthLoginResponse,
+  AuthStatusResponse,
   BtPanelActionCode,
   BtPanelBinding,
   BtPanelOverview,
@@ -18,21 +20,36 @@ import type {
   DockerLogsResponse,
   FirewallRule,
   HostAnomaly,
+  HostCredentialSummary,
   HostDetailBundle,
   HostnameEndpoint,
+  HostSSHConfig,
+  KernelInfoResponse,
   ListeningPort,
   NginxSite,
   PluginCategory,
   PluginContributions,
   PluginId,
+  PluginSettingsDTO,
   ProbeSamplePoint,
   Project,
   RegisteredDomain,
+  RegisterHostRequest,
+  RegisterHostResponse,
+  RemoteInstallProbeRequest,
+  RemoteInstallProbeResponse,
+  RotateCredentialRequest,
+  RotateCredentialResponse,
   ServerMetrics,
   ServerNode,
   SshKey,
   SshPolicy,
   SystemdUnit,
+  TestHostSSHRequest,
+  TestHostSSHResponse,
+  UpdateHostRequest,
+  UpdatePluginSettingsRequest,
+  UpsertHostSSHConfigRequest,
 } from '@/types/domain'
 
 export interface HealthResponse {
@@ -68,6 +85,7 @@ export interface HostActionRequest {
   actionCode: string
   action?: string
   reason?: string
+  params?: Record<string, string>
   confirmToken?: string
   viaConfirmation: boolean
 }
@@ -202,6 +220,12 @@ export class ApiError extends Error {
 
 const API_BASE = '/api/v1'
 const DEFAULT_TIMEOUT_MS = 10_000
+
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn
+}
 
 function nullableNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -431,6 +455,7 @@ async function requestJson<T>(
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...init,
+      credentials: 'same-origin',
       headers: {
         Accept: 'application/json',
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
@@ -451,11 +476,14 @@ async function requestJson<T>(
     const accepted =
       res.ok || (Array.isArray(acceptStatuses) && acceptStatuses.includes(res.status))
     if (!accepted) {
+      if (res.status === 401 && !path.startsWith('/auth/')) {
+        unauthorizedHandler?.()
+      }
       const errMsg =
-        parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
-          ? (parsed as { error: string }).error
-          : parsed && typeof parsed === 'object' && 'message' in parsed && typeof (parsed as { message?: unknown }).message === 'string'
-            ? (parsed as { message: string }).message
+        parsed && typeof parsed === 'object' && 'message' in parsed && typeof (parsed as { message?: unknown }).message === 'string' && (parsed as { message: string }).message.trim()
+          ? (parsed as { message: string }).message
+          : parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
             : `HTTP ${res.status} (${path})`
       throw new ApiError(errMsg, res.status, parsed)
     }
@@ -474,6 +502,29 @@ async function requestJson<T>(
 }
 
 export const ohpApi = {
+  async getAuthStatus(): Promise<AuthStatusResponse> {
+    const { data } = await requestJson<AuthStatusResponse>('/auth/status')
+    return {
+      authEnabled: Boolean(data?.authEnabled),
+      authenticated: Boolean(data?.authenticated),
+      expiresAt: data?.expiresAt,
+    }
+  },
+
+  async loginWithKey(key: string): Promise<AuthLoginResponse> {
+    const { data } = await requestJson<AuthLoginResponse>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    })
+    return data
+  },
+
+  async logout(): Promise<void> {
+    await requestJson<{ ok: boolean }>('/auth/logout', {
+      method: 'POST',
+    })
+  },
+
   async getHealth(): Promise<HealthResponse> {
     const { data } = await requestJson<HealthResponse>('/health', {
       acceptStatuses: [503],
@@ -797,6 +848,159 @@ export const ohpApi = {
     return {
       ...data,
       httpStatus: status,
+    }
+  },
+
+  async getKernelInfo(): Promise<KernelInfoResponse> {
+    const { data } = await requestJson<KernelInfoResponse>('/kernel/info')
+    return {
+      ...data,
+      availableArtifacts: Array.isArray(data?.availableArtifacts)
+        ? data.availableArtifacts
+        : [],
+    }
+  },
+
+  async registerHost(payload: RegisterHostRequest): Promise<RegisterHostResponse> {
+    const { data } = await requestJson<RegisterHostResponse>('/hosts/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    return data
+  },
+
+  async updateHost(hostId: string, payload: UpdateHostRequest): Promise<ServerNode> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<ServerNode>(`/hosts/${encoded}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    })
+    return normalizeServerNode(data)
+  },
+
+  async listHostCredentials(hostId: string): Promise<HostCredentialSummary[]> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<HostCredentialSummary[]>(`/hosts/${encoded}/credentials`)
+    return Array.isArray(data) ? data : []
+  },
+
+  async rotateHostCredential(
+    hostId: string,
+    payload: RotateCredentialRequest,
+  ): Promise<RotateCredentialResponse> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<RotateCredentialResponse>(
+      `/hosts/${encoded}/credentials/rotate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    )
+    return data
+  },
+
+  async revokeHostCredential(
+    hostId: string,
+    credentialId: string,
+    actor?: string,
+  ): Promise<void> {
+    const encodedHost = encodeURIComponent(hostId)
+    const encodedCred = encodeURIComponent(credentialId)
+    await requestJson<unknown>(`/hosts/${encodedHost}/credentials/${encodedCred}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify(actor ? { actor } : {}),
+    })
+  },
+
+  async getHostSshConfig(hostId: string): Promise<HostSSHConfig> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<HostSSHConfig>(`/hosts/${encoded}/ssh-config`)
+    return data
+  },
+
+  async saveHostSshConfig(
+    hostId: string,
+    payload: UpsertHostSSHConfigRequest,
+  ): Promise<HostSSHConfig> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<HostSSHConfig>(`/hosts/${encoded}/ssh-config`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })
+    return data
+  },
+
+  async testHostSsh(
+    hostId: string,
+    overrides?: TestHostSSHRequest,
+  ): Promise<TestHostSSHResponse> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<TestHostSSHResponse>(
+      `/hosts/${encoded}/ssh-config/test`,
+      {
+        method: 'POST',
+        body: JSON.stringify(overrides ?? {}),
+        timeoutMs: 20_000,
+      },
+    )
+    return data
+  },
+
+  async remoteInstallProbe(
+    hostId: string,
+    payload: RemoteInstallProbeRequest,
+  ): Promise<RemoteInstallProbeResponse> {
+    const encoded = encodeURIComponent(hostId)
+    const { status, data } = await requestJson<RemoteInstallProbeResponse>(
+      `/hosts/${encoded}/probe/remote-install`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: 120_000,
+        acceptStatuses: [400, 500, 502],
+      },
+    )
+    if (!data || typeof data !== 'object' || !('ok' in data)) {
+      throw new ApiError(
+        (data as { error?: string; message?: string } | null)?.message ??
+          (data as { error?: string } | null)?.error ??
+          `远程安装探针失败 (HTTP ${status})`,
+        status,
+        data,
+      )
+    }
+    return data
+  },
+
+  async getPluginSettings(pluginId: string): Promise<PluginSettingsDTO> {
+    const encoded = encodeURIComponent(pluginId)
+    const { data } = await requestJson<PluginSettingsDTO>(`/plugins/${encoded}/settings`)
+    return {
+      ...data,
+      config: data?.config && typeof data.config === 'object' ? data.config : {},
+      secretsMasked:
+        data?.secretsMasked && typeof data.secretsMasked === 'object'
+          ? data.secretsMasked
+          : {},
+    }
+  },
+
+  async savePluginSettings(
+    pluginId: string,
+    payload: UpdatePluginSettingsRequest,
+  ): Promise<PluginSettingsDTO> {
+    const encoded = encodeURIComponent(pluginId)
+    const { data } = await requestJson<PluginSettingsDTO>(`/plugins/${encoded}/settings`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })
+    return {
+      ...data,
+      config: data?.config && typeof data.config === 'object' ? data.config : {},
+      secretsMasked:
+        data?.secretsMasked && typeof data.secretsMasked === 'object'
+          ? data.secretsMasked
+          : {},
     }
   },
 }

@@ -37,11 +37,15 @@ func TestPGStore_Integration(t *testing.T) {
 	}
 
 	hostID := "test-pg-" + NewID("h")
+	testPluginID := "test-pg-plugin-" + NewID("p")
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanCancel()
 		if _, err := pool.Exec(cleanCtx, `DELETE FROM hosts WHERE id = $1`, hostID); err != nil {
 			t.Errorf("cleanup test host %s: %v", hostID, err)
+		}
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM plugin_settings WHERE plugin_id = $1`, testPluginID); err != nil {
+			t.Errorf("cleanup test plugin_settings %s: %v", testPluginID, err)
 		}
 		if _, err := pool.Exec(cleanCtx, `DELETE FROM audit_logs WHERE host_id = $1 OR actor = 'ohpd-pg-test'`, hostID); err != nil {
 			t.Errorf("cleanup test audit logs for %s: %v", hostID, err)
@@ -190,5 +194,81 @@ func TestPGStore_Integration(t *testing.T) {
 	}
 	if err := store.DeleteBtBinding(ctx, hostID); err != nil {
 		t.Fatalf("PG DeleteBtBinding failed: %v", err)
+	}
+
+	// 6. Phase 9 (P0): Host metadata PATCH, credential list/rotate, host_ssh_configs, plugin_settings.
+	patchRec := doJSONReq(t, srv, http.MethodPatch, "/api/v1/hosts/"+hostID, protocol.UpdateHostRequest{
+		Name:   "PG Integration Host Renamed",
+		Region: "cn-shanghai",
+		Actor:  "ohpd-pg-test",
+	}, nil)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PG PATCH host failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+
+	rotRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/"+hostID+"/credentials/rotate", protocol.RotateCredentialRequest{
+		Label:           "pg-test-rotation",
+		RevokeExisting:  true,
+		ViaConfirmation: true,
+		Actor:           "ohpd-pg-test",
+	}, nil)
+	if rotRec.Code != http.StatusOK {
+		t.Fatalf("PG rotate credential failed: %d %s", rotRec.Code, rotRec.Body.String())
+	}
+	var rotResp protocol.RotateCredentialResponse
+	_ = json.Unmarshal(rotRec.Body.Bytes(), &rotResp)
+
+	credsRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/"+hostID+"/credentials", nil, nil)
+	if credsRec.Code != http.StatusOK {
+		t.Fatalf("PG list credentials failed: %d %s", credsRec.Code, credsRec.Body.String())
+	}
+	var creds []protocol.HostCredentialSummary
+	_ = json.Unmarshal(credsRec.Body.Bytes(), &creds)
+	if len(creds) != 2 {
+		t.Fatalf("expected 2 credentials (1 revoked, 1 active), got %+v", creds)
+	}
+	if strings.Contains(credsRec.Body.String(), rotResp.Token) {
+		t.Fatalf("SECURITY VIOLATION: PG credential list leaked rotated token")
+	}
+
+	sshPut := doJSONReq(t, srv, http.MethodPut, "/api/v1/hosts/"+hostID+"/ssh-config", protocol.UpsertHostSSHConfigRequest{
+		SSHHost:         "10.10.0.5",
+		SSHPort:         2202,
+		SSHUser:         "ops",
+		PubkeyInstalled: true,
+		Actor:           "ohpd-pg-test",
+	}, nil)
+	if sshPut.Code != http.StatusOK {
+		t.Fatalf("PG PUT ssh-config failed: %d %s", sshPut.Code, sshPut.Body.String())
+	}
+	sshGet := doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/"+hostID+"/ssh-config", nil, nil)
+	if sshGet.Code != http.StatusOK {
+		t.Fatalf("PG GET ssh-config failed: %d %s", sshGet.Code, sshGet.Body.String())
+	}
+	var sshCfg protocol.HostSSHConfig
+	_ = json.Unmarshal(sshGet.Body.Bytes(), &sshCfg)
+	if sshCfg.SSHHost != "10.10.0.5" || sshCfg.SSHPort != 2202 || !sshCfg.PubkeyInstalled {
+		t.Fatalf("unexpected PG ssh-config: %+v", sshCfg)
+	}
+
+	if ok, err := store.PluginExists(ctx, "kernel"); err != nil || !ok {
+		t.Fatalf("expected PluginExists(kernel)=true, got %v err=%v", ok, err)
+	}
+	if ok, err := store.PluginExists(ctx, "claude"); err != nil || !ok {
+		t.Fatalf("expected PluginExists(claude)=true, got %v err=%v", ok, err)
+	}
+	savedSettings, err := store.UpsertPluginSettings(ctx, PluginSettingsRecord{
+		PluginID:      testPluginID,
+		Config:        map[string]string{"mode": "readonly"},
+		SecretsEnc:    map[string]string{"apiKey": "v1:pg-test-cipher"},
+		SecretsMasked: map[string]string{"apiKey": "sk-a...1234"},
+		UpdatedBy:     "ohpd-pg-test",
+	}, clock)
+	if err != nil || savedSettings.Config["mode"] != "readonly" || savedSettings.SecretsMasked["apiKey"] != "sk-a...1234" {
+		t.Fatalf("PG UpsertPluginSettings failed: %+v err=%v", savedSettings, err)
+	}
+	loadedSettings, err := store.GetPluginSettings(ctx, testPluginID)
+	if err != nil || loadedSettings.SecretsEnc["apiKey"] != "v1:pg-test-cipher" {
+		t.Fatalf("PG GetPluginSettings mismatch: %+v err=%v", loadedSettings, err)
 	}
 }

@@ -58,6 +58,9 @@ func (c *Client) ListProjects(ctx context.Context) ([]protocol.BtProject, error)
 		form.Set("data", string(dataJSON))
 		raw, err := c.postForm(ctx, "/project/"+spec.mod+"/get_project_list", form)
 		if err != nil {
+			if isFatalBaotaError(err) {
+				return nil, err
+			}
 			if errors.Is(err, errHTTPNotFound) {
 				anyNotFound = true
 			} else if firstRealErr == nil {
@@ -66,6 +69,9 @@ func (c *Client) ListProjects(ctx context.Context) ([]protocol.BtProject, error)
 			continue
 		}
 		if err := checkBaotaError(raw); err != nil {
+			if isFatalBaotaError(err) {
+				return nil, err
+			}
 			// Some Baota builds do not implement get_project_list on pythonModel.
 			anyNotFound = true
 			continue

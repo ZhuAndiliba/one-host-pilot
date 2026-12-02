@@ -69,6 +69,9 @@ Usage:
 Environment variables:
   OHP_DATABASE_URL            PostgreSQL connection string (required)
   OHP_LISTEN_ADDR             HTTP listen address (default 127.0.0.1:18080)
+  OHP_PROBE_LISTEN_ADDR       Optional secondary listen address for probe-only endpoints
+  OHP_ADMIN_KEY               Single admin key protecting management APIs (empty disables auth)
+  OHP_SESSION_TTL_HOURS       Signed admin session cookie TTL in hours (default 168)
   OHP_STALE_THRESHOLD_SEC     Repeated sample staleness threshold in seconds (default 120)
   OHP_DISCONNECT_THRESHOLD_SEC Heartbeat disconnect threshold in seconds (default 180)
   OHP_SWEEP_INTERVAL_SEC      Background freshness sweeper interval
@@ -120,23 +123,50 @@ func runServe(args []string) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	errCh := make(chan error, 1)
+	var probeServer *http.Server
+	if addr := strings.TrimSpace(cfg.ProbeListenAddr); addr != "" && addr != strings.TrimSpace(cfg.ListenAddr) {
+		probeServer = &http.Server{
+			Addr:              addr,
+			Handler:           srv.ProbeOnlyHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+	}
+
+	errCh := make(chan error, 2)
 	go func() {
-		log.Printf("ohpd %s listening on %s (stale=%s disconnect=%s sweep=%s)",
-			ohpd.Version, cfg.ListenAddr, cfg.StaleThreshold, cfg.DisconnectThreshold, cfg.SweepInterval)
+		log.Printf("ohpd %s listening on %s (auth=%t stale=%s disconnect=%s sweep=%s)",
+			ohpd.Version, cfg.ListenAddr, strings.TrimSpace(cfg.AdminKey) != "", cfg.StaleThreshold, cfg.DisconnectThreshold, cfg.SweepInterval)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
-		close(errCh)
 	}()
+
+	if probeServer != nil {
+		go func() {
+			log.Printf("ohpd %s probe-only listener on %s", ohpd.Version, probeServer.Addr)
+			if err := probeServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("probe listener: %w", err)
+			}
+		}()
+	}
 
 	select {
 	case err := <-errCh:
+		if probeServer != nil {
+			_ = probeServer.Close()
+		}
+		_ = httpServer.Close()
 		return err
 	case <-ctx.Done():
 		log.Printf("ohpd shutting down...")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if probeServer != nil {
+			_ = probeServer.Shutdown(shutdownCtx)
+		}
 		return httpServer.Shutdown(shutdownCtx)
 	}
 }

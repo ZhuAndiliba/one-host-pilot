@@ -576,3 +576,211 @@ func TestPhase8ProviderAndDiscoveryDTOs(t *testing.T) {
 		t.Fatalf("unexpected DiscoverySyncResponse: %+v", sDec)
 	}
 }
+
+func TestPhase9SettingsAndCredentialDTOs(t *testing.T) {
+	cred := HostCredentialSummary{
+		CredentialID: "cred_1",
+		HostID:       "host-ubuntu-main",
+		Label:        "primary",
+		CreatedAt:    "2026-12-01T00:00:00Z",
+		LastUsedAt:   "2026-12-02T01:00:00Z",
+		Active:       true,
+	}
+	cRaw, err := json.Marshal(cred)
+	if err != nil {
+		t.Fatalf("marshal HostCredentialSummary: %v", err)
+	}
+	var cMap map[string]any
+	if err := json.Unmarshal(cRaw, &cMap); err != nil {
+		t.Fatalf("unmarshal HostCredentialSummary map: %v", err)
+	}
+	if _, hasToken := cMap["token"]; hasToken {
+		t.Fatalf("security violation: HostCredentialSummary must never have token field: %s", string(cRaw))
+	}
+	if _, hasHash := cMap["tokenHash"]; hasHash {
+		t.Fatalf("security violation: HostCredentialSummary must never have tokenHash field: %s", string(cRaw))
+	}
+
+	ps := PluginSettingsDTO{
+		PluginID:      "claude",
+		Config:        map[string]string{"baseUrl": "https://api.anthropic.com", "model": "claude-sonnet-4-5"},
+		SecretsMasked: map[string]string{"apiKey": "sk-a...9999"},
+		UpdatedBy:     "admin",
+		UpdatedAt:     "2026-12-02T01:30:00Z",
+	}
+	pRaw, err := json.Marshal(ps)
+	if err != nil {
+		t.Fatalf("marshal PluginSettingsDTO: %v", err)
+	}
+	var pMap map[string]any
+	if err := json.Unmarshal(pRaw, &pMap); err != nil {
+		t.Fatalf("unmarshal PluginSettingsDTO map: %v", err)
+	}
+	if _, hasRawSecrets := pMap["secrets"]; hasRawSecrets {
+		t.Fatalf("security violation: PluginSettingsDTO must never have raw secrets field: %s", string(pRaw))
+	}
+
+	ki := KernelInfoResponse{
+		Version:                "0.2.0",
+		MasterPublicKey:        "ssh-ed25519 AAAA... ohp-master@one-host-pilot",
+		AddPubkeyCommand:       "mkdir -p ~/.ssh ...",
+		StaleThresholdSec:      120,
+		DisconnectThresholdSec: 180,
+		ReportIntervalSec:      15,
+		AvailableArtifacts:     []string{"ohp-probe-linux-amd64", "ohp-probe-linux-arm64"},
+		ListenAddr:             "127.0.0.1:18090",
+	}
+	kRaw, err := json.Marshal(ki)
+	if err != nil {
+		t.Fatalf("marshal KernelInfoResponse: %v", err)
+	}
+	var kDec KernelInfoResponse
+	if err := json.Unmarshal(kRaw, &kDec); err != nil {
+		t.Fatalf("unmarshal KernelInfoResponse: %v", err)
+	}
+	if kDec.StaleThresholdSec != 120 || len(kDec.AvailableArtifacts) != 2 {
+		t.Fatalf("unexpected KernelInfoResponse: %+v", kDec)
+	}
+}
+
+func TestPhase10AuthDTOs(t *testing.T) {
+	status := AuthStatusResponse{
+		AuthEnabled:   true,
+		Authenticated: false,
+	}
+	sRaw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatalf("marshal AuthStatusResponse: %v", err)
+	}
+	var sMap map[string]any
+	if err := json.Unmarshal(sRaw, &sMap); err != nil {
+		t.Fatalf("unmarshal AuthStatusResponse map: %v", err)
+	}
+	if sMap["authEnabled"] != true || sMap["authenticated"] != false {
+		t.Fatalf("unexpected AuthStatusResponse JSON: %s", string(sRaw))
+	}
+	if _, hasExp := sMap["expiresAt"]; hasExp {
+		t.Fatalf("expected expiresAt omitted when empty: %s", string(sRaw))
+	}
+
+	loginResp := AuthLoginResponse{
+		OK:            true,
+		Authenticated: true,
+		ExpiresAt:     "2026-12-09T02:00:00Z",
+		Message:       "登录成功",
+	}
+	lRaw, err := json.Marshal(loginResp)
+	if err != nil {
+		t.Fatalf("marshal AuthLoginResponse: %v", err)
+	}
+	var lDec AuthLoginResponse
+	if err := json.Unmarshal(lRaw, &lDec); err != nil {
+		t.Fatalf("unmarshal AuthLoginResponse: %v", err)
+	}
+	if !lDec.OK || !lDec.Authenticated || lDec.ExpiresAt != loginResp.ExpiresAt {
+		t.Fatalf("unexpected AuthLoginResponse round-trip: %+v", lDec)
+	}
+
+	actReq := HostActionRequest{
+		Actor:           "admin",
+		TargetType:      "firewall",
+		TargetLabel:     "18091/tcp",
+		ActionCode:      "ufw_allow",
+		Params:          map[string]string{"port": "18091", "proto": "tcp", "comment": "OH Pilot probe"},
+		ViaConfirmation: true,
+	}
+	aRaw, err := json.Marshal(actReq)
+	if err != nil {
+		t.Fatalf("marshal HostActionRequest with Params: %v", err)
+	}
+	var aDec HostActionRequest
+	if err := json.Unmarshal(aRaw, &aDec); err != nil {
+		t.Fatalf("unmarshal HostActionRequest: %v", err)
+	}
+	if aDec.Params["port"] != "18091" || aDec.Params["proto"] != "tcp" || aDec.Params["comment"] != "OH Pilot probe" {
+		t.Fatalf("unexpected HostActionRequest Params round-trip: %+v", aDec.Params)
+	}
+}
+
+func TestPhase12RemoteSSHDTOs(t *testing.T) {
+	cfg := HostSSHConfig{
+		HostID:      "host-ubuntu-main",
+		IsLocalHost: true,
+		SSHHost:     "10.0.0.10",
+		SSHPort:     22,
+		SSHUser:     "root",
+	}
+	cRaw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal HostSSHConfig: %v", err)
+	}
+	var cMap map[string]any
+	if err := json.Unmarshal(cRaw, &cMap); err != nil {
+		t.Fatalf("unmarshal HostSSHConfig map: %v", err)
+	}
+	if cMap["isLocalHost"] != true {
+		t.Fatalf("expected isLocalHost=true: %s", string(cRaw))
+	}
+
+	ki := KernelInfoResponse{
+		Version:               "0.2.0",
+		DefaultProbeServerURL: "http://203.0.113.10:19114",
+	}
+	kRaw, err := json.Marshal(ki)
+	if err != nil {
+		t.Fatalf("marshal KernelInfoResponse: %v", err)
+	}
+	var kMap map[string]any
+	if err := json.Unmarshal(kRaw, &kMap); err != nil {
+		t.Fatalf("unmarshal KernelInfoResponse map: %v", err)
+	}
+	if kMap["defaultProbeServerUrl"] != "http://203.0.113.10:19114" {
+		t.Fatalf("expected defaultProbeServerUrl: %s", string(kRaw))
+	}
+
+	tResp := TestHostSSHResponse{
+		OK:             true,
+		HostID:         "host-kra",
+		SSHTarget:      "root@1.2.3.4:22",
+		RemoteHostname: "krA",
+		RemoteOS:       "Ubuntu 22.04",
+		RemoteArch:     "x86_64",
+		LatencyMs:      42,
+		Message:        "SSH 连通成功",
+		TestedAt:       "2026-12-02T03:15:00Z",
+	}
+	tRaw, err := json.Marshal(tResp)
+	if err != nil {
+		t.Fatalf("marshal TestHostSSHResponse: %v", err)
+	}
+	var tDec TestHostSSHResponse
+	if err := json.Unmarshal(tRaw, &tDec); err != nil {
+		t.Fatalf("unmarshal TestHostSSHResponse: %v", err)
+	}
+	if !tDec.OK || tDec.RemoteArch != "x86_64" || tDec.LatencyMs != 42 {
+		t.Fatalf("unexpected TestHostSSHResponse: %+v", tDec)
+	}
+
+	instResp := RemoteInstallProbeResponse{
+		OK:           true,
+		HostID:       "host-kra",
+		CredentialID: "cred_kra_1",
+		ServerURL:    "http://203.0.113.10:19114",
+		Message:      "安装完成",
+		Output:       "ok",
+	}
+	iRaw, err := json.Marshal(instResp)
+	if err != nil {
+		t.Fatalf("marshal RemoteInstallProbeResponse: %v", err)
+	}
+	var iMap map[string]any
+	if err := json.Unmarshal(iRaw, &iMap); err != nil {
+		t.Fatalf("unmarshal RemoteInstallProbeResponse map: %v", err)
+	}
+	if _, hasToken := iMap["token"]; hasToken {
+		t.Fatalf("security violation: RemoteInstallProbeResponse must not expose raw token: %s", string(iRaw))
+	}
+	if iMap["credentialId"] != "cred_kra_1" || iMap["serverUrl"] != "http://203.0.113.10:19114" {
+		t.Fatalf("unexpected RemoteInstallProbeResponse JSON: %s", string(iRaw))
+	}
+}

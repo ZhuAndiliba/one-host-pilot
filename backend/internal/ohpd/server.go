@@ -19,19 +19,25 @@ const maxRequestBodyBytes = 4 << 20 // 4 MiB
 
 // Server is the ohpd HTTP control-plane handler and freshness sweeper coordinator.
 type Server struct {
-	cfg       Config
-	store     Store
-	executor  Executor
-	btFwCache *btFirewallRemarkCache
-	dnsLookup DNSLookupFunc
-	now       func() time.Time
-	handler   http.Handler
-	logger    *log.Logger
+	cfg          Config
+	store        Store
+	executor     Executor
+	sshExec      *SSHExecutor
+	btFwCache    *btFirewallRemarkCache
+	loginLimiter *loginRateLimiter
+	dnsLookup    DNSLookupFunc
+	now          func() time.Time
+	handler      http.Handler
+	probeHandler http.Handler
+	logger       *log.Logger
 }
 
 // NewServer constructs an ohpd Server wired with all microkernel REST routes,
-// path safety middleware, and CORS middleware.
+// single-key admin auth middleware, path safety middleware, and CORS middleware.
 func NewServer(cfg Config, store Store) *Server {
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = DefaultSessionTTL
+	}
 	if cfg.StaleThreshold <= 0 {
 		cfg.StaleThreshold = DefaultStaleThreshold
 	}
@@ -44,26 +50,56 @@ func NewServer(cfg Config, store Store) *Server {
 	if cfg.ReportIntervalSec <= 0 {
 		cfg.ReportIntervalSec = DefaultReportIntervalSec
 	}
+	if strings.TrimSpace(cfg.MasterSSHPubkeyPath) == "" {
+		cfg.MasterSSHPubkeyPath = DefaultMasterSSHPubkeyPath
+	}
+	if strings.TrimSpace(cfg.MasterSSHKeyPath) == "" {
+		cfg.MasterSSHKeyPath = DefaultMasterSSHKeyPath
+	}
+	if strings.TrimSpace(cfg.MasterSSHKnownHosts) == "" {
+		cfg.MasterSSHKnownHosts = DefaultMasterSSHKnownHosts
+	}
+	if strings.TrimSpace(cfg.LocalHostID) == "" {
+		cfg.LocalHostID = DefaultLocalHostID
+	}
+	if strings.TrimSpace(cfg.DistDir) == "" {
+		cfg.DistDir = DefaultDistDir
+	}
+	if strings.TrimSpace(cfg.InstallScriptPath) == "" {
+		cfg.InstallScriptPath = DefaultInstallScriptPath
+	}
 	if len(cfg.CORSAllowedOrigins) == 0 {
 		cfg.CORSAllowedOrigins = DefaultConfig().CORSAllowedOrigins
 	}
 
+	localExec := NewLocalExecutor()
+	sshExec := NewSSHExecutor(cfg, store)
+
 	s := &Server{
-		cfg:       cfg,
-		store:     store,
-		executor:  NewLocalExecutor(),
-		btFwCache: newBtFirewallRemarkCache(),
-		dnsLookup: defaultDNSLookup,
-		now:       time.Now,
-		logger:    log.Default(),
+		cfg:          cfg,
+		store:        store,
+		executor:     NewRouterExecutor(cfg.LocalHostID, localExec, sshExec),
+		sshExec:      sshExec,
+		btFwCache:    newBtFirewallRemarkCache(),
+		loginLimiter: newLoginRateLimiter(loginRateLimitMaxFailures, loginRateLimitWindow),
+		dnsLookup:    defaultDNSLookup,
+		now:          time.Now,
+		logger:       log.Default(),
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /install/probe.sh", s.handleInstallProbeScript)
+	mux.HandleFunc("GET /install/bin/{filename}", s.handleInstallBin)
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("GET /api/v1/kernel/info", s.handleKernelInfo)
 	mux.HandleFunc("POST /api/v1/probe/report", s.handleProbeReport)
 	mux.HandleFunc("POST /api/v1/hosts/register", s.handleRegisterHost)
 	mux.HandleFunc("GET /api/v1/hosts", s.handleListHosts)
 	mux.HandleFunc("GET /api/v1/hosts/{id}", s.handleGetHost)
+	mux.HandleFunc("PATCH /api/v1/hosts/{id}", s.handlePatchHost)
 	mux.HandleFunc("GET /api/v1/hosts/{id}/detail", s.handleGetHostDetail)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/discover", s.handleDiscoverHost)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/actions", s.handleHostAction)
@@ -80,15 +116,37 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("GET /api/v1/hosts/{id}/bt/overview", s.handleGetBtOverview)
 	mux.HandleFunc("GET /api/v1/hosts/{id}/bt/projects/{name}/logs", s.handleGetBtProjectLogs)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/bt/actions", s.handleBtAction)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/credentials", s.handleListHostCredentials)
+	mux.HandleFunc("POST /api/v1/hosts/{id}/credentials/rotate", s.handleRotateHostCredential)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/credentials/{credId}/revoke", s.handleRevokeCredential)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/ssh-config", s.handleGetHostSSHConfig)
+	mux.HandleFunc("PUT /api/v1/hosts/{id}/ssh-config", s.handlePutHostSSHConfig)
+	mux.HandleFunc("POST /api/v1/hosts/{id}/ssh-config/test", s.handleTestHostSSH)
+	mux.HandleFunc("POST /api/v1/hosts/{id}/probe/remote-install", s.handleRemoteInstallProbe)
 	mux.HandleFunc("GET /api/v1/plugins", s.handleListPlugins)
 	mux.HandleFunc("PATCH /api/v1/plugins/{id}", s.handlePatchPlugin)
+	mux.HandleFunc("GET /api/v1/plugins/{id}/settings", s.handleGetPluginSettings)
+	mux.HandleFunc("PUT /api/v1/plugins/{id}/settings", s.handlePutPluginSettings)
 	mux.HandleFunc("GET /api/v1/audit", s.handleListAudit)
 	mux.HandleFunc("GET /api/v1/services", s.handleListServices)
 	mux.HandleFunc("GET /api/v1/domains", s.handleListDomains)
 
-	s.handler = s.corsMiddleware(s.pathSafetyMiddleware(mux))
+	// Lightweight probe-only mux for optional split-port exposure (OHP_PROBE_LISTEN_ADDR).
+	probeMux := http.NewServeMux()
+	probeMux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	probeMux.HandleFunc("POST /api/v1/probe/report", s.handleProbeReport)
+	probeMux.HandleFunc("GET /install/probe.sh", s.handleInstallProbeScript)
+	probeMux.HandleFunc("GET /install/bin/{filename}", s.handleInstallBin)
+
+	s.handler = s.corsMiddleware(s.pathSafetyMiddleware(s.adminAuthMiddleware(mux)))
+	s.probeHandler = s.pathSafetyMiddleware(probeMux)
 	return s
+}
+
+// ProbeOnlyHandler returns an HTTP handler exposing ONLY probe ingestion,
+// health, and allowlisted probe distribution endpoints (zero admin routes).
+func (s *Server) ProbeOnlyHandler() http.Handler {
+	return s.probeHandler
 }
 
 // SetClock overrides the wall-clock source (useful in deterministic unit tests).
@@ -99,10 +157,18 @@ func (s *Server) SetClock(fn func() time.Time) {
 }
 
 // SetExecutor overrides the control-plane Executor (e.g. fake executor in unit
-// tests or future SSHExecutor for remote managed hosts).
+// tests or custom router).
 func (s *Server) SetExecutor(exec Executor) {
 	if exec != nil {
 		s.executor = exec
+	}
+}
+
+// SetSSHRunner overrides the SSH command runner used by SSHExecutor, SSH connectivity
+// tests, and remote probe installation (used in unit tests).
+func (s *Server) SetSSHRunner(runner SSHRunner) {
+	if runner != nil && s.sshExec != nil {
+		s.sshExec.Runner = runner
 	}
 }
 
@@ -420,6 +486,11 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if strings.HasPrefix(normAction, "ufw_") {
+		if !s.requireNetworkPluginEnabled(w, r) {
+			return
+		}
+	}
 
 	// Kernel Guardrail (Semantic Iron Rule #3): NEVER permit write actions on a
 	// disconnected host; return HTTP 409 and record an immutable 'blocked' audit entry.
@@ -478,11 +549,48 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// UFW Pre-Flight Validation & Host-Aware SSH Lockout Protection (port 22 + host configured SSH port).
+	if strings.HasPrefix(normAction, "ufw_") {
+		protectedPorts := s.protectedSSHPortsForHost(r.Context(), host.ID, now)
+		fallbackTarget := strings.TrimSpace(req.TargetObjectID)
+		if fallbackTarget == "" {
+			fallbackTarget = strings.TrimSpace(req.TargetLabel)
+		}
+		if _, err := BuildUFWCommand(normAction, req.Params, fallbackTarget, protectedPorts); err != nil {
+			msg := fmt.Sprintf("操作「%s」参数校验未通过：%v", action, err)
+			if errors.Is(err, ErrUFWSSHLockout) {
+				msg = sshLockoutMessage
+			}
+			auditEntry, auditErr := s.store.AppendAuditLog(r.Context(), AuditLogInput{
+				CreatedAt:       now,
+				Actor:           actor,
+				HostID:          host.ID,
+				TargetType:      targetType,
+				TargetLabel:     targetLabel,
+				Action:          action,
+				Result:          protocol.AuditResultBlocked,
+				Detail:          msg,
+				ViaConfirmation: true,
+			})
+			if auditErr != nil {
+				writeError(w, http.StatusInternalServerError, fmt.Sprintf("write blocked audit log failed: %v", auditErr))
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, protocol.HostActionResponse{
+				OK:       false,
+				Result:   protocol.AuditResultBlocked,
+				Message:  msg,
+				AuditLog: auditEntry,
+			})
+			return
+		}
+	}
+
 	execRes, execErr := s.executor.RunHostAction(r.Context(), host.ID, req)
 	if execErr != nil {
 		statusCode := http.StatusInternalServerError
 		auditResult := protocol.AuditResultFailed
-		if errors.Is(execErr, ErrInvalidTarget) || errors.Is(execErr, ErrUnsupportedAction) {
+		if errors.Is(execErr, ErrInvalidTarget) || errors.Is(execErr, ErrUnsupportedAction) || errors.Is(execErr, ErrUFWSSHLockout) {
 			statusCode = http.StatusBadRequest
 			auditResult = protocol.AuditResultBlocked
 		} else if errors.Is(execErr, ErrActionRefused) {
@@ -861,7 +969,7 @@ func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 
 // pathSafetyMiddleware intercepts traversal attempts (e.g. ..%2F..%2Fetc%2Fpasswd)
-// on unit/docker file routes before http.ServeMux can normalize/redirect them,
+// on unit/docker/install routes before http.ServeMux can normalize/redirect them,
 // always returning HTTP 400 Bad Request.
 func (s *Server) pathSafetyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -869,7 +977,8 @@ func (s *Server) pathSafetyMiddleware(next http.Handler) http.Handler {
 		for _, candidate := range rawCandidates {
 			isSystemd := strings.Contains(candidate, "/systemd/")
 			isDocker := strings.Contains(candidate, "/docker/")
-			if !isSystemd && !isDocker {
+			isInstall := strings.Contains(candidate, "/install/")
+			if !isSystemd && !isDocker && !isInstall {
 				continue
 			}
 			// Check path portion only (strip query string so query validators handle ?project=.. cleanly).
@@ -902,9 +1011,10 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		if origin != "" {
 			if _, ok := allowed[origin]; ok || allowAll {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Probe-Host-Id, X-Probe-Cred-Id")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-OHP-Admin-Key, X-Probe-Host-Id, X-Probe-Cred-Id")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}
 		}

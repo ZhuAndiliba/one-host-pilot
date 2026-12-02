@@ -1300,4 +1300,16 @@ func TestBtFirewallRemarkCache_NegativeBackoffAndInFlightGuard(t *testing.T) {
 		t.Fatalf("expected tryStartRefresh to succeed after finishRefresh")
 	}
 	srv.btFwCache.finishRefresh(reg.HostID)
+
+	// 6. When binding LastStatus == "error", /detail MUST NOT call Baota in the background even after cache expiry.
+	if err := store.UpdateBtBindingStatus(context.Background(), reg.HostID, "", "error", "密钥校验失败", clock); err != nil {
+		t.Fatalf("set binding error status: %v", err)
+	}
+	srv.btFwCache.invalidate(reg.HostID)
+	hitsBeforeErrorPoll := hits
+	clock = clock.Add(10 * time.Minute)
+	doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/"+reg.HostID+"/detail", nil, nil)
+	if hits != hitsBeforeErrorPoll {
+		t.Fatalf("expected ZERO background Baota calls when binding LastStatus=='error', got +%d", hits-hitsBeforeErrorPoll)
+	}
 }

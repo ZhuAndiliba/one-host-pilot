@@ -11,6 +11,7 @@ export type HostDetailTabId =
   | 'ssh'
   | 'bt-panel'
   | 'audit'
+  | 'settings'
 
 export interface HostTabDefinition {
   id: HostDetailTabId
@@ -85,10 +86,17 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     pluginId: null,
     description: '本机微内核确认操作与拦截审计流水',
   },
+  {
+    id: 'settings',
+    label: '主机设置',
+    shortLabel: '设置',
+    pluginId: null,
+    description: '基础信息、探针凭据轮换、主控 SSH 接入与单机生态插件配置',
+  },
 ] as const
 
 /**
- * 将路由或异常中的 tab 参数统一映射到单机详情页 8 个标准栏目。
+ * 将路由或异常中的 tab 参数统一映射到单机详情页标准栏目。
  * 兼容 data-core 中的 `monitoring` 与前端直跳参数 `disks`。
  */
 export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
@@ -103,7 +111,8 @@ export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
     value === 'nginx' ||
     value === 'ssh' ||
     value === 'bt-panel' ||
-    value === 'audit'
+    value === 'audit' ||
+    value === 'settings'
   ) {
     return value
   }
@@ -260,6 +269,18 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   instance_stop: '停止部署实例',
   instance_restart: '重启部署实例',
   host_discover: '从真机发现并同步资产',
+  host_update: '修改主机基础信息',
+  credential_rotate: '重新签发探针凭据',
+  credential_revoke: '吊销探针凭据',
+  host_ssh_config_save: '保存主控 SSH 接入配置',
+  plugin_settings_save: '保存全局插件配置',
+  auth_login: '管理密钥登录',
+  auth_logout: '退出管理登录',
+  ufw_allow: '放行 UFW 端口',
+  ufw_deny: '拒绝 UFW 端口',
+  ufw_delete: '删除 UFW 规则',
+  ssh_test: '测试 SSH 连通',
+  probe_remote_install: 'SSH 远程安装探针',
 }
 
 /** 将后端英文审计 action code 翻译为易读中文 */

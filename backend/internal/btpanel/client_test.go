@@ -474,3 +474,50 @@ func TestClient_Baota13ProjectsListActionAndLogs(t *testing.T) {
 		t.Fatalf("expected HTML-unescaped log line 'line1 -> ok', got %+v err=%v", logsAll.Lines, err)
 	}
 }
+
+func TestFetchOverview_ShortCircuitsOnAuthError(t *testing.T) {
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":false,"msg":"密钥校验失败"}`))
+	}))
+	defer ts.Close()
+
+	client, err := NewClient(ts.URL, "wrong-api-key-value", false, 5*time.Second)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	// 1. FetchOverview MUST stop after EXACTLY 1 HTTP request when GetSystemTotal fails auth.
+	hits = 0
+	ov, err := client.FetchOverview(context.Background(), protocol.BtPanelBinding{HostID: "host-kra", Bound: true})
+	if err != nil {
+		t.Fatalf("FetchOverview returned unexpected hard error: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("expected FetchOverview to short-circuit after EXACTLY 1 HTTP request, got %d", hits)
+	}
+	if len(ov.Warnings) != 1 || !strings.Contains(ov.Warnings[0], "密钥校验失败") {
+		t.Fatalf("expected single auth warning, got %+v", ov.Warnings)
+	}
+	if ov.Sites == nil || ov.Projects == nil || ov.FirewallRules == nil || ov.Crontabs == nil || ov.Databases == nil {
+		t.Fatalf("expected empty non-nil slices on short-circuit")
+	}
+
+	// 2. Individual multi-endpoint list methods MUST also stop after 1 HTTP request on auth error.
+	for name, fn := range map[string]func() error{
+		"ListSites":         func() error { _, e := client.ListSites(context.Background()); return e },
+		"ListProjects":      func() error { _, e := client.ListProjects(context.Background()); return e },
+		"ListFirewallRules": func() error { _, e := client.ListFirewallRules(context.Background()); return e },
+		"ListDatabases":     func() error { _, e := client.ListDatabases(context.Background()); return e },
+	} {
+		hits = 0
+		if e := fn(); e == nil || !strings.Contains(e.Error(), "密钥校验失败") {
+			t.Fatalf("%s: expected auth error, got %v", name, e)
+		}
+		if hits != 1 {
+			t.Fatalf("%s: expected EXACTLY 1 HTTP request on auth failure, got %d", name, hits)
+		}
+	}
+}

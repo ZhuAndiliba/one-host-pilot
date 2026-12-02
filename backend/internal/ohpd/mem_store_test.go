@@ -37,6 +37,7 @@ type memCred struct {
 	CredentialID string
 	HostID       string
 	TokenHash    string
+	Label        string
 	CreatedAt    time.Time
 	LastUsedAt   *time.Time
 	RevokedAt    *time.Time
@@ -82,36 +83,40 @@ type memAnomaly struct {
 
 // MemStore is an in-memory Store implementation for fast, deterministic unit tests.
 type MemStore struct {
-	mu          sync.Mutex
-	hosts       map[string]*memHost
-	creds       map[string]*memCred
-	snapshots   map[string][]memMetricSnapshot
-	inventories map[string]*memInventory
-	btBindings  map[string]*BtBindingRecord
-	projects    map[string]protocol.Project
-	services    map[string]protocol.BusinessService
-	instances   map[string]protocol.DeploymentInstance
-	domains     map[string]protocol.RegisteredDomain
-	endpoints   map[string]protocol.HostnameEndpoint
-	anomalies   []*memAnomaly
-	plugins     []protocol.PluginConfig
-	audits      []protocol.AuditLogEntry
-	pingErr     error
+	mu             sync.Mutex
+	hosts          map[string]*memHost
+	creds          map[string]*memCred
+	sshConfigs     map[string]*HostSSHConfigRecord
+	pluginSettings map[string]*PluginSettingsRecord
+	snapshots      map[string][]memMetricSnapshot
+	inventories    map[string]*memInventory
+	btBindings     map[string]*BtBindingRecord
+	projects       map[string]protocol.Project
+	services       map[string]protocol.BusinessService
+	instances      map[string]protocol.DeploymentInstance
+	domains        map[string]protocol.RegisteredDomain
+	endpoints      map[string]protocol.HostnameEndpoint
+	anomalies      []*memAnomaly
+	plugins        []protocol.PluginConfig
+	audits         []protocol.AuditLogEntry
+	pingErr        error
 }
 
 func NewMemStore() *MemStore {
 	return &MemStore{
-		hosts:       make(map[string]*memHost),
-		creds:       make(map[string]*memCred),
-		snapshots:   make(map[string][]memMetricSnapshot),
-		inventories: make(map[string]*memInventory),
-		btBindings:  make(map[string]*BtBindingRecord),
-		projects:    make(map[string]protocol.Project),
-		services:    make(map[string]protocol.BusinessService),
-		instances:   make(map[string]protocol.DeploymentInstance),
-		domains:     make(map[string]protocol.RegisteredDomain),
-		endpoints:   make(map[string]protocol.HostnameEndpoint),
-		plugins:     defaultTestPlugins(),
+		hosts:          make(map[string]*memHost),
+		creds:          make(map[string]*memCred),
+		sshConfigs:     make(map[string]*HostSSHConfigRecord),
+		pluginSettings: make(map[string]*PluginSettingsRecord),
+		snapshots:      make(map[string][]memMetricSnapshot),
+		inventories:    make(map[string]*memInventory),
+		btBindings:     make(map[string]*BtBindingRecord),
+		projects:       make(map[string]protocol.Project),
+		services:       make(map[string]protocol.BusinessService),
+		instances:      make(map[string]protocol.DeploymentInstance),
+		domains:        make(map[string]protocol.RegisteredDomain),
+		endpoints:      make(map[string]protocol.HostnameEndpoint),
+		plugins:        defaultTestPlugins(),
 	}
 }
 
@@ -163,6 +168,8 @@ func (m *MemStore) RegisterHost(_ context.Context, req protocol.RegisterHostRequ
 	}
 	if req.OS != "" {
 		h.OS = req.OS
+	} else if h.OS == "" {
+		h.OS = "待探针上报"
 	}
 	if req.Kernel != "" {
 		h.Kernel = req.Kernel
@@ -178,6 +185,7 @@ func (m *MemStore) RegisterHost(_ context.Context, req protocol.RegisterHostRequ
 		CredentialID: cred.CredentialID,
 		HostID:       req.ID,
 		TokenHash:    cred.TokenHash,
+		Label:        "初始凭据",
 		CreatedAt:    now.UTC(),
 	}
 
@@ -244,7 +252,7 @@ func (m *MemStore) RevokeCredential(_ context.Context, credID, actor string, now
 		HostID:          c.HostID,
 		TargetType:      "host",
 		TargetLabel:     credID,
-		Action:          "revoke_credential",
+		Action:          "credential_revoke",
 		Result:          protocol.AuditResultSuccess,
 		Detail:          "revoked credential " + credID,
 		ViaConfirmation: true,
@@ -858,4 +866,254 @@ func (m *MemStore) ApplyDiscoveryPlan(_ context.Context, _ string, plan Discover
 		}
 	}
 	return stats, nil
+}
+
+func (m *MemStore) UpdateHostMeta(ctx context.Context, hostID string, req protocol.UpdateHostRequest, now time.Time) (*protocol.ServerNode, error) {
+	m.mu.Lock()
+	h, ok := m.hosts[hostID]
+	if !ok {
+		m.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	if v := strings.TrimSpace(req.Name); v != "" {
+		h.Name = v
+	}
+	if v := strings.TrimSpace(req.Region); v != "" {
+		h.Region = v
+	}
+	if v := strings.TrimSpace(req.Provider); v != "" {
+		h.Provider = v
+	}
+	if v := strings.TrimSpace(req.Role); v != "" {
+		h.Role = v
+	}
+	if v := strings.TrimSpace(req.IP); v != "" {
+		h.IP = v
+	}
+	actor := strings.TrimSpace(req.Actor)
+	if actor == "" {
+		actor = "lin-admin"
+	}
+	m.audits = append(m.audits, protocol.AuditLogEntry{
+		ID:              NewID("aud"),
+		Timestamp:       now.UTC().Format(time.RFC3339),
+		Actor:           actor,
+		HostID:          hostID,
+		TargetType:      "host",
+		TargetLabel:     fmt.Sprintf("%s (%s)", h.Name, hostID),
+		Action:          "host_update",
+		Result:          protocol.AuditResultSuccess,
+		Detail:          "updated host metadata",
+		ViaConfirmation: false,
+	})
+	m.mu.Unlock()
+	return m.GetHost(ctx, hostID, now)
+}
+
+func (m *MemStore) ListHostCredentials(_ context.Context, hostID string) ([]protocol.HostCredentialSummary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, ok := m.hosts[hostID]; !ok {
+		return nil, ErrNotFound
+	}
+
+	var raw []*memCred
+	for _, c := range m.creds {
+		if c.HostID == hostID {
+			raw = append(raw, c)
+		}
+	}
+	sort.Slice(raw, func(i, j int) bool {
+		if raw[i].CreatedAt.Equal(raw[j].CreatedAt) {
+			return raw[i].CredentialID > raw[j].CredentialID
+		}
+		return raw[i].CreatedAt.After(raw[j].CreatedAt)
+	})
+
+	out := make([]protocol.HostCredentialSummary, 0, len(raw))
+	for _, c := range raw {
+		out = append(out, protocol.HostCredentialSummary{
+			CredentialID: c.CredentialID,
+			HostID:       c.HostID,
+			Label:        c.Label,
+			CreatedAt:    c.CreatedAt.UTC().Format(time.RFC3339),
+			LastUsedAt:   formatTimestamp(c.LastUsedAt),
+			RevokedAt:    formatTimestamp(c.RevokedAt),
+			Active:       c.RevokedAt == nil,
+		})
+	}
+	return out, nil
+}
+
+func (m *MemStore) RotateHostCredential(_ context.Context, hostID, label string, revokeExisting bool, cred GeneratedCredential, actor string, now time.Time) (protocol.RotateCredentialResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	h, ok := m.hosts[hostID]
+	if !ok {
+		return protocol.RotateCredentialResponse{}, ErrNotFound
+	}
+
+	ts := now.UTC()
+	if revokeExisting {
+		for _, c := range m.creds {
+			if c.HostID == hostID && c.RevokedAt == nil {
+				t := ts
+				c.RevokedAt = &t
+			}
+		}
+	}
+	lbl := strings.TrimSpace(label)
+	if lbl == "" {
+		lbl = "轮换凭据"
+	}
+	m.creds[cred.CredentialID] = &memCred{
+		CredentialID: cred.CredentialID,
+		HostID:       hostID,
+		TokenHash:    cred.TokenHash,
+		Label:        lbl,
+		CreatedAt:    ts,
+	}
+
+	if strings.TrimSpace(actor) == "" {
+		actor = "lin-admin"
+	}
+	audit := protocol.AuditLogEntry{
+		ID:              NewID("aud"),
+		Timestamp:       ts.Format(time.RFC3339),
+		Actor:           actor,
+		HostID:          hostID,
+		TargetType:      "host",
+		TargetLabel:     fmt.Sprintf("%s (%s)", h.Name, cred.CredentialID),
+		Action:          "credential_rotate",
+		Result:          protocol.AuditResultSuccess,
+		Detail:          "rotated host probe credential " + cred.CredentialID,
+		ViaConfirmation: true,
+	}
+	m.audits = append(m.audits, audit)
+
+	return protocol.RotateCredentialResponse{
+		OK:           true,
+		HostID:       hostID,
+		CredentialID: cred.CredentialID,
+		Token:        cred.Token,
+		CreatedAt:    ts.Format(time.RFC3339),
+		AuditLog:     audit,
+	}, nil
+}
+
+func (m *MemStore) GetHostSSHConfig(_ context.Context, hostID string) (*HostSSHConfigRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.sshConfigs[hostID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (m *MemStore) UpsertHostSSHConfig(_ context.Context, rec HostSSHConfigRecord, _ time.Time) (*HostSSHConfigRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.hosts[rec.HostID]; !ok {
+		return nil, ErrNotFound
+	}
+	if prev, ok := m.sshConfigs[rec.HostID]; ok {
+		rec.LastTestStatus = prev.LastTestStatus
+		rec.LastTestError = prev.LastTestError
+		rec.LastTestedAt = prev.LastTestedAt
+	}
+	cp := rec
+	m.sshConfigs[rec.HostID] = &cp
+	out := cp
+	return &out, nil
+}
+
+func (m *MemStore) UpdateHostSSHTestResult(_ context.Context, hostID, sshHost string, sshPort int, sshUser, status, errMsg string, setPubkeyInstalled bool, testedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h, ok := m.hosts[hostID]
+	if !ok {
+		return ErrNotFound
+	}
+	prev := m.sshConfigs[hostID]
+	pubkeyInstalled := setPubkeyInstalled
+	if prev != nil && prev.PubkeyInstalled {
+		pubkeyInstalled = true
+	}
+	ts := testedAt.UTC()
+	m.sshConfigs[hostID] = &HostSSHConfigRecord{
+		HostID:          hostID,
+		SSHHost:         strings.TrimSpace(sshHost),
+		SSHPort:         sshPort,
+		SSHUser:         strings.TrimSpace(sshUser),
+		PubkeyInstalled: pubkeyInstalled,
+		LastTestStatus:  status,
+		LastTestError:   errMsg,
+		LastTestedAt:    &ts,
+	}
+	if status == "ok" && strings.TrimSpace(h.IP) == "" && strings.TrimSpace(sshHost) != "" {
+		h.IP = strings.TrimSpace(sshHost)
+	}
+	return nil
+}
+
+func (m *MemStore) PluginExists(_ context.Context, pluginID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if pluginID == "kernel" {
+		return true, nil
+	}
+	for _, p := range m.plugins {
+		if p.ID == pluginID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *MemStore) GetPluginSettings(_ context.Context, pluginID string) (*PluginSettingsRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.pluginSettings[pluginID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return clonePluginSettingsRecord(rec), nil
+}
+
+func (m *MemStore) UpsertPluginSettings(_ context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ts := now.UTC()
+	cp := clonePluginSettingsRecord(&rec)
+	cp.UpdatedAt = &ts
+	m.pluginSettings[rec.PluginID] = cp
+	return clonePluginSettingsRecord(cp), nil
+}
+
+func clonePluginSettingsRecord(rec *PluginSettingsRecord) *PluginSettingsRecord {
+	if rec == nil {
+		return nil
+	}
+	out := &PluginSettingsRecord{
+		PluginID:      rec.PluginID,
+		Config:        make(map[string]string, len(rec.Config)),
+		SecretsEnc:    make(map[string]string, len(rec.SecretsEnc)),
+		SecretsMasked: make(map[string]string, len(rec.SecretsMasked)),
+		UpdatedBy:     rec.UpdatedBy,
+		UpdatedAt:     rec.UpdatedAt,
+	}
+	for k, v := range rec.Config {
+		out.Config[k] = v
+	}
+	for k, v := range rec.SecretsEnc {
+		out.SecretsEnc[k] = v
+	}
+	for k, v := range rec.SecretsMasked {
+		out.SecretsMasked[k] = v
+	}
+	return out
 }

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   ScrollText,
   ServerOff,
+  Settings2,
   Shield,
   X,
 } from 'lucide-vue-next'
@@ -33,6 +34,7 @@ import HostNginxTab from '@/components/host/HostNginxTab.vue'
 import HostSshTab from '@/components/host/HostSshTab.vue'
 import HostBtPanelTab from '@/components/host/HostBtPanelTab.vue'
 import HostAuditTab from '@/components/host/HostAuditTab.vue'
+import HostSettingsTab from '@/components/host/HostSettingsTab.vue'
 import {
   HOST_TAB_DEFINITIONS,
   getTabDefinition,
@@ -55,6 +57,7 @@ const TAB_ICONS: Record<HostDetailTabId, Component> = {
   ssh: KeyRound,
   'bt-panel': Plug,
   audit: ScrollText,
+  settings: Settings2,
 }
 
 const hostId = computed<string>(() => {
@@ -173,6 +176,7 @@ const tabCounters = computed<
       ssh: { count: 0, alert: false },
       'bt-panel': { count: 0, alert: false },
       audit: { count: 0, alert: false },
+      settings: { count: 0, alert: false },
     }
   }
 
@@ -233,6 +237,10 @@ const tabCounters = computed<
     },
     audit: {
       count: hostAudits,
+      alert: false,
+    },
+    settings: {
+      count: 0,
       alert: false,
     },
   }
@@ -555,6 +563,11 @@ function clearFocus() {
 
           <HostAuditTab
             v-else-if="activeTab === 'audit'"
+            :host="host"
+          />
+
+          <HostSettingsTab
+            v-else-if="activeTab === 'settings'"
             :host="host"
           />
         </template>

@@ -48,6 +48,10 @@ func (s *PGStore) RegisterHost(
 	if hostname == "" {
 		hostname = req.ID
 	}
+	osName := strings.TrimSpace(req.OS)
+	if osName == "" {
+		osName = "待探针上报"
+	}
 
 	_, err = tx.Exec(ctx, `
 		INSERT INTO hosts (
@@ -62,21 +66,21 @@ func (s *PGStore) RegisterHost(
 			hostname = CASE WHEN EXCLUDED.hostname <> '' THEN EXCLUDED.hostname ELSE hosts.hostname END,
 			region = CASE WHEN EXCLUDED.region <> '' THEN EXCLUDED.region ELSE hosts.region END,
 			provider = CASE WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider ELSE hosts.provider END,
-			os = CASE WHEN EXCLUDED.os <> '' THEN EXCLUDED.os ELSE hosts.os END,
+			os = CASE WHEN EXCLUDED.os <> '' AND EXCLUDED.os <> '待探针上报' THEN EXCLUDED.os ELSE hosts.os END,
 			kernel = CASE WHEN EXCLUDED.kernel <> '' THEN EXCLUDED.kernel ELSE hosts.kernel END,
 			ip = CASE WHEN EXCLUDED.ip <> '' THEN EXCLUDED.ip ELSE hosts.ip END,
 			role = CASE WHEN EXCLUDED.role <> '' THEN EXCLUDED.role ELSE hosts.role END,
 			updated_at = EXCLUDED.updated_at
 	`,
-		req.ID, req.Name, hostname, req.Region, req.Provider, req.OS, req.Kernel, req.IP, req.Role, now.UTC(),
+		req.ID, req.Name, hostname, req.Region, req.Provider, osName, req.Kernel, req.IP, req.Role, now.UTC(),
 	)
 	if err != nil {
 		return protocol.RegisterHostResponse{}, fmt.Errorf("upsert host: %w", err)
 	}
 
 	_, err = tx.Exec(ctx, `
-		INSERT INTO host_credentials (credential_id, host_id, token_hash, created_at)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO host_credentials (credential_id, host_id, token_hash, label, created_at)
+		VALUES ($1, $2, $3, '初始凭据', $4)
 	`, cred.CredentialID, req.ID, cred.TokenHash, now.UTC())
 	if err != nil {
 		return protocol.RegisterHostResponse{}, fmt.Errorf("insert host credential: %w", err)
@@ -178,7 +182,7 @@ func (s *PGStore) RevokeCredential(ctx context.Context, credID, actor string, no
 		INSERT INTO audit_logs (
 			id, created_at, actor, host_id, target_type, target_label,
 			action, result, detail, via_confirmation
-		) VALUES ($1, $2, $3, $4, 'host', $5, 'revoke_credential', 'success', $6, TRUE)
+		) VALUES ($1, $2, $3, $4, 'host', $5, 'credential_revoke', 'success', $6, TRUE)
 	`,
 		NewID("aud"),
 		now.UTC(),
@@ -1792,4 +1796,457 @@ func marshalOptionalJSON(present bool, v any) (*string, error) {
 	}
 	s := string(b)
 	return &s, nil
+}
+
+// UpdateHostMeta updates mutable host metadata fields and appends a host_update audit log.
+func (s *PGStore) UpdateHostMeta(
+	ctx context.Context,
+	hostID string,
+	req protocol.UpdateHostRequest,
+	now time.Time,
+) (*protocol.ServerNode, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin update host meta tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var updatedName string
+	err = tx.QueryRow(ctx, `
+		UPDATE hosts
+		SET name     = COALESCE(NULLIF($2, ''), name),
+		    region   = COALESCE(NULLIF($3, ''), region),
+		    provider = COALESCE(NULLIF($4, ''), provider),
+		    role     = COALESCE(NULLIF($5, ''), role),
+		    ip       = COALESCE(NULLIF($6, ''), ip),
+		    updated_at = $7
+		WHERE id = $1
+		RETURNING name
+	`,
+		hostID,
+		strings.TrimSpace(req.Name),
+		strings.TrimSpace(req.Region),
+		strings.TrimSpace(req.Provider),
+		strings.TrimSpace(req.Role),
+		strings.TrimSpace(req.IP),
+		now.UTC(),
+	).Scan(&updatedName)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("update host %s metadata: %w", hostID, err)
+	}
+
+	actor := strings.TrimSpace(req.Actor)
+	if actor == "" {
+		actor = "lin-admin"
+	}
+	var changed []string
+	if strings.TrimSpace(req.Name) != "" {
+		changed = append(changed, "name")
+	}
+	if strings.TrimSpace(req.Region) != "" {
+		changed = append(changed, "region")
+	}
+	if strings.TrimSpace(req.Provider) != "" {
+		changed = append(changed, "provider")
+	}
+	if strings.TrimSpace(req.Role) != "" {
+		changed = append(changed, "role")
+	}
+	if strings.TrimSpace(req.IP) != "" {
+		changed = append(changed, "ip")
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_logs (
+			id, created_at, actor, host_id, target_type, target_label,
+			action, result, detail, via_confirmation
+		) VALUES ($1, $2, $3, $4, 'host', $5, 'host_update', 'success', $6, FALSE)
+	`,
+		NewID("aud"),
+		now.UTC(),
+		actor,
+		hostID,
+		fmt.Sprintf("%s (%s)", updatedName, hostID),
+		fmt.Sprintf("已更新主机元数据字段：%s。", strings.Join(changed, ", ")),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert host_update audit log: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit update host meta: %w", err)
+	}
+
+	return s.GetHost(ctx, hostID, now)
+}
+
+// ListHostCredentials returns non-sensitive credential metadata for a host, sorted newest first.
+// Security invariant: NEVER selects or returns token_hash or plaintext tokens.
+func (s *PGStore) ListHostCredentials(ctx context.Context, hostID string) ([]protocol.HostCredentialSummary, error) {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM hosts WHERE id = $1)`, hostID).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("check host existence: %w", err)
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT credential_id, host_id, label, created_at, last_used_at, revoked_at
+		FROM host_credentials
+		WHERE host_id = $1
+		ORDER BY created_at DESC, credential_id DESC
+	`, hostID)
+	if err != nil {
+		return nil, fmt.Errorf("list host credentials: %w", err)
+	}
+	defer rows.Close()
+
+	items := []protocol.HostCredentialSummary{}
+	for rows.Next() {
+		var (
+			credID     string
+			hID        string
+			label      string
+			createdAt  time.Time
+			lastUsedAt *time.Time
+			revokedAt  *time.Time
+		)
+		if err := rows.Scan(&credID, &hID, &label, &createdAt, &lastUsedAt, &revokedAt); err != nil {
+			return nil, fmt.Errorf("scan host credential: %w", err)
+		}
+		items = append(items, protocol.HostCredentialSummary{
+			CredentialID: credID,
+			HostID:       hID,
+			Label:        label,
+			CreatedAt:    createdAt.UTC().Format(time.RFC3339),
+			LastUsedAt:   formatTimestamp(lastUsedAt),
+			RevokedAt:    formatTimestamp(revokedAt),
+			Active:       revokedAt == nil,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate host credentials: %w", err)
+	}
+	return items, nil
+}
+
+// RotateHostCredential mints a new per-host credential (optionally revoking existing active
+// credentials for that host) and records an append-only credential_rotate audit entry.
+func (s *PGStore) RotateHostCredential(
+	ctx context.Context,
+	hostID, label string,
+	revokeExisting bool,
+	cred GeneratedCredential,
+	actor string,
+	now time.Time,
+) (protocol.RotateCredentialResponse, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return protocol.RotateCredentialResponse{}, fmt.Errorf("begin rotate credential tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var hostName string
+	if err := tx.QueryRow(ctx, `SELECT name FROM hosts WHERE id = $1`, hostID).Scan(&hostName); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return protocol.RotateCredentialResponse{}, ErrNotFound
+		}
+		return protocol.RotateCredentialResponse{}, fmt.Errorf("lookup host for rotate: %w", err)
+	}
+
+	ts := now.UTC()
+	var revokedCount int64
+	if revokeExisting {
+		tag, err := tx.Exec(ctx, `
+			UPDATE host_credentials
+			SET revoked_at = $1
+			WHERE host_id = $2 AND revoked_at IS NULL
+		`, ts, hostID)
+		if err != nil {
+			return protocol.RotateCredentialResponse{}, fmt.Errorf("revoke existing credentials: %w", err)
+		}
+		revokedCount = tag.RowsAffected()
+	}
+
+	lbl := strings.TrimSpace(label)
+	if lbl == "" {
+		lbl = "轮换凭据"
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO host_credentials (credential_id, host_id, token_hash, label, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, cred.CredentialID, hostID, cred.TokenHash, lbl, ts)
+	if err != nil {
+		return protocol.RotateCredentialResponse{}, fmt.Errorf("insert rotated credential: %w", err)
+	}
+
+	if strings.TrimSpace(actor) == "" {
+		actor = "lin-admin"
+	}
+	detail := fmt.Sprintf("已为主机 %s 签发新只读探针凭据 %s（仅持久化 SHA-256 哈希，未吊销旧凭据）。", hostID, cred.CredentialID)
+	if revokeExisting {
+		detail = fmt.Sprintf("已为主机 %s 轮换只读探针凭据 %s，并吊销 %d 个既有活跃凭据（仅持久化 SHA-256 哈希）。", hostID, cred.CredentialID, revokedCount)
+	}
+
+	auditID := NewID("aud")
+	targetLabel := fmt.Sprintf("%s (%s)", hostName, cred.CredentialID)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_logs (
+			id, created_at, actor, host_id, target_type, target_label,
+			action, result, detail, via_confirmation
+		) VALUES ($1, $2, $3, $4, 'host', $5, 'credential_rotate', 'success', $6, TRUE)
+	`, auditID, ts, actor, hostID, targetLabel, detail)
+	if err != nil {
+		return protocol.RotateCredentialResponse{}, fmt.Errorf("insert credential_rotate audit log: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return protocol.RotateCredentialResponse{}, fmt.Errorf("commit rotate credential: %w", err)
+	}
+
+	return protocol.RotateCredentialResponse{
+		OK:           true,
+		HostID:       hostID,
+		CredentialID: cred.CredentialID,
+		Token:        cred.Token,
+		CreatedAt:    ts.Format(time.RFC3339),
+		AuditLog: protocol.AuditLogEntry{
+			ID:              auditID,
+			Timestamp:       ts.Format(time.RFC3339),
+			Actor:           actor,
+			HostID:          hostID,
+			TargetType:      "host",
+			TargetLabel:     targetLabel,
+			Action:          "credential_rotate",
+			Result:          protocol.AuditResultSuccess,
+			Detail:          detail,
+			ViaConfirmation: true,
+		},
+	}, nil
+}
+
+// GetHostSSHConfig loads the per-host master SSH target config from host_ssh_configs.
+func (s *PGStore) GetHostSSHConfig(ctx context.Context, hostID string) (*HostSSHConfigRecord, error) {
+	var rec HostSSHConfigRecord
+	err := s.pool.QueryRow(ctx, `
+		SELECT host_id, ssh_host, ssh_port, ssh_user, pubkey_installed,
+		       last_test_status, last_test_error, last_tested_at
+		FROM host_ssh_configs
+		WHERE host_id = $1
+	`, hostID).Scan(
+		&rec.HostID,
+		&rec.SSHHost,
+		&rec.SSHPort,
+		&rec.SSHUser,
+		&rec.PubkeyInstalled,
+		&rec.LastTestStatus,
+		&rec.LastTestError,
+		&rec.LastTestedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get host ssh config %s: %w", hostID, err)
+	}
+	return &rec, nil
+}
+
+// UpsertHostSSHConfig saves per-host master SSH target settings into host_ssh_configs.
+func (s *PGStore) UpsertHostSSHConfig(ctx context.Context, rec HostSSHConfigRecord, now time.Time) (*HostSSHConfigRecord, error) {
+	status := strings.TrimSpace(rec.LastTestStatus)
+	if status == "" {
+		status = "unknown"
+	}
+	var saved HostSSHConfigRecord
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO host_ssh_configs (
+			host_id, ssh_host, ssh_port, ssh_user, pubkey_installed,
+			last_test_status, last_test_error, last_tested_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (host_id) DO UPDATE SET
+			ssh_host = EXCLUDED.ssh_host,
+			ssh_port = EXCLUDED.ssh_port,
+			ssh_user = EXCLUDED.ssh_user,
+			pubkey_installed = EXCLUDED.pubkey_installed,
+			updated_at = EXCLUDED.updated_at
+		RETURNING host_id, ssh_host, ssh_port, ssh_user, pubkey_installed,
+		          last_test_status, last_test_error, last_tested_at
+	`,
+		rec.HostID,
+		strings.TrimSpace(rec.SSHHost),
+		rec.SSHPort,
+		strings.TrimSpace(rec.SSHUser),
+		rec.PubkeyInstalled,
+		status,
+		rec.LastTestError,
+		rec.LastTestedAt,
+		now.UTC(),
+	).Scan(
+		&saved.HostID,
+		&saved.SSHHost,
+		&saved.SSHPort,
+		&saved.SSHUser,
+		&saved.PubkeyInstalled,
+		&saved.LastTestStatus,
+		&saved.LastTestError,
+		&saved.LastTestedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("upsert host ssh config %s: %w", rec.HostID, err)
+	}
+	return &saved, nil
+}
+
+// UpdateHostSSHTestResult persists SSH connectivity test status/error/timestamp,
+// sets pubkey_installed=true when verified, and backfills hosts.ip if empty.
+func (s *PGStore) UpdateHostSSHTestResult(
+	ctx context.Context,
+	hostID, sshHost string,
+	sshPort int,
+	sshUser, status, errMsg string,
+	setPubkeyInstalled bool,
+	testedAt time.Time,
+) error {
+	ts := testedAt.UTC()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin update ssh test result tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO host_ssh_configs (
+			host_id, ssh_host, ssh_port, ssh_user, pubkey_installed,
+			last_test_status, last_test_error, last_tested_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+		ON CONFLICT (host_id) DO UPDATE SET
+			ssh_host = EXCLUDED.ssh_host,
+			ssh_port = EXCLUDED.ssh_port,
+			ssh_user = EXCLUDED.ssh_user,
+			pubkey_installed = CASE WHEN EXCLUDED.pubkey_installed THEN TRUE ELSE host_ssh_configs.pubkey_installed END,
+			last_test_status = EXCLUDED.last_test_status,
+			last_test_error = EXCLUDED.last_test_error,
+			last_tested_at = EXCLUDED.last_tested_at,
+			updated_at = EXCLUDED.updated_at
+	`, hostID, strings.TrimSpace(sshHost), sshPort, strings.TrimSpace(sshUser), setPubkeyInstalled, status, errMsg, ts)
+	if err != nil {
+		return fmt.Errorf("upsert host ssh test result %s: %w", hostID, err)
+	}
+
+	if status == "ok" && strings.TrimSpace(sshHost) != "" {
+		_, err = tx.Exec(ctx, `
+			UPDATE hosts
+			SET ip = $2, updated_at = $3
+			WHERE id = $1 AND (ip IS NULL OR btrim(ip) = '')
+		`, hostID, strings.TrimSpace(sshHost), ts)
+		if err != nil {
+			return fmt.Errorf("backfill host ip %s: %w", hostID, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit ssh test result: %w", err)
+	}
+	return nil
+}
+
+// PluginExists checks whether pluginID is "kernel" or a registered plugin in plugin_configs.
+func (s *PGStore) PluginExists(ctx context.Context, pluginID string) (bool, error) {
+	if pluginID == "kernel" {
+		return true, nil
+	}
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_configs WHERE id = $1)`, pluginID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check plugin existence %s: %w", pluginID, err)
+	}
+	return exists, nil
+}
+
+// GetPluginSettings loads global config and encrypted/masked secrets from plugin_settings.
+func (s *PGStore) GetPluginSettings(ctx context.Context, pluginID string) (*PluginSettingsRecord, error) {
+	var (
+		cfgRaw    []byte
+		encRaw    []byte
+		maskedRaw []byte
+		updatedBy string
+		updatedAt time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT config_json, secrets_enc_json, secrets_masked_json, updated_by, updated_at
+		FROM plugin_settings
+		WHERE plugin_id = $1
+	`, pluginID).Scan(&cfgRaw, &encRaw, &maskedRaw, &updatedBy, &updatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get plugin settings %s: %w", pluginID, err)
+	}
+
+	rec := &PluginSettingsRecord{
+		PluginID:      pluginID,
+		Config:        map[string]string{},
+		SecretsEnc:    map[string]string{},
+		SecretsMasked: map[string]string{},
+		UpdatedBy:     updatedBy,
+		UpdatedAt:     &updatedAt,
+	}
+	if len(cfgRaw) > 0 {
+		_ = json.Unmarshal(cfgRaw, &rec.Config)
+	}
+	if len(encRaw) > 0 {
+		_ = json.Unmarshal(encRaw, &rec.SecretsEnc)
+	}
+	if len(maskedRaw) > 0 {
+		_ = json.Unmarshal(maskedRaw, &rec.SecretsMasked)
+	}
+	return rec, nil
+}
+
+// UpsertPluginSettings saves non-sensitive config and AES-256-GCM encrypted secrets into plugin_settings.
+func (s *PGStore) UpsertPluginSettings(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
+	if rec.Config == nil {
+		rec.Config = map[string]string{}
+	}
+	if rec.SecretsEnc == nil {
+		rec.SecretsEnc = map[string]string{}
+	}
+	if rec.SecretsMasked == nil {
+		rec.SecretsMasked = map[string]string{}
+	}
+	cfgBytes, err := json.Marshal(rec.Config)
+	if err != nil {
+		return nil, fmt.Errorf("marshal plugin config_json: %w", err)
+	}
+	encBytes, err := json.Marshal(rec.SecretsEnc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal plugin secrets_enc_json: %w", err)
+	}
+	maskedBytes, err := json.Marshal(rec.SecretsMasked)
+	if err != nil {
+		return nil, fmt.Errorf("marshal plugin secrets_masked_json: %w", err)
+	}
+
+	ts := now.UTC()
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO plugin_settings (
+			plugin_id, config_json, secrets_enc_json, secrets_masked_json, updated_by, updated_at
+		) VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb, $5, $6)
+		ON CONFLICT (plugin_id) DO UPDATE SET
+			config_json = EXCLUDED.config_json,
+			secrets_enc_json = EXCLUDED.secrets_enc_json,
+			secrets_masked_json = EXCLUDED.secrets_masked_json,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = EXCLUDED.updated_at
+	`, rec.PluginID, string(cfgBytes), string(encBytes), string(maskedBytes), rec.UpdatedBy, ts)
+	if err != nil {
+		return nil, fmt.Errorf("upsert plugin settings %s: %w", rec.PluginID, err)
+	}
+
+	return s.GetPluginSettings(ctx, rec.PluginID)
 }
