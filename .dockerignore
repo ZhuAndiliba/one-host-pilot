@@ -1,0 +1,27 @@
+# Version control & editor metadata
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+
+# Frontend build outputs & local deps
+node_modules
+dist
+coverage
+*.tsbuildinfo
+
+# Local secrets & environment files (never bake into images)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+
+# Logs & temporary artifacts
+*.log
+*.pid
+tmp/
+docs/
+README.md
+backend/bin/

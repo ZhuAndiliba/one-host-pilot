@@ -722,6 +722,28 @@ func TestPhase12RemoteSSHDTOs(t *testing.T) {
 		t.Fatalf("expected isLocalHost=true: %s", string(cRaw))
 	}
 
+	// isLocalHost=false MUST be explicitly serialized (never omitted via omitempty)
+	// so containerized ohpd never triggers frontend undefined fallbacks.
+	remoteCfg := HostSSHConfig{
+		HostID:      "host-ubuntu-main",
+		IsLocalHost: false,
+		SSHHost:     "host.docker.internal",
+		SSHPort:     22,
+		SSHUser:     "root",
+	}
+	rRaw, err := json.Marshal(remoteCfg)
+	if err != nil {
+		t.Fatalf("marshal remote HostSSHConfig: %v", err)
+	}
+	var rMap map[string]any
+	if err := json.Unmarshal(rRaw, &rMap); err != nil {
+		t.Fatalf("unmarshal remote HostSSHConfig map: %v", err)
+	}
+	val, exists := rMap["isLocalHost"]
+	if !exists || val != false {
+		t.Fatalf("expected explicit isLocalHost=false in JSON, got exists=%v val=%v raw=%s", exists, val, string(rRaw))
+	}
+
 	ki := KernelInfoResponse{
 		Version:               "0.2.0",
 		DefaultProbeServerURL: "http://203.0.113.10:19114",

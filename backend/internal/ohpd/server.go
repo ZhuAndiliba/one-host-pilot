@@ -65,7 +65,10 @@ func NewServer(cfg Config, store Store) *Server {
 	if strings.TrimSpace(cfg.MasterSSHKnownHosts) == "" {
 		cfg.MasterSSHKnownHosts = DefaultMasterSSHKnownHosts
 	}
-	if strings.TrimSpace(cfg.LocalHostID) == "" {
+	if cfg.DisableLocalExec || IsLocalHostDisabled(cfg.LocalHostID) {
+		cfg.DisableLocalExec = true
+		cfg.LocalHostID = ""
+	} else if strings.TrimSpace(cfg.LocalHostID) == "" {
 		cfg.LocalHostID = DefaultLocalHostID
 	}
 	if strings.TrimSpace(cfg.DistDir) == "" {
@@ -78,7 +81,10 @@ func NewServer(cfg Config, store Store) *Server {
 		cfg.CORSAllowedOrigins = DefaultConfig().CORSAllowedOrigins
 	}
 
-	localExec := NewLocalExecutor()
+	var localExec Executor
+	if !cfg.DisableLocalExec {
+		localExec = NewLocalExecutor()
+	}
 	sshExec := NewSSHExecutor(cfg, store)
 
 	s := &Server{

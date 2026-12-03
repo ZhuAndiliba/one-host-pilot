@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1
+
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
+
+ARG TARGETOS=linux
+ARG TARGETARCH
+
+WORKDIR /src/backend
+
+RUN apk add --no-cache ca-certificates
+
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+
+COPY backend/ ./
+
+# Build control-plane binary (ohpd) for the container's target architecture.
+RUN mkdir -p /out/dist && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+      go build -trimpath -ldflags="-s -w" -o /out/ohpd ./cmd/ohpd
+
+# Cross-compile probe + docker-ro-proxy distribution artifacts for both linux/amd64 and linux/arm64.
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+      go build -trimpath -ldflags="-s -w" -o /out/dist/ohp-probe-linux-amd64 ./cmd/ohp-probe && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+      go build -trimpath -ldflags="-s -w" -o /out/dist/ohp-probe-linux-arm64 ./cmd/ohp-probe && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+      go build -trimpath -ldflags="-s -w" -o /out/dist/ohp-docker-ro-proxy-linux-amd64 ./cmd/ohp-docker-ro-proxy && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+      go build -trimpath -ldflags="-s -w" -o /out/dist/ohp-docker-ro-proxy-linux-arm64 ./cmd/ohp-docker-ro-proxy && \
+    cd /out/dist && \
+    sha256sum \
+      ohp-probe-linux-amd64 \
+      ohp-probe-linux-arm64 \
+      ohp-docker-ro-proxy-linux-amd64 \
+      ohp-docker-ro-proxy-linux-arm64 \
+      > sha256sums.txt
+
+FROM alpine:3.21
+
+RUN apk add --no-cache openssh-client ca-certificates tzdata curl && \
+    mkdir -p /etc/ohp/ssh /var/lib/ohp/dist /app/deploy
+
+COPY --from=builder /out/ohpd /usr/local/bin/ohpd
+COPY --from=builder /out/dist/ /var/lib/ohp/dist/
+COPY deploy/install-probe.sh /app/deploy/install-probe.sh
+
+RUN chmod 0755 /usr/local/bin/ohpd /app/deploy/install-probe.sh
+
+WORKDIR /app
+
+EXPOSE 18090 19114
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:18090/api/v1/health || exit 1
+
+CMD ["/usr/local/bin/ohpd", "serve"]

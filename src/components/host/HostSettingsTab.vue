@@ -48,8 +48,8 @@ const pluginStore = usePluginStore()
 const btEnabled = computed(() => pluginStore.isEnabled('bt-panel'))
 
 function fallbackServerUrl(): string {
-  if (typeof window === 'undefined') return 'http://127.0.0.1:18090'
-  return `http://${window.location.hostname || '127.0.0.1'}:18090`
+  if (typeof window === 'undefined') return 'http://127.0.0.1:19114'
+  return `http://${window.location.hostname || '127.0.0.1'}:19114`
 }
 
 // 0. Kernel info (default probe server URL)

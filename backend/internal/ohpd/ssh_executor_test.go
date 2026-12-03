@@ -334,3 +334,135 @@ func TestSSHConnectivityTestAndRemoteProbeInstallWithTokenRedaction(t *testing.T
 		t.Fatalf("missing expected audit logs: sshTest=%v blockedInst=%v successInst=%v", sawSSHTest, sawBlockedInst, sawSuccessInst)
 	}
 }
+
+func TestContainerMode_DisableLocalHostRoutesAllHostsViaSSH(t *testing.T) {
+	// 1. LoadConfigFromEnv parses none / disabled / - (case-insensitive) into DisableLocalExec=true.
+	for _, raw := range []string{"none", "NONE", "disabled", "Disabled", "-"} {
+		t.Setenv("OHP_LOCAL_HOST_ID", raw)
+		cfg, err := LoadConfigFromEnv()
+		if err != nil {
+			t.Fatalf("LoadConfigFromEnv(%q): %v", raw, err)
+		}
+		if !cfg.DisableLocalExec || cfg.LocalHostID != "" {
+			t.Fatalf("OHP_LOCAL_HOST_ID=%q expected DisableLocalExec=true & LocalHostID=\"\", got disable=%v id=%q", raw, cfg.DisableLocalExec, cfg.LocalHostID)
+		}
+	}
+
+	// Unset env var preserves backward-compatible DefaultLocalHostID.
+	t.Setenv("OHP_LOCAL_HOST_ID", "")
+	if err := os.Unsetenv("OHP_LOCAL_HOST_ID"); err != nil {
+		t.Fatalf("unset OHP_LOCAL_HOST_ID: %v", err)
+	}
+	defaultCfg, err := LoadConfigFromEnv()
+	if err != nil {
+		t.Fatalf("LoadConfigFromEnv(unset): %v", err)
+	}
+	if defaultCfg.DisableLocalExec || defaultCfg.LocalHostID != DefaultLocalHostID {
+		t.Fatalf("expected unset OHP_LOCAL_HOST_ID to default to %q, got disable=%v id=%q", DefaultLocalHostID, defaultCfg.DisableLocalExec, defaultCfg.LocalHostID)
+	}
+
+	// 2. Server constructed with LocalHostID="none" disables local execution even for host-ubuntu-main.
+	tmp := t.TempDir()
+	pubPath := filepath.Join(tmp, "ohp_ed25519.pub")
+	_ = os.WriteFile(pubPath, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContainerModeKey ohp-master@docker\n"), 0o644)
+
+	store := NewMemStore()
+	cfg := DefaultConfig()
+	cfg.LocalHostID = "none"
+	cfg.MasterSSHPubkeyPath = pubPath
+	srv := NewServer(cfg, store)
+
+	if srv.isLocalHost("host-ubuntu-main") {
+		t.Fatalf("expected isLocalHost(host-ubuntu-main)==false when LocalHostID=none")
+	}
+
+	now := time.Date(2026, 12, 2, 11, 10, 0, 0, time.UTC)
+	srv.SetClock(func() time.Time { return now })
+
+	regRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/register", protocol.RegisterHostRequest{
+		ID:   "host-ubuntu-main",
+		Name: "Ubuntu Docker Host",
+		IP:   "203.0.113.10",
+	}, nil)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register host failed: %d %s", regRec.Code, regRec.Body.String())
+	}
+	var reg protocol.RegisterHostResponse
+	_ = json.Unmarshal(regRec.Body.Bytes(), &reg)
+
+	// Mark host online so host actions pass the disconnect gate.
+	repRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", protocol.ProbeReport{
+		HostID:        "host-ubuntu-main",
+		CredentialID:  reg.CredentialID,
+		ProbeVersion:  "0.2.0",
+		Seq:           1,
+		CollectedAt:   now,
+		PayloadDigest: "sha256:container-mode-1",
+	}, probeHeaders(reg))
+	if repRec.Code != http.StatusOK {
+		t.Fatalf("probe report failed: %d %s", repRec.Code, repRec.Body.String())
+	}
+
+	// GET ssh-config explicitly serializes "isLocalHost":false in raw JSON.
+	getRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/host-ubuntu-main/ssh-config", nil, nil)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET ssh-config failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+	if !strings.Contains(getRec.Body.String(), `"isLocalHost":false`) {
+		t.Fatalf("expected explicit isLocalHost:false in JSON, got %s", getRec.Body.String())
+	}
+
+	// PUT ssh-config accepts host.docker.internal and keeps isLocalHost:false.
+	putRec := doJSONReq(t, srv, http.MethodPut, "/api/v1/hosts/host-ubuntu-main/ssh-config", protocol.UpsertHostSSHConfigRequest{
+		SSHHost:         "host.docker.internal",
+		SSHPort:         22,
+		SSHUser:         "root",
+		PubkeyInstalled: true,
+	}, nil)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT ssh-config for host.docker.internal failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+	if !strings.Contains(putRec.Body.String(), `"isLocalHost":false`) {
+		t.Fatalf("expected explicit isLocalHost:false after PUT, got %s", putRec.Body.String())
+	}
+
+	// Wire fake SSH runner to verify BOTH ssh-config/test and host actions route via SSHExecutor!
+	var sshCalls [][]string
+	srv.SetSSHRunner(func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+		sshCalls = append(sshCalls, append([]string{name}, args...))
+		remoteCmd := args[len(args)-1]
+		if strings.Contains(remoteCmd, "uname -m") {
+			return []byte("ubuntu-main\naarch64\nUbuntu 22.04.5 LTS\n"), nil
+		}
+		return []byte("web\n"), nil
+	})
+
+	testRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/host-ubuntu-main/ssh-config/test", nil, nil)
+	if testRec.Code != http.StatusOK {
+		t.Fatalf("POST ssh-config/test failed: %d %s", testRec.Code, testRec.Body.String())
+	}
+	var testResp protocol.TestHostSSHResponse
+	_ = json.Unmarshal(testRec.Body.Bytes(), &testResp)
+	if !testResp.OK || testResp.SSHTarget != "root@host.docker.internal:22" || testResp.RemoteHostname != "ubuntu-main" {
+		t.Fatalf("expected SSH test via root@host.docker.internal:22 (NOT local shortcut), got %+v", testResp)
+	}
+
+	actRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/host-ubuntu-main/actions", protocol.HostActionRequest{
+		ActionCode:      "docker_restart",
+		TargetType:      "docker",
+		TargetObjectID:  "web",
+		TargetLabel:     "web",
+		ViaConfirmation: true,
+		Actor:           "lin-admin",
+	}, nil)
+	if actRec.Code != http.StatusOK {
+		t.Fatalf("host action via SSHExecutor failed: %d %s", actRec.Code, actRec.Body.String())
+	}
+	if len(sshCalls) != 2 {
+		t.Fatalf("expected 2 SSH calls (1 test + 1 docker_restart), got %d", len(sshCalls))
+	}
+	actionCall := strings.Join(sshCalls[1], " ")
+	if !strings.Contains(actionCall, "-- root@host.docker.internal") || !strings.Contains(actionCall, "docker restart 'web'") {
+		t.Fatalf("expected host-ubuntu-main action routed via SSHExecutor to host.docker.internal, got %q", actionCall)
+	}
+}

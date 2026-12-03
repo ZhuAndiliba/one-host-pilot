@@ -11,7 +11,9 @@ dist-ssr/
 *.local
 .env
 .env.*
+.env.docker
 !.env.example
+!.env.docker.example
 
 # Go build & test artifacts (for ohpd / ohp-probe)
 bin/

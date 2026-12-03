@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # One-Host Pilot (OH Pilot) — Master-Direct Read-Only Probe Installer
 #
-# Usage:
+# Fresh install:
 #   curl -fsSL "<server>/install/probe.sh" | sudo bash -s -- \
 #     --server "https://ohp.example.com" \
 #     --host-id "my-node-01" \
 #     --cred-id "cred_xxxx" \
 #     --token "<one-time-token>" \
 #     [--interval 15s] [--no-docker-ro] [--insecure]
+#
+# Idempotent upgrade / server URL update on an existing probe host (preserves credentials in /etc/ohp/probe.env):
+#   curl -fsSL "<server>/install/probe.sh" | sudo bash -s -- \
+#     --upgrade-only [--server "http://127.0.0.1:19114"] [--interval 15s]
 #
 # Security guarantees:
 #   - Outbound-only telemetry probe (ZERO listening TCP/UDP ports).
@@ -19,11 +23,13 @@
 
 set -euo pipefail
 
+PROBE_ENV_PATH="/etc/ohp/probe.env"
 SERVER=""
 HOST_ID=""
 CRED_ID=""
 TOKEN=""
-INTERVAL="15s"
+INTERVAL=""
+UPGRADE_ONLY=0
 NO_DOCKER_RO=0
 INSECURE=0
 TMP_DIR=""
@@ -35,17 +41,21 @@ usage() {
   cat <<'EOF'
 One-Host Pilot (OH Pilot) Read-Only Probe Installer
 
-Usage:
+Usage (fresh install):
   install-probe.sh --server <URL> --host-id <ID> --cred-id <CRED_ID> --token <TOKEN> [options]
 
-Required flags:
-  --server <URL>       Control-plane base URL (e.g. https://ohp.example.com)
+Usage (upgrade existing node preserving /etc/ohp/probe.env credentials):
+  install-probe.sh --upgrade-only [--server <URL>] [--interval <DUR>] [--no-docker-ro] [--insecure]
+
+Required flags (for fresh install):
+  --server <URL>       Control-plane base URL (e.g. https://ohp.example.com or http://127.0.0.1:19114)
   --host-id <ID>       Registered host ID
   --cred-id <CRED_ID>  Per-host probe credential ID
   --token <TOKEN>      Per-host probe bearer token
 
 Optional flags:
-  --interval <DUR>     Reporting interval (default: 15s)
+  --upgrade-only       Preserve omitted fields (host-id/cred-id/token/server/interval) from /etc/ohp/probe.env
+  --interval <DUR>     Reporting interval (default: 15s, or existing value in --upgrade-only mode)
   --no-docker-ro       Skip installing ohp-docker-ro-proxy even if Docker is present
   --insecure           Pass -k to curl for self-signed HTTPS certificates
   -h, --help           Show this help message
@@ -81,6 +91,50 @@ validate_no_newline() {
   if [[ "${val}" == *$'\n'* || "${val}" == *$'\r'* ]]; then
     die "${name} must not contain newline characters"
   fi
+}
+
+# Safely parse KEY=VALUE entries from an existing /etc/ohp/probe.env without
+# sourcing arbitrary shell code. Only fills variables not already set via CLI.
+load_existing_probe_env() {
+  local env_file="$1"
+  local line key val
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    # Trim leading whitespace
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "${line}" || "${line}" == \#* ]] && continue
+    [[ "${line}" == export\ * ]] && line="${line#export }"
+    [[ "${line}" != *=* ]] && continue
+
+    key="${line%%=*}"
+    val="${line#*=}"
+    # Trim trailing whitespace on key
+    key="${key%"${key##*[![:space:]]}"}"
+    # Strip matching surrounding quotes on value
+    if [[ "${#val}" -ge 2 ]]; then
+      if [[ ( "${val:0:1}" == '"' && "${val: -1}" == '"' ) || ( "${val:0:1}" == "'" && "${val: -1}" == "'" ) ]]; then
+        val="${val:1:${#val}-2}"
+      fi
+    fi
+
+    case "${key}" in
+      OHP_SERVER|OHP_SERVER_URL)
+        [[ -z "${SERVER}" ]] && SERVER="${val}"
+        ;;
+      OHP_HOST_ID)
+        [[ -z "${HOST_ID}" ]] && HOST_ID="${val}"
+        ;;
+      OHP_CRED_ID|OHP_CREDENTIAL_ID)
+        [[ -z "${CRED_ID}" ]] && CRED_ID="${val}"
+        ;;
+      OHP_TOKEN|OHP_PROBE_TOKEN)
+        [[ -z "${TOKEN}" ]] && TOKEN="${val}"
+        ;;
+      OHP_INTERVAL)
+        [[ -z "${INTERVAL}" ]] && INTERVAL="${val}"
+        ;;
+    esac
+  done < "${env_file}"
 }
 
 cleanup() {
@@ -185,6 +239,10 @@ main() {
         INTERVAL="${1#*=}"
         shift
         ;;
+      --upgrade-only)
+        UPGRADE_ONLY=1
+        shift
+        ;;
       --no-docker-ro)
         NO_DOCKER_RO=1
         shift
@@ -204,6 +262,21 @@ main() {
         ;;
     esac
   done
+
+  if [[ "${UPGRADE_ONLY}" -eq 1 ]]; then
+    if [[ "${EUID}" -ne 0 ]]; then
+      die "This installer must be run as root (e.g. via sudo bash -s -- ...). / 请使用 root 或 sudo 运行此安装脚本。"
+    fi
+    if [[ ! -r "${PROBE_ENV_PATH}" ]]; then
+      die "--upgrade-only requires an existing readable ${PROBE_ENV_PATH}; run a fresh install with --server/--host-id/--cred-id/--token instead."
+    fi
+    load_existing_probe_env "${PROBE_ENV_PATH}"
+    log_info "Loaded existing configuration from ${PROBE_ENV_PATH} (credentials preserved)."
+  fi
+
+  if [[ -z "${INTERVAL}" ]]; then
+    INTERVAL="15s"
+  fi
 
   local missing=()
   [[ -z "${SERVER}" ]] && missing+=("--server")
@@ -271,6 +344,8 @@ main() {
   # 1. Download and install ohp-probe binary
   local probe_artifact="ohp-probe-linux-${arch}"
   download_binary "${probe_artifact}" "/usr/local/bin/ohp-probe"
+  local probe_version="unknown"
+  probe_version="$(/usr/local/bin/ohp-probe --version </dev/null 2>/dev/null || echo "unknown")"
 
   # 2. Create dedicated non-root system user `ohp-probe` (never in docker group)
   if ! id -u ohp-probe >/dev/null 2>&1; then
@@ -301,9 +376,9 @@ main() {
       printf 'OHP_INTERVAL=%s\n' "${INTERVAL}"
     } > "${env_tmp}"
   )
-  install -m 0640 -o root -g ohp-probe "${env_tmp}" /etc/ohp/probe.env
+  install -m 0640 -o root -g ohp-probe "${env_tmp}" "${PROBE_ENV_PATH}"
   rm -f "${env_tmp}"
-  log_info "Wrote /etc/ohp/probe.env (0640 root:ohp-probe)"
+  log_info "Wrote ${PROBE_ENV_PATH} (0640 root:ohp-probe)"
 
   # 4. Optional read-only Docker Unix socket proxy when Docker is present
   local docker_ro_installed=0
@@ -503,6 +578,7 @@ EOF
   Host ID          : ${HOST_ID}
   Credential ID    : ${CRED_ID}
   Control Plane    : ${SERVER}
+  Binary Version   : ${probe_version}
   Architecture     : linux/${arch}
   Report Interval  : ${INTERVAL}
   ohp-probe        : ${probe_state} (User=ohp-probe, Read-Only, 0 listening ports)
@@ -511,7 +587,7 @@ EOF
 Security Summary / 安全基线:
   - Outbound-only HTTPS/HTTP POST (不监听任何 TCP/UDP 端口)
   - Non-root user \`ohp-probe\` with NoNewPrivileges=true, ProtectSystem=strict, ReadOnlyPaths=/
-  - Token written strictly to /etc/ohp/probe.env (0640 root:ohp-probe), never printed.
+  - Token written strictly to ${PROBE_ENV_PATH} (0640 root:ohp-probe), never printed.
 
 Useful Commands / 常用命令:
   systemctl status ohp-probe --no-pager

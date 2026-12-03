@@ -970,7 +970,7 @@ type RotateCredentialResponse struct {
 
 type HostSSHConfig struct {
 	HostID           string `json:"hostId"`
-	IsLocalHost      bool   `json:"isLocalHost,omitempty"`
+	IsLocalHost      bool   `json:"isLocalHost"`
 	SSHHost          string `json:"sshHost"`
 	SSHPort          int    `json:"sshPort"`
 	SSHUser          string `json:"sshUser"`

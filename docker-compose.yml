@@ -1,0 +1,98 @@
+name: one-host-pilot
+
+services:
+  ohp-postgres:
+    image: postgres:18-alpine
+    container_name: ohp-postgres
+    env_file:
+      - ${OHP_ENV_FILE:-/etc/ohp/docker.env}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ohp}
+      POSTGRES_DB: ${POSTGRES_DB:-ohp}
+    volumes:
+      - ohp-pgdata:/var/lib/postgresql
+    networks:
+      - ohp-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-ohp} -d $${POSTGRES_DB:-ohp}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    restart: unless-stopped
+
+  ohp-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: ohp-api:local
+    container_name: ohp-api
+    env_file:
+      - ${OHP_ENV_FILE:-/etc/ohp/docker.env}
+    environment:
+      OHP_LISTEN_ADDR: 0.0.0.0:18090
+      OHP_PROBE_LISTEN_ADDR: 0.0.0.0:19114
+      OHP_LOCAL_HOST_ID: none
+      OHP_DIST_DIR: /var/lib/ohp/dist
+      OHP_INSTALL_SCRIPT_PATH: /app/deploy/install-probe.sh
+      OHP_MASTER_SSH_KEY_PATH: /etc/ohp/ssh/ohp_ed25519
+      OHP_MASTER_SSH_PUBKEY_PATH: /etc/ohp/ssh/ohp_ed25519.pub
+      OHP_MASTER_SSH_KNOWN_HOSTS: /etc/ohp/ssh/known_hosts
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /etc/ohp/ssh:/etc/ohp/ssh:rw
+    ports:
+      - "127.0.0.1:18090:18090"
+      - "0.0.0.0:19114:19114"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      ohp-postgres:
+        condition: service_healthy
+    networks:
+      - ohp-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18090/api/v1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+
+  ohp-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    image: ohp-web:local
+    container_name: ohp-web
+    ports:
+      - "${OHP_WEB_PORT:-5173}:80"
+    depends_on:
+      ohp-api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ohp-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+networks:
+  ohp-net:
+    driver: bridge
+
+volumes:
+  ohp-pgdata:

@@ -45,9 +45,21 @@ type Config struct {
 	MasterSSHKeyPath      string
 	MasterSSHKnownHosts   string
 	LocalHostID           string
+	DisableLocalExec      bool
 	DefaultProbeServerURL string
 	DistDir               string
 	InstallScriptPath     string
+}
+
+// IsLocalHostDisabled reports whether an OHP_LOCAL_HOST_ID value explicitly
+// disables direct local execution (container mode), e.g. "none", "disabled", or "-".
+func IsLocalHostDisabled(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "none", "disabled", "-":
+		return true
+	default:
+		return false
+	}
 }
 
 // DefaultConfig returns a Config populated with production-safe defaults.
@@ -105,8 +117,15 @@ func LoadConfigFromEnv() (Config, error) {
 	if v := strings.TrimSpace(os.Getenv("OHP_MASTER_SSH_KNOWN_HOSTS")); v != "" {
 		cfg.MasterSSHKnownHosts = v
 	}
-	if v := strings.TrimSpace(os.Getenv("OHP_LOCAL_HOST_ID")); v != "" {
-		cfg.LocalHostID = v
+	if v, ok := os.LookupEnv("OHP_LOCAL_HOST_ID"); ok {
+		trimmed := strings.TrimSpace(v)
+		if IsLocalHostDisabled(trimmed) {
+			cfg.LocalHostID = ""
+			cfg.DisableLocalExec = true
+		} else if trimmed != "" {
+			cfg.LocalHostID = trimmed
+			cfg.DisableLocalExec = false
+		}
 	}
 	if v := strings.TrimSpace(os.Getenv("OHP_DEFAULT_PROBE_SERVER_URL")); v != "" {
 		cfg.DefaultProbeServerURL = v

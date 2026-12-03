@@ -125,7 +125,7 @@ func NewRouterExecutor(localHostID string, local, remote Executor) *RouterExecut
 }
 
 func (r *RouterExecutor) pick(hostID string) Executor {
-	if strings.TrimSpace(hostID) == r.LocalHostID && r.Local != nil {
+	if r.Local != nil && r.LocalHostID != "" && strings.TrimSpace(hostID) == r.LocalHostID {
 		return r.Local
 	}
 	if r.Remote != nil {
@@ -977,7 +977,14 @@ func (e *SSHExecutor) WriteSystemdUnitFile(ctx context.Context, hostID, unit str
 // ============================================================================
 
 func (s *Server) isLocalHost(hostID string) bool {
-	return strings.TrimSpace(hostID) != "" && strings.TrimSpace(hostID) == strings.TrimSpace(s.cfg.LocalHostID)
+	if s.cfg.DisableLocalExec {
+		return false
+	}
+	localID := strings.TrimSpace(s.cfg.LocalHostID)
+	if localID == "" || IsLocalHostDisabled(localID) {
+		return false
+	}
+	return strings.TrimSpace(hostID) == localID
 }
 
 func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {

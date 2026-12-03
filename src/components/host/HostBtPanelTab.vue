@@ -67,9 +67,7 @@ const isTesting = ref(false)
 const testResult = ref<BtTestConnectionResponse | null>(null)
 const formError = ref<string | null>(null)
 
-const isLocalMaster = computed<boolean>(
-  () => hostSshConfig.value?.isLocalHost ?? props.host.id === 'host-ubuntu-main',
-)
+const isLocalMaster = computed<boolean>(() => Boolean(hostSshConfig.value?.isLocalHost))
 
 const remoteHostAddr = computed<string>(() => {
   const candidates = [hostSshConfig.value?.sshHost, props.host.ip]
