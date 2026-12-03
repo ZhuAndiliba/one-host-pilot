@@ -134,7 +134,7 @@ export default defineConfig({
 
     footer: {
       message: 'One-Host Pilot (OH Pilot) · 一台主控统管多台 Linux 服务器的微内核运维面板',
-      copyright: 'MIT License · ZhuAndiliba/one-host-pilot',
+      copyright: '仅限个人学习与非商业自用 · 禁止商用 · ZhuAndiliba/one-host-pilot',
     },
   },
 })

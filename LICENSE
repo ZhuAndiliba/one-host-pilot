@@ -1,0 +1,28 @@
+One-Host Pilot (OH Pilot) Non-Commercial Personal Use License
+Copyright (c) ZhuAndiliba. All rights reserved.
+
+【中文声明】
+1. 个人非商业使用许可
+   允许个人出于学习、研究与个人非商业自用目的，免费下载、部署、运行和修改本软件及其文档，但须在所有副本及衍生修改中完整保留本版权声明与项目原始出处（https://github.com/ZhuAndiliba/one-host-pilot）。
+
+2. 禁止商用
+   未经版权所有者事先书面授权，严禁将本软件（包括但不限于源代码、编译产物、Docker 镜像、文档及衍生作品）用于任何直接或间接的商业用途，包括但不限于：
+   - 对外销售、转售、出租、有偿分发或打包进收费产品；
+   - 面向第三方提供商业化 SaaS / 托管 / 代运维服务；
+   - 企业、公司或其他商业组织用于生产运营或营利性活动；
+   - 去除、隐藏或篡改版权信息与项目署名。
+
+3. 商业授权
+   如需商业使用或企业部署授权，请通过 GitHub 仓库联系版权所有者获取书面许可。
+
+4. 免责声明
+   本软件按“现状（AS IS）”提供，不附带任何明示或暗示的担保（包括但不限于适销性、特定用途适用性及不侵权担保）。在任何情况下，版权所有者均不对因使用或无法使用本软件（含任何运维操作或自动化指令执行）引发的任何直接、间接、附带或后果性损失承担责任。
+
+---
+
+[English Summary]
+Permission is granted solely for personal learning, research, and personal non-commercial self-hosted use, provided that the above copyright notice and attribution (https://github.com/ZhuAndiliba/one-host-pilot) are retained in all copies and derivative works.
+
+Commercial use of any kind (including resale, commercial SaaS/hosting, commercial product integration, or commercial/enterprise production deployment) is strictly prohibited without prior written authorization from the copyright holder.
+
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THIS SOFTWARE.
