@@ -43,9 +43,10 @@ RUN apk add --no-cache openssh-client ca-certificates tzdata curl && \
 
 COPY --from=builder /out/ohpd /usr/local/bin/ohpd
 COPY --from=builder /out/dist/ /var/lib/ohp/dist/
+COPY deploy/docker/api-entrypoint.sh /usr/local/bin/api-entrypoint.sh
 COPY deploy/install-probe.sh /app/deploy/install-probe.sh
 
-RUN chmod 0755 /usr/local/bin/ohpd /app/deploy/install-probe.sh
+RUN chmod 0755 /usr/local/bin/ohpd /usr/local/bin/api-entrypoint.sh /app/deploy/install-probe.sh
 
 WORKDIR /app
 
@@ -54,4 +55,5 @@ EXPOSE 18090 19114
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -fsS http://127.0.0.1:18090/api/v1/health || exit 1
 
+ENTRYPOINT ["/usr/local/bin/api-entrypoint.sh"]
 CMD ["/usr/local/bin/ohpd", "serve"]

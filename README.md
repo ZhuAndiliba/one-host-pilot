@@ -1,140 +1,116 @@
 # OH Pilot · One-Host Pilot
 
-一台主宿主机统管多台 Ubuntu / Debian 服务器的微内核运维面板。
+**一台主控统管多台 Linux 服务器的微内核运维面板。**
 
-| 标识 | 名称 | 说明 |
-| :--- | :--- | :--- |
-| 项目名称 | **One-Host Pilot** | 面向个人与小团队的轻量级多主机运维控制面 |
-| 仓库 / 包名 | `one-host-pilot` | 简称 **`OH Pilot`** |
-| 主控守护进程 | `ohpd` | 规划运行于主宿主机的 Go 单二进制控制面 + PostgreSQL |
-| 被管机探针 | `ohp-probe` | 低权限、零监听端口、纯出站 HTTPS 上报的只读采集探针 |
+4 容器物理隔离 · 非 root 零端口只读探针 · 浏览器交互式 Web SSH · 四层业务拓扑 · 多账号 Cloudflare/阿里云 DNS · 原生独立容器 Claude Code 运维中枢。
 
----
-
-## 核心设计原则
-
-1. **紧凑卡片总览与异常直达**
-   - 首页默认以高信息密度紧凑卡片一屏扫过多台主机（吸收哪吒探针的巡检密度优势，但协议、模型与后端完全独立实现）。
-   - 每条异常胶囊携带目标对象定位信息，点击直达对应单机的挂载点、容器、systemd 单元或 Nginx 站点并自动高亮。
-2. **四层业务拓扑：`项目 → 服务 → 部署实例 → 服务器`**
-   - 原生支持跨机、跨运行时混布（同一服务可同时包含 Docker 容器实例与 systemd 进程实例）。
-   - **实例运行状态与入口检查分离**：单实例退出不等于整体不可用，入口 HTTP 200 也不掩盖冗余降级。
-   - **同名进程不自动归并**：多台机器上的同名 `node` / `worker` 进程独立列示于未归属进程列表，避免误判集群关系。
-3. **注册域台账 vs 主机名入口观测分离**
-   - `RegisteredDomain` 管理根域名、注册商、到期时间与自动续费状态；`HostnameEndpoint` 管理具体 FQDN 的 DNS 解析、TLS 证书与 HTTP 探测。
-   - 明确区分 **DNS 正确 ≠ 站点正常** 与 **单点观测 ≠ 全网生效**，并维持「域名入口 ↔ 业务服务 ↔ 主机 Nginx」三方互跳闭环。
-4. **探针采样三大语义铁律**
-   - **缺测 ≠ 0%**：无权限或采集失败的指标保持 `null`，界面显示 `缺测` / `—`，绝不以 `0%` 冒充低负载。
-   - **重复旧样本 ≠ 新采样**：区分最近收到心跳时间（`lastSampleAt`）与样本内容实质变更时间（`lastSampleChangedAt`），停滞上报标记为 `stale` 旧样本。
-   - **断联 ≠ 故障恢复**：节点探针失联后冻结最后快照并保留全部未确认异常，绝不自动清空告警。
-5. **微内核 + 内置可开关插件**
-   - 不可关闭的微内核收敛主机身份、探针连接、权限边界、高危二次确认闸门、操作审计流水与默认主题引擎。
-   - 所有扩展能力与主题皮肤均作为随 `ohpd` 统一发行的内置插件（不设插件商店）：停用即撤入口、旧链接优雅降级提示、**绝不删数据、绝不停宿主机服务**。
-6. **主控侧只读 Claude 排查与防串台**
-   - Claude 仅运行于主控 `ohpd` 侧的严格只读模式，不注册任何写工具或 Shell 工具，识别执行类意图自动触发只读护栏并记录审计。
-   - 每个排查会话在创建时冻结作用域（全局 / 主机 / 服务 / 域名），跨页恢复历史会话绝不串台，且回复支持可点击溯源跳转。
+- **官方文档与官网**：[https://zhuandiliba.github.io/one-host-pilot/](https://zhuandiliba.github.io/one-host-pilot/)
+- **在线互动 Demo（免部署体验）**：[https://zhuandiliba.github.io/one-host-pilot/demo/](https://zhuandiliba.github.io/one-host-pilot/demo/)
+- **快速开始指南**：[https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)
 
 ---
 
-## 主题与内置插件
+## 核心特性
 
-### 双层主题架构
-- **默认内核主题（`shadcn/ui`）**：基于 Neutral / Zinc 极简工程风，内置日间 / 夜间 / 跟随系统三态切换，不可移除，作为外观插件停用后的默认回退基线。
-- **内置外观主题插件（`looseleaf-theme`）**：Looseleaf 纸墨手绘外观层（确定性双笔 SVG 墨线、活页点阵纸面、装订边与斜纹排线进度条），**默认关闭**，可在侧栏或插件中心一键热切换并记入审计日志。
-
-### 8 个内置运维功能插件
-
-| 插件 ID | 名称 | 类别 | 默认状态 | 主要扩展点 |
-| :--- | :--- | :--- | :--- | :--- |
-| `monitoring` | 监控与磁盘 | 可观测性 | 启用 | 首页读数摘要、单机「监控与磁盘」（去重真实挂载点） |
-| `systemd` | systemd 服务 | 运行时 | 启用 | 首页异常单元胶囊、单机「systemd」与受控重载/重启 |
-| `docker` | Docker 容器 | 运行时 | 启用 | 首页容器异常胶囊、单机「Docker」与受控重启 |
-| `network` | 网络与防火墙 | 网络与边缘 | 启用 | 单机「网络与防火墙」（监听端口暴露面 + UFW/nftables） |
-| `nginx` | Nginx 站点 | 网络与边缘 | 启用 | 首页 5xx / 证书临期胶囊、单机「Nginx」与配置校验重载 |
-| `domains` | 域名资产 | 网络与边缘 | 启用 | 左侧一级导航「域名资产」（注册域台账 + 入口观测） |
-| `ssh` | SSH 与公钥 | 安全基线 | 启用 | 单机「SSH 与公钥」（授权公钥增删与 sshd/fail2ban 策略） |
-| `claude` | Claude 只读排查 | 辅助排查 | 启用 | 全局右侧排查抽屉与各页面上下文一键唤起 |
-
----
-
-## 技术栈
-
-- **当前前端原型**：Vue 3.5 · TypeScript 5.8 · Vite 6 · Bun · shadcn-vue (`reka-ui`) · Tailwind CSS v4 · Lucide Vue Icons · IBM Plex Mono
-- **后端真机规划**：Go 单二进制主控 `ohpd` · PostgreSQL 16 · 低权限纯出站只读探针 `ohp-probe`
+- **微内核 + 10 个内置可开关插件**
+  主机身份、探针鉴权、高危操作二次确认闸门、操作审计流水与原生 **Claude AI** 收敛于系统核心；`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`domains`、`looseleaf-theme` 均支持在线热开关——停用仅隐藏入口并返回 `403 plugin_disabled`，**绝不删数据、绝不停宿主机服务**。
+- **4 容器物理隔离 + 读写双链路分离**
+  - **只读采集**：被管机运行非 root `ohp-probe`（+ 可选只读 `ohp-docker-ro-proxy`），**零监听端口**、纯出站 15s 上报至主控 `:19114`（`:19114` 仅开放探针上报与安装分发，所有管理/AI/MCP 路由恒返回 `404`）。
+  - **受控写操作与 Web SSH**：所有主动操作与 `@xterm/xterm` 网页终端均经由 `ohp-api` 使用主控专用 Ed25519 SSH 密钥 + `known_hosts` TOFU 校验执行并写入只追加审计表。
+- **高密度巡检与全链路单机治理**
+  4 个一级导航（`服务器总览`、`服务总览`、`域名资产`、`插件与设置`）；首页异常胶囊点击直达目标挂载点/容器/服务并高亮；单机详情提供可折叠分组导航，覆盖去重真实磁盘、进程端口归属、Docker Compose 编辑回滚、systemd、Nginx、UFW、SSH 公钥、Web SSH 与按机宝塔桥接。
+- **四层业务拓扑与多账号域名资产**
+  按「项目 → 服务 → 部署实例 → 服务器」支持跨机、跨运行时混布，同名进程绝不盲目归并；支持同时托管多个 **Cloudflare** 与 **阿里云** DNS 账号、权威 NS 委托校验、在线解析记录编辑，以及「域名 ↔ 服务 ↔ Nginx」互跳闭环。
+- **原生 Claude AI 运维中枢（独立 `ohp-claude` 容器）**
+  - **双引擎**：官方 `@anthropic-ai/claude-code` 独立容器（支持原生 `--resume` 持久化与 `/compact` 上下文压缩）+ Go 轻量直连 API（`direct-api`）。
+  - **强隔离**：`ohp-claude` 零宿主机端口、非 root `uid=1000`、`CapDrop: ALL`，无 SSH 私钥/无 `docker.sock`/无 DB 与管理密钥，仅凭短生命周期 `X-OHP-Run-Token` 调用 `POST /api/v1/mcp`。
+  - **可控与透明**：中转站 Base URL + 实时拉取 `/v1/models`、5 档星光思考滑块（`off`/`low`/`medium`/`high`/`max`）、主机 4 档权限（`disabled`/`read_only`/`confirm_write`/`full_access`）+ 临时调试窗口 + 全局急停开关、实时悬浮终端直播（PiP）、Diff 审批流与标准外部 MCP 客户端接入。
+- **三条语义铁律**
+  1. **缺测 ≠ 0%**：采集缺失或无权限保持 `null`，界面显式显示「缺测」/ `—`。
+  2. **重复旧样本 ≠ 新采样**：`120s` 无实质变更标记 `stale`。
+  3. **断联 ≠ 故障恢复**：`180s` 失联转入 `disconnected`，冻结快照、保留历史异常并拦截全部写操作（`409`）+ 记入审计。
 
 ---
 
-## 目录结构
+## 30 秒快速上手（免克隆源码）
 
-```text
-one-host-pilot/
-├── docs/
-│   └── prototype-design.md          # 产品、领域模型与架构设计文档
-├── index.html                       # 入口与首屏零闪烁主题初始化脚本
-├── package.json
-├── src/
-│   ├── main.ts                      # 应用入口
-│   ├── App.vue
-│   ├── router/index.ts              # 路由表与动态页面标题
-│   ├── types/domain.ts              # 核心领域模型 TypeScript 定义
-│   ├── data/mockDataset.ts          # 7 台多区域主机、业务拓扑、域名与探针边界用例
-│   ├── stores/
-│   │   ├── ops.ts                   # 主机/服务/域名状态、内核二次确认闸门与审计流水
-│   │   ├── plugins.ts               # 微内核内置插件注册与开关持久化
-│   │   ├── theme.ts                 # 明暗三态与 shadcn/Looseleaf 外观层联动
-│   │   └── claude.ts                # 作用域隔离的只读排查会话与只读护栏
-│   ├── views/
-│   │   ├── ServersOverviewView.vue  # 服务器总览（默认首页）
-│   │   ├── HostDetailView.vue       # 单机详情（按启用插件装配页签）
-│   │   ├── ServicesView.vue         # 项目 → 服务 → 部署实例拓扑与未归并进程
-│   │   ├── DomainsView.vue          # 注册域台账与主机名入口观测
-│   │   └── PluginsView.vue          # 微内核能力、插件开关与全局审计流水
-│   ├── components/
-│   │   ├── layout/AppShell.vue      # 响应式三栏/双栏/移动端抽屉壳层
-│   │   ├── kernel/                  # 内核确认弹框与插件停用受控降级页
-│   │   ├── claude/                  # 只读排查抽屉与防串台提示
-│   │   ├── host/                    # 单机各插件页签组件
-│   │   ├── services/                # 服务详情与未归并同名进程组件
-│   │   ├── domains/                 # 注册域与主机名入口详情组件
-│   │   ├── looseleaf/               # Looseleaf 确定性 SVG 墨线与读数组件
-│   │   └── ui/                      # shadcn-vue 基础原语组件
-│   ├── lib/                         # 确定性手绘路径算法 (ink.ts) 与样式工具
-│   └── styles/                      # shadcn 默认主题与 Looseleaf 纸墨主题 Token
-└── vite.config.ts
-```
+前提：主控 Linux 服务器（`amd64` / `arm64`）已安装 Docker Engine 与 Docker Compose v2。
 
----
-
-## 快速开始
-
-确保本地已安装 [Bun](https://bun.sh/)（或 Node.js 20+）：
+### 方式一：一键脚本部署（推荐）
 
 ```bash
-# 安装依赖
+curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash
+```
+
+支持按需传参（如指定端口、安装目录与对外探针上报地址）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash -s -- \
+  --dir /opt/one-host-pilot \
+  --port 5173 \
+  --probe-url http://203.0.113.10:19114
+```
+
+脚本会自动下载 `deploy/docker/docker-compose.ghcr.yml`、以 `0600` 权限生成随机 `.env`（已有 `.env` 绝不覆盖），拉取 GHCR 预构建镜像并启动 4 容器；首次启动时 `ohp-api` 会自动生成主控专用 Ed25519 SSH 密钥与 `known_hosts`。
+
+### 方式二：纯 GHCR 镜像 3 步启动
+
+```bash
+# 1. 下载 GHCR 编排文件与环境变量模板
+mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
+curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env
+chmod 600 .env
+
+# 2. 编辑 .env，替换为强随机 POSTGRES_PASSWORD / OHP_SECRET_KEY / OHP_ADMIN_KEY / OHP_CLAUDE_RUNNER_SECRET
+nano .env
+
+# 3. 拉取预构建镜像并启动
+docker compose --env-file .env pull && docker compose --env-file .env up -d
+```
+
+启动后访问 `http://your-master-ip:5173`，输入 `.env` 中的 `OHP_ADMIN_KEY` 即可登录。更多细节（含宿主机自身 `host.docker.internal` 接入、Nginx/Caddy HTTPS 反代与备份升级）请查阅 [官方文档](https://zhuandiliba.github.io/one-host-pilot/)。
+
+---
+
+## 4 容器架构一览
+
+| 容器 | 镜像 | 宿主机端口 | 持久化卷 | 职责与安全边界 |
+| :--- | :--- | :--- | :--- | :--- |
+| `ohp-postgres` | `postgres:18-alpine` | **无**（仅 `ohp-net:5432`） | `ohp-pgdata` | 状态、加密凭据与只追加审计数据库 |
+| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`<br>`0.0.0.0:19114` | `ohp-ssh` | Go 控制面（`OHP_LOCAL_HOST_ID=none`），`:19114` 仅开放探针上报与 `amd64`/`arm64` 安装分发 |
+| `ohp-web` | `ghcr.io/zhuandiliba/one-host-pilot-web:latest` | `${OHP_WEB_PORT:-5173}:80` | 无（只读根文件系统） | Nginx 静态前端 + `/api` 反代（含 WebSocket 与 SSE 零缓冲代理） |
+| `ohp-claude` | `ghcr.io/zhuandiliba/one-host-pilot-claude:latest` | **无**（仅 `ohp-net:18095`） | `ohp-claude-data` | 官方 `@anthropic-ai/claude-code` 非 root 隔离容器，无 SSH 密钥/DB 密钥 |
+
+---
+
+## 本地开发与源码构建
+
+```bash
+# 源码构建 4 容器（需先准备 /etc/ohp/docker.env 与 /etc/ohp/ssh）
+docker compose --env-file /etc/ohp/docker.env up -d --build
+
+# 前端开发与校验（需要 Bun）
 bun install
-
-# 启动本地开发服务器
 bun run dev
+bun run typecheck && bun run build
 
-# 类型检查
-bun run typecheck
+# 后端单元测试（需要 Go 1.24+）
+cd backend && go vet ./... && go test -race -count=1 ./...
 
-# 生产构建（含 vue-tsc 校验）
-bun run build
+# 本地预览 VitePress 文档站
+cd site && bun install && bun run dev
 ```
 
 ---
 
-## 真机开发路线图
+## 文档索引
 
-- [x] **阶段 1 · 前端交互原型**：完成 7 节点高密度巡检、探针三大语义铁律、跨机业务拓扑、域名双层台账、9 个内置插件热开关、双主题系统与 Claude 作用域隔离模拟。
-- [ ] **阶段 2 · Go `ohpd` + PostgreSQL 内核**：实现主机注册、每机独立高熵凭据哈希鉴权、采样鲜度状态机、受控变更确认接口与只追加审计表。
-- [ ] **阶段 3 · `ohp-probe` 只读上报**：实现非 root、零监听端口的纯出站 HTTPS 探针，内置 `/proc/self/mountinfo` 真实挂载去重与虚拟网卡过滤。
-- [ ] **阶段 4 · 前端去 Mock 接入**：将 `useOpsStore()` / `usePluginStore()` 切换至 `ohpd` REST + SSE 实时数据流。
-- [ ] **阶段 5 · 主控侧 Claude 只读接入**：在 `ohpd` 侧实现脱敏只读 `ContextAssembler`、会话持久化与 SSE 流式排查（零写工具边界）。
-
----
-
-## 关联文档
-
-- [产品与系统架构设计文档 (`docs/prototype-design.md`)](./docs/prototype-design.md)
+- [项目概览与架构](https://zhuandiliba.github.io/one-host-pilot/guide/introduction.html)
+- [快速开始](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)
+- [Docker 架构与反向代理](https://zhuandiliba.github.io/one-host-pilot/guide/docker-architecture.html)
+- [接入宿主机与远端节点](https://zhuandiliba.github.io/one-host-pilot/guide/onboarding-hosts.html)
+- [单机日常运维与插件](https://zhuandiliba.github.io/one-host-pilot/guide/host-operations.html)
+- [服务拓扑与域名资产](https://zhuandiliba.github.io/one-host-pilot/guide/services-and-domains.html)
+- [原生 Claude AI 运维中枢](https://zhuandiliba.github.io/one-host-pilot/guide/claude-ai.html)
+- [安全模型、备份与排错](https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html)

@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:demo": "VITE_DEMO_MODE=true vite",
     "build": "vue-tsc --noEmit && vite build",
+    "build:demo": "VITE_DEMO_MODE=true VITE_BASE=/one-host-pilot/demo/ vite build --outDir site/.vitepress/dist/demo",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
     "typecheck:tsc": "tsc --noEmit"

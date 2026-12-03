@@ -1,0 +1,4598 @@
+import { ApiError, type RequestJsonOptions } from './http'
+import type { ApiHostDetailBundle, ApiPluginConfig, HostActionRequest } from './api'
+import type {
+  AuditLogEntry,
+  BtPanelOverview,
+  BusinessService,
+  ComposeFileResponse,
+  DNSProviderAccountDTO,
+  DNSRecord,
+  DockerInspectSummary,
+  DockerLogsResponse,
+  HostCredentialSummary,
+  HostProcessDetail,
+  HostSSHConfig,
+  HostnameEndpoint,
+  KernelInfoResponse,
+  NetworkLiveResponse,
+  PluginId,
+  PluginSettingsDTO,
+  Project,
+  RegisteredDomain,
+  ServerNode,
+  SystemdUnit,
+  TerminalPreflightResponse,
+  UnmappedHostProcess,
+} from '@/types/domain'
+import {
+  CLAUDE_DEFAULTS,
+  type ClaudeApprovalDTO,
+  type ClaudeConfigDTO,
+  type ClaudeHostPolicyDTO,
+  type ClaudeMessageDTO,
+  type ClaudePermissionTier,
+  type ClaudeRuntimeMode,
+  type ClaudeSessionDetailDTO,
+  type ClaudeSessionSummaryDTO,
+  type ClaudeSseEvent,
+  type ClaudeThinkingEffort,
+  type ClaudeToolCallRecord,
+  type CleanupClaudeSessionsRequest,
+  type CompactClaudeSessionResponse,
+  type CreateClaudeSessionRequest,
+  type SendClaudeMessageRequest,
+  type UpdateClaudeConfigRequest,
+  type UpdateClaudeHostPolicyRequest,
+  type UpdateClaudeSessionRequest,
+} from '@/types/claude'
+
+/* ============================================================================
+ * Pure-Static Interactive Demo Engine (VITE_DEMO_MODE=true ONLY)
+ * Strictly 100% synthetic RFC 5737 data — ZERO real IPs, domains, or secrets.
+ * ========================================================================== */
+
+const DEMO_ACTOR = 'demo-admin'
+const DEMO_MASTER_PUBKEY =
+  'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoMasterKeyExampleOnlyNotARealKey0001 ohp-demo-master'
+
+interface DemoState {
+  hosts: ServerNode[]
+  hostDetails: Record<string, ApiHostDetailBundle>
+  btOverviews: Record<string, BtPanelOverview>
+  sshConfigs: Record<string, HostSSHConfig>
+  credentials: Record<string, HostCredentialSummary[]>
+  projects: Project[]
+  services: BusinessService[]
+  unmappedProcesses: UnmappedHostProcess[]
+  domains: RegisteredDomain[]
+  endpoints: HostnameEndpoint[]
+  dnsAccounts: DNSProviderAccountDTO[]
+  dnsRecordsByDomain: Record<string, DNSRecord[]>
+  plugins: ApiPluginConfig[]
+  pluginSettings: Record<string, PluginSettingsDTO>
+  auditLogs: AuditLogEntry[]
+  claudeConfig: ClaudeConfigDTO
+  claudePolicies: Record<string, ClaudeHostPolicyDTO>
+  claudeSessions: Record<string, ClaudeSessionDetailDTO>
+  composeFiles: Record<string, string>
+  systemdUnitFiles: Record<string, string>
+}
+
+interface ApprovalWaiter {
+  resolve: (decision: 'approve' | 'reject' | 'cancelled') => void
+  approval: ClaudeApprovalDTO
+}
+
+const activeApprovalWaiters = new Map<string, ApprovalWaiter>()
+const activeRunCancelers = new Map<string, () => void>()
+
+let seqCounter = 1
+
+function nextId(prefix: string): string {
+  seqCounter += 1
+  return `${prefix}-demo-${seqCounter.toString(36)}`
+}
+
+function nowIso(offsetSec = 0): string {
+  return new Date(Date.now() + offsetSec * 1000).toISOString()
+}
+
+function buildSampleHistory(
+  baseCpu: number,
+  baseMem: number,
+  baseRx: number,
+  baseTx: number,
+  disconnected = false,
+) {
+  const pts = []
+  const count = 24
+  const endOffset = disconnected ? -1640 : 0
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const wave = Math.sin(i * 0.65)
+    const drift = Math.cos(i * 0.4)
+    pts.push({
+      at: nowIso(endOffset - i * 30),
+      cpuPct: Number(Math.max(4, Math.min(96, baseCpu + wave * 6.5)).toFixed(1)),
+      memPct: Number(Math.max(15, Math.min(95, baseMem + drift * 2.2)).toFixed(1)),
+      netRxMbps: Number(Math.max(0.4, baseRx + wave * 4.1).toFixed(1)),
+      netTxMbps: Number(Math.max(0.4, baseTx + drift * 5.3).toFixed(1)),
+      isRepeated: disconnected && i < 3,
+    })
+  }
+  return pts
+}
+
+function createInitialDemoState(): DemoState {
+  const tsNow = nowIso()
+  const tsRecent = nowIso(-180)
+  const tsOld = nowIso(-1640)
+
+  const hosts: ServerNode[] = [
+    {
+      id: 'host-hk-edge-01',
+      name: 'hk-edge-01',
+      hostname: 'hk-edge-01.ops-demo.dev',
+      region: '中国香港 · HKG',
+      provider: 'Demo Cloud Edge',
+      os: 'Ubuntu 24.04 LTS (aarch64)',
+      kernel: '6.8.0-49-generic',
+      ip: '203.0.113.10',
+      role: '边缘网关 / 反代 / 宝塔演示',
+      probeStatus: 'online',
+      lastSampleAt: nowIso(-4),
+      lastSampleChangedAt: nowIso(-4),
+      isRepeatedSample: false,
+      sampleAgeSec: 4,
+      probeVersion: 'ohp-probe 0.12.0',
+      credentialId: 'cred-hk-edge-01-ed25519',
+      hostedProjectIds: ['proj-ops-demo', 'proj-media-pipe'],
+      metrics: {
+        cpuPct: 24.6,
+        memUsedGb: 3.4,
+        memTotalGb: 8,
+        load1: 0.42,
+        diskMaxPct: 48.2,
+        netRxMbps: 34.8,
+        netTxMbps: 52.1,
+        uptimeDays: 63,
+      },
+      anomalies: [],
+    },
+    {
+      id: 'host-sg-app-01',
+      name: 'sg-app-01',
+      hostname: 'sg-app-01.ops-demo.dev',
+      region: '新加坡 · SIN',
+      provider: 'Demo Cloud Compute',
+      os: 'Debian 12 (x86_64)',
+      kernel: '6.1.0-28-amd64',
+      ip: '198.51.100.24',
+      role: '核心应用 / 异步计费工作节点',
+      probeStatus: 'online',
+      lastSampleAt: nowIso(-6),
+      lastSampleChangedAt: nowIso(-6),
+      isRepeatedSample: false,
+      sampleAgeSec: 6,
+      probeVersion: 'ohp-probe 0.12.0',
+      credentialId: 'cred-sg-app-01-ed25519',
+      hostedProjectIds: ['proj-ops-demo', 'proj-media-pipe'],
+      metrics: {
+        cpuPct: 54.2,
+        memUsedGb: 10.4,
+        memTotalGb: 16,
+        load1: 1.86,
+        diskMaxPct: 88.4,
+        netRxMbps: 22.4,
+        netTxMbps: 19.7,
+        uptimeDays: 41,
+      },
+      anomalies: [
+        {
+          id: 'anom-sg-disk-data',
+          severity: 'warning',
+          title: '/data 磁盘使用率 88.4%',
+          brief: '数据盘 /dev/vdb1 仅剩 23.2 GB 可用空间，归档日志与临时导出持续增长。',
+          pluginId: 'monitoring',
+          targetTab: 'monitoring',
+          targetObjectId: 'disk-sg-data',
+          targetLabel: '/data',
+          detectedAt: nowIso(-2100),
+          acknowledged: false,
+        },
+        {
+          id: 'anom-sg-billing-exited',
+          severity: 'critical',
+          title: '容器 billing-worker 已退出 (Exit 137)',
+          brief: '账单结算容器触发 OOMKilled (Exit 137)，可点击直达 Docker 页签或在 Claude 中发起写前审批重启。',
+          pluginId: 'docker',
+          targetTab: 'docker',
+          targetObjectId: 'ctr-sg-billing-worker',
+          targetLabel: 'billing-worker',
+          detectedAt: nowIso(-840),
+          acknowledged: false,
+        },
+      ],
+    },
+    {
+      id: 'host-tokyo-db-01',
+      name: 'tokyo-db-01',
+      hostname: 'tokyo-db-01.ops-demo.dev',
+      region: '日本东京 · NRT',
+      provider: 'Demo BareMetal',
+      os: 'Ubuntu 22.04 LTS (x86_64)',
+      kernel: '5.15.0-130-generic',
+      ip: '192.0.2.88',
+      role: '主数据库 / WAL 归档节点',
+      probeStatus: 'disconnected',
+      lastSampleAt: tsOld,
+      lastSampleChangedAt: tsOld,
+      isRepeatedSample: true,
+      sampleAgeSec: 1640,
+      probeVersion: 'ohp-probe 0.12.0',
+      credentialId: 'cred-tokyo-db-01-ed25519',
+      hostedProjectIds: ['proj-ops-demo'],
+      metrics: {
+        cpuPct: 38.9,
+        memUsedGb: 12.1,
+        memTotalGb: 16,
+        load1: 1.44,
+        diskMaxPct: 71.5,
+        netRxMbps: 11.2,
+        netTxMbps: 8.6,
+        uptimeDays: 118,
+      },
+      anomalies: [
+        {
+          id: 'anom-tyo-pg-wal',
+          severity: 'warning',
+          title: '断联前残留：postgresql@16 复制槽延迟告警',
+          brief: '探针断联前检测到 WAL 复制延迟超过 120s；按语义铁律，断联绝不视为故障恢复，写操作已冻结。',
+          pluginId: 'systemd',
+          targetTab: 'systemd',
+          targetObjectId: 'unit-tyo-pg',
+          targetLabel: 'postgresql@16.service',
+          detectedAt: nowIso(-2400),
+          acknowledged: false,
+          persistedBeforeDisconnect: true,
+        },
+      ],
+      probeNote: '探针已断联 27 分钟，当前展示最后一次有效快照并拦截所有写操作（HTTP 409）。',
+    },
+  ]
+
+  const hostDetails: Record<string, ApiHostDetailBundle> = {
+    'host-hk-edge-01': {
+      hostId: 'host-hk-edge-01',
+      sampleHistory: buildSampleHistory(24.6, 42.5, 34.8, 52.1),
+      disks: [
+        {
+          id: 'disk-hk-root',
+          mountPoint: '/',
+          device: '/dev/vda1',
+          fsType: 'ext4',
+          usedGb: 38.6,
+          totalGb: 80,
+          usedPct: 48.2,
+          inodePct: 19.4,
+          isDeduplicatedRealMount: true,
+        },
+        {
+          id: 'disk-hk-docker',
+          mountPoint: '/var/lib/docker',
+          device: '/dev/vdb1',
+          fsType: 'ext4',
+          usedGb: 49.2,
+          totalGb: 120,
+          usedPct: 41.0,
+          inodePct: 14.2,
+          isDeduplicatedRealMount: true,
+        },
+      ],
+      dockerContainers: [
+        {
+          id: 'ctr-hk-edge-nginx',
+          name: 'edge-nginx',
+          image: 'nginx:1.27-alpine',
+          composeProject: 'ops-edge',
+          composeService: 'edge-nginx',
+          composeWorkdir: '/opt/ops-edge',
+          state: 'running',
+          health: 'healthy',
+          ports: ['0.0.0.0:80->80/tcp', '0.0.0.0:443->443/tcp'],
+          cpuPct: 3.2,
+          memMb: 64,
+          restarts: 0,
+          startedAt: nowIso(-86400 * 18),
+          recentLogs: [
+            '2026/12/03 10:12:04 [notice] 1#1: start worker processes',
+            '203.0.113.42 - "GET /api/v1/health HTTP/2.0" 200 68 "ops-demo.dev" 2ms',
+            '198.51.100.9 - "GET / HTTP/2.0" 200 4120 "ops-demo.dev" 4ms',
+          ],
+          linkedServiceId: 'svc-edge-gateway',
+        },
+        {
+          id: 'ctr-hk-demo-api',
+          name: 'ohp-demo-api',
+          image: 'ghcr.io/ops-demo/core-api:v2.4.1',
+          composeProject: 'ops-edge',
+          composeService: 'core-api',
+          composeWorkdir: '/opt/ops-edge',
+          state: 'running',
+          health: 'healthy',
+          ports: ['127.0.0.1:8080->8080/tcp'],
+          cpuPct: 11.4,
+          memMb: 428,
+          restarts: 0,
+          startedAt: nowIso(-86400 * 12),
+          recentLogs: [
+            'level=info msg="core-api listening" addr=127.0.0.1:8080 version=v2.4.1',
+            'level=info msg="health check ok" db=ok redis=ok latency_ms=3',
+          ],
+          linkedServiceId: 'svc-core-api',
+        },
+        {
+          id: 'ctr-hk-redis-cache',
+          name: 'redis-cache',
+          image: 'redis:7.4-alpine',
+          composeProject: 'ops-edge',
+          composeService: 'redis-cache',
+          composeWorkdir: '/opt/ops-edge',
+          state: 'running',
+          health: 'healthy',
+          ports: ['127.0.0.1:6379->6379/tcp'],
+          cpuPct: 1.8,
+          memMb: 196,
+          restarts: 0,
+          startedAt: nowIso(-86400 * 30),
+          recentLogs: [
+            '1:M 03 Dec 2026 09:00:00.120 * Background saving terminated with success',
+            '1:M 03 Dec 2026 10:00:00.112 * 100 changes in 300 seconds. Saving...',
+          ],
+          linkedServiceId: 'svc-core-api',
+        },
+      ],
+      systemdUnits: [
+        {
+          id: 'unit-hk-nginx',
+          name: 'nginx.service',
+          description: 'A high performance web server and a reverse proxy server',
+          activeState: 'active',
+          subState: 'running',
+          enabled: true,
+          pid: 1124,
+          memoryMb: 58.4,
+          since: nowIso(-86400 * 42),
+          recentLogs: [
+            'Dec 03 08:15:10 hk-edge-01 systemd[1]: Reloaded nginx.service.',
+            'Dec 03 08:15:10 hk-edge-01 nginx[1124]: configuration file /etc/nginx/nginx.conf test is successful',
+          ],
+          linkedServiceId: 'svc-edge-gateway',
+        },
+        {
+          id: 'unit-hk-docker',
+          name: 'docker.service',
+          description: 'Docker Application Container Engine',
+          activeState: 'active',
+          subState: 'running',
+          enabled: true,
+          pid: 942,
+          memoryMb: 142.0,
+          since: nowIso(-86400 * 63),
+          recentLogs: ['Dec 03 06:00:01 hk-edge-01 dockerd[942]: container health checks all passing'],
+        },
+        {
+          id: 'unit-hk-probe',
+          name: 'ohp-probe.service',
+          description: 'One-Host Pilot Read-Only Telemetry Probe',
+          activeState: 'active',
+          subState: 'running',
+          enabled: true,
+          pid: 1480,
+          memoryMb: 18.2,
+          since: nowIso(-86400 * 19),
+          recentLogs: ['Dec 03 10:15:00 hk-edge-01 ohp-probe[1480]: snapshot pushed ok (200, 14ms)'],
+        },
+      ],
+      nginxSites: [
+        {
+          id: 'nginx-hk-web',
+          name: 'ops-demo.dev',
+          serverNames: ['ops-demo.dev', 'www.ops-demo.dev'],
+          listenPorts: [80, 443],
+          rootOrUpstream: 'http://127.0.0.1:3000',
+          status: 'ok',
+          configPath: '/etc/nginx/sites-enabled/ops-demo.dev.conf',
+          tlsCertDomain: 'ops-demo.dev',
+          tlsDaysLeft: 68,
+          httpCheckCode: 200,
+          linkedServiceId: 'svc-edge-gateway',
+          linkedEndpointIds: ['ep-ops-web'],
+          configExcerpt: `server {
+  listen 443 ssl http2;
+  server_name ops-demo.dev www.ops-demo.dev;
+  location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+  }
+}`,
+        },
+        {
+          id: 'nginx-hk-api',
+          name: 'api.ops-demo.dev',
+          serverNames: ['api.ops-demo.dev'],
+          listenPorts: [443],
+          rootOrUpstream: 'http://127.0.0.1:8080',
+          status: 'ok',
+          configPath: '/etc/nginx/sites-enabled/api.ops-demo.dev.conf',
+          tlsCertDomain: 'api.ops-demo.dev',
+          tlsDaysLeft: 68,
+          httpCheckCode: 200,
+          linkedServiceId: 'svc-core-api',
+          linkedEndpointIds: ['ep-ops-api'],
+          configExcerpt: `server {
+  listen 443 ssl http2;
+  server_name api.ops-demo.dev;
+  location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_read_timeout 60s;
+  }
+}`,
+        },
+      ],
+      listeningPorts: [
+        {
+          id: 'port-hk-22',
+          proto: 'tcp',
+          bindAddr: '0.0.0.0',
+          port: 22,
+          processName: 'sshd',
+          pid: 712,
+          user: 'root',
+          systemdUnit: 'ssh.service',
+          exposure: 'public',
+          firewallAction: 'limit',
+        },
+        {
+          id: 'port-hk-80',
+          proto: 'tcp',
+          bindAddr: '0.0.0.0',
+          port: 80,
+          processName: 'nginx',
+          pid: 1124,
+          user: 'www-data',
+          containerName: 'edge-nginx',
+          systemdUnit: 'nginx.service',
+          exposure: 'public',
+          firewallAction: 'allow',
+        },
+        {
+          id: 'port-hk-443',
+          proto: 'tcp',
+          bindAddr: '0.0.0.0',
+          port: 443,
+          processName: 'nginx',
+          pid: 1124,
+          user: 'www-data',
+          containerName: 'edge-nginx',
+          systemdUnit: 'nginx.service',
+          exposure: 'public',
+          firewallAction: 'allow',
+        },
+        {
+          id: 'port-hk-8080',
+          proto: 'tcp',
+          bindAddr: '127.0.0.1',
+          port: 8080,
+          processName: 'ohp-demo-api',
+          pid: 2310,
+          user: 'app',
+          containerName: 'ohp-demo-api',
+          exposure: 'loopback',
+          firewallAction: 'deny',
+        },
+        {
+          id: 'port-hk-6379',
+          proto: 'tcp',
+          bindAddr: '127.0.0.1',
+          port: 6379,
+          processName: 'redis-server',
+          pid: 2490,
+          user: 'redis',
+          containerName: 'redis-cache',
+          exposure: 'loopback',
+          firewallAction: 'deny',
+        },
+      ],
+      firewallRules: [
+        {
+          id: 'fw-hk-1',
+          engine: 'ufw',
+          direction: 'in',
+          portProto: '22/tcp',
+          source: 'Anywhere',
+          action: 'limit',
+          comment: 'SSH 速率限制',
+          enabled: true,
+        },
+        {
+          id: 'fw-hk-2',
+          engine: 'ufw',
+          direction: 'in',
+          portProto: '80/tcp',
+          source: 'Anywhere',
+          action: 'allow',
+          comment: 'HTTP ACME / 重定向',
+          enabled: true,
+        },
+        {
+          id: 'fw-hk-3',
+          engine: 'ufw',
+          direction: 'in',
+          portProto: '443/tcp',
+          source: 'Anywhere',
+          action: 'allow',
+          comment: 'HTTPS 边缘网关入口',
+          enabled: true,
+        },
+        {
+          id: 'fw-hk-4',
+          engine: 'ufw',
+          direction: 'in',
+          portProto: '8080/tcp',
+          source: 'Anywhere',
+          action: 'deny',
+          comment: '禁止外部直连后端 API',
+          enabled: true,
+        },
+      ],
+      sshKeys: [
+        {
+          id: 'sshk-hk-1',
+          label: 'ohp-demo-master',
+          fingerprint: 'SHA256:DemoMasterKey01ExampleFingerprintAAAA1111',
+          keyType: 'ssh-ed25519',
+          owner: 'root',
+          addedAt: nowIso(-86400 * 60),
+          lastUsedAt: nowIso(-120),
+          status: 'active',
+        },
+        {
+          id: 'sshk-hk-2',
+          label: 'ops-workstation-demo',
+          fingerprint: 'SHA256:DemoWorkstation02ExampleFingerprintBBBB2222',
+          keyType: 'ssh-ed25519',
+          owner: 'root',
+          addedAt: nowIso(-86400 * 24),
+          lastUsedAt: nowIso(-7200),
+          status: 'active',
+        },
+      ],
+      sshPolicy: {
+        port: 22,
+        permitRootLogin: 'prohibit-password',
+        passwordAuth: false,
+        pubkeyAuth: true,
+        maxAuthTries: 4,
+        fail2banEnabled: true,
+        bannedCount: 14,
+      },
+      processes: [
+        {
+          pid: 712,
+          ppid: 1,
+          user: 'root',
+          name: 'sshd',
+          state: 'S',
+          cpuPct: 0.1,
+          memPct: 0.2,
+          rssMb: 14.2,
+          vszMb: 120.4,
+          threads: 1,
+          elapsedSec: 86400 * 63,
+          commandLine: 'sshd: /usr/sbin/sshd -D',
+          listeningPorts: ['0.0.0.0:22'],
+          systemdUnit: 'ssh.service',
+          protected: true,
+          protectedReason: '核心 SSH 守护进程受内核红线保护',
+        },
+        {
+          pid: 1124,
+          ppid: 1,
+          user: 'www-data',
+          name: 'nginx',
+          state: 'S',
+          cpuPct: 3.2,
+          memPct: 0.8,
+          rssMb: 64.0,
+          vszMb: 210.5,
+          threads: 4,
+          elapsedSec: 86400 * 42,
+          commandLine: 'nginx: master process /usr/sbin/nginx -g daemon on;',
+          listeningPorts: ['0.0.0.0:80', '0.0.0.0:443'],
+          systemdUnit: 'nginx.service',
+          containerName: 'edge-nginx',
+        },
+        {
+          pid: 1480,
+          ppid: 1,
+          user: 'ohp-probe',
+          name: 'ohp-probe',
+          state: 'S',
+          cpuPct: 0.4,
+          memPct: 0.2,
+          rssMb: 18.2,
+          vszMb: 112.0,
+          threads: 5,
+          elapsedSec: 86400 * 19,
+          commandLine: '/usr/local/bin/ohp-probe run --interval 10s',
+          listeningPorts: [],
+          systemdUnit: 'ohp-probe.service',
+          protected: true,
+          protectedReason: 'OH Pilot 只读探针进程受内核保护',
+        },
+        {
+          pid: 2310,
+          ppid: 942,
+          user: 'app',
+          name: 'ohp-demo-api',
+          state: 'S',
+          cpuPct: 11.4,
+          memPct: 5.3,
+          rssMb: 428.0,
+          vszMb: 980.0,
+          threads: 12,
+          elapsedSec: 86400 * 12,
+          commandLine: '/app/core-api --listen 127.0.0.1:8080',
+          listeningPorts: ['127.0.0.1:8080'],
+          containerName: 'ohp-demo-api',
+        },
+        {
+          pid: 4210,
+          ppid: 1,
+          user: 'ops',
+          name: 'node',
+          state: 'S',
+          cpuPct: 1.9,
+          memPct: 1.5,
+          rssMb: 124.6,
+          vszMb: 640.0,
+          threads: 7,
+          elapsedSec: 86400 * 5,
+          commandLine: 'node /srv/scripts/edge-cron.mjs --interval 60s',
+          listeningPorts: [],
+        },
+      ],
+      collectorStatus: {
+        monitoring: { status: 'ok' },
+        docker: { status: 'ok' },
+        systemd: { status: 'ok' },
+        nginx: { status: 'ok' },
+        network: { status: 'ok' },
+      },
+    },
+    'host-sg-app-01': {
+      hostId: 'host-sg-app-01',
+      sampleHistory: buildSampleHistory(54.2, 65.0, 22.4, 19.7),
+      disks: [
+        {
+          id: 'disk-sg-root',
+          mountPoint: '/',
+          device: '/dev/vda1',
+          fsType: 'ext4',
+          usedGb: 25.3,
+          totalGb: 60,
+          usedPct: 42.1,
+          inodePct: 16.8,
+          isDeduplicatedRealMount: true,
+        },
+        {
+          id: 'disk-sg-data',
+          mountPoint: '/data',
+          device: '/dev/vdb1',
+          fsType: 'ext4',
+          usedGb: 176.8,
+          totalGb: 200,
+          usedPct: 88.4,
+          inodePct: 54.2,
+          isDeduplicatedRealMount: true,
+          note: '业务归档日志与临时导出目录占比偏高，建议清理 30 天前历史归档',
+        },
+      ],
+      dockerContainers: [
+        {
+          id: 'ctr-sg-core-api',
+          name: 'core-api-sg',
+          image: 'ghcr.io/ops-demo/core-api:v2.4.1',
+          composeProject: 'ops-app',
+          composeService: 'core-api',
+          composeWorkdir: '/opt/ops-app',
+          state: 'running',
+          health: 'healthy',
+          ports: ['127.0.0.1:8080->8080/tcp'],
+          cpuPct: 28.4,
+          memMb: 712,
+          restarts: 0,
+          startedAt: nowIso(-86400 * 9),
+          recentLogs: [
+            'level=info msg="core-api-sg ready" region=sin workers=8',
+            'level=info msg="upstream latency nominal" p95_ms=21',
+          ],
+          linkedServiceId: 'svc-core-api',
+        },
+        {
+          id: 'ctr-sg-billing-worker',
+          name: 'billing-worker',
+          image: 'ghcr.io/ops-demo/billing-worker:v1.9.3',
+          composeProject: 'ops-app',
+          composeService: 'billing-worker',
+          composeWorkdir: '/opt/ops-app',
+          state: 'exited',
+          health: 'unhealthy',
+          ports: [],
+          cpuPct: 0,
+          memMb: 0,
+          restarts: 4,
+          startedAt: nowIso(-3600 * 6),
+          recentLogs: [
+            '2026-12-03T09:58:12Z WARN batch=invoice-2026-12 mem_rss_mb=498 limit_mb=512',
+            '2026-12-03T09:58:19Z ERROR fatal runtime: out of memory (OOMKilled, exit code 137)',
+          ],
+          linkedServiceId: 'svc-billing-worker',
+        },
+      ],
+      systemdUnits: [
+        {
+          id: 'unit-sg-watchdog',
+          name: 'core-api-watchdog.service',
+          description: 'Core API Local Health Watchdog',
+          activeState: 'active',
+          subState: 'running',
+          enabled: true,
+          pid: 1840,
+          memoryMb: 42.1,
+          since: nowIso(-86400 * 14),
+          recentLogs: [
+            'Dec 03 10:14:00 sg-app-01 watchdog[1840]: core-api-sg 200 OK (11ms)',
+            'Dec 03 10:14:30 sg-app-01 watchdog[1840]: billing-worker heartbeat missed (>10m)',
+          ],
+          linkedServiceId: 'svc-core-api',
+        },
+        {
+          id: 'unit-sg-docker',
+          name: 'docker.service',
+          description: 'Docker Application Container Engine',
+          activeState: 'active',
+          subState: 'running',
+          enabled: true,
+          pid: 880,
+          memoryMb: 168.4,
+          since: nowIso(-86400 * 41),
+          recentLogs: ['Dec 03 09:58:20 sg-app-01 dockerd[880]: container billing-worker died (exit 137)'],
+        },
+        {
+          id: 'unit-sg-probe',
+          name: 'ohp-probe.service',
+          description: 'One-Host Pilot Read-Only Telemetry Probe',
+          activeState: 'active',
+          subState: 'running',
+          enabled: true,
+          pid: 1320,
+          memoryMb: 17.5,
+          since: nowIso(-86400 * 19),
+          recentLogs: ['Dec 03 10:15:02 sg-app-01 ohp-probe[1320]: snapshot pushed ok (200, 19ms)'],
+        },
+      ],
+      nginxSites: [
+        {
+          id: 'nginx-sg-media',
+          name: 'media.ops-demo.dev',
+          serverNames: ['media.ops-demo.dev'],
+          listenPorts: [443],
+          rootOrUpstream: 'http://127.0.0.1:8080',
+          status: 'ok',
+          configPath: '/etc/nginx/sites-enabled/media.ops-demo.dev.conf',
+          tlsCertDomain: 'media.ops-demo.dev',
+          tlsDaysLeft: 21,
+          httpCheckCode: 200,
+          linkedServiceId: 'svc-core-api',
+          linkedEndpointIds: ['ep-ops-media'],
+          configExcerpt: `server {
+  listen 443 ssl http2;
+  server_name media.ops-demo.dev;
+  client_max_body_size 50m;
+  location / {
+    proxy_pass http://127.0.0.1:8080;
+  }
+}`,
+        },
+      ],
+      listeningPorts: [
+        {
+          id: 'port-sg-22',
+          proto: 'tcp',
+          bindAddr: '0.0.0.0',
+          port: 22,
+          processName: 'sshd',
+          pid: 650,
+          user: 'root',
+          systemdUnit: 'ssh.service',
+          exposure: 'public',
+          firewallAction: 'limit',
+        },
+        {
+          id: 'port-sg-443',
+          proto: 'tcp',
+          bindAddr: '0.0.0.0',
+          port: 443,
+          processName: 'nginx',
+          pid: 1210,
+          user: 'www-data',
+          systemdUnit: 'nginx.service',
+          exposure: 'public',
+          firewallAction: 'allow',
+        },
+        {
+          id: 'port-sg-8080',
+          proto: 'tcp',
+          bindAddr: '127.0.0.1',
+          port: 8080,
+          processName: 'core-api-sg',
+          pid: 3102,
+          user: 'app',
+          containerName: 'core-api-sg',
+          exposure: 'loopback',
+          firewallAction: 'deny',
+        },
+      ],
+      firewallRules: [
+        {
+          id: 'fw-sg-1',
+          engine: 'ufw',
+          direction: 'in',
+          portProto: '22/tcp',
+          source: 'Anywhere',
+          action: 'limit',
+          comment: 'SSH 速率限制',
+          enabled: true,
+        },
+        {
+          id: 'fw-sg-2',
+          engine: 'ufw',
+          direction: 'in',
+          portProto: '443/tcp',
+          source: 'Anywhere',
+          action: 'allow',
+          comment: 'HTTPS 应用入口',
+          enabled: true,
+        },
+      ],
+      sshKeys: [
+        {
+          id: 'sshk-sg-1',
+          label: 'ohp-demo-master',
+          fingerprint: 'SHA256:DemoMasterKey01ExampleFingerprintAAAA1111',
+          keyType: 'ssh-ed25519',
+          owner: 'root',
+          addedAt: nowIso(-86400 * 41),
+          lastUsedAt: nowIso(-300),
+          status: 'active',
+        },
+      ],
+      sshPolicy: {
+        port: 22,
+        permitRootLogin: 'prohibit-password',
+        passwordAuth: false,
+        pubkeyAuth: true,
+        maxAuthTries: 3,
+        fail2banEnabled: true,
+        bannedCount: 6,
+      },
+      processes: [
+        {
+          pid: 650,
+          ppid: 1,
+          user: 'root',
+          name: 'sshd',
+          state: 'S',
+          cpuPct: 0.1,
+          memPct: 0.1,
+          rssMb: 12.8,
+          vszMb: 118.0,
+          threads: 1,
+          elapsedSec: 86400 * 41,
+          commandLine: 'sshd: /usr/sbin/sshd -D',
+          listeningPorts: ['0.0.0.0:22'],
+          systemdUnit: 'ssh.service',
+          protected: true,
+          protectedReason: '核心 SSH 守护进程受内核红线保护',
+        },
+        {
+          pid: 1320,
+          ppid: 1,
+          user: 'ohp-probe',
+          name: 'ohp-probe',
+          state: 'S',
+          cpuPct: 0.3,
+          memPct: 0.1,
+          rssMb: 17.5,
+          vszMb: 108.0,
+          threads: 5,
+          elapsedSec: 86400 * 19,
+          commandLine: '/usr/local/bin/ohp-probe run --interval 10s',
+          listeningPorts: [],
+          systemdUnit: 'ohp-probe.service',
+          protected: true,
+          protectedReason: 'OH Pilot 只读探针进程受内核保护',
+        },
+        {
+          pid: 3102,
+          ppid: 880,
+          user: 'app',
+          name: 'core-api-sg',
+          state: 'R',
+          cpuPct: 28.4,
+          memPct: 4.4,
+          rssMb: 712.0,
+          vszMb: 1420.0,
+          threads: 16,
+          elapsedSec: 86400 * 9,
+          commandLine: '/app/core-api --listen 127.0.0.1:8080 --region sin',
+          listeningPorts: ['127.0.0.1:8080'],
+          containerName: 'core-api-sg',
+        },
+        {
+          pid: 6188,
+          ppid: 1,
+          user: 'analytics',
+          name: 'node',
+          state: 'S',
+          cpuPct: 6.4,
+          memPct: 2.1,
+          rssMb: 342.0,
+          vszMb: 910.0,
+          threads: 9,
+          elapsedSec: 86400 * 2,
+          commandLine: 'node /opt/analytics/batch-export.js --out /data/exports',
+          listeningPorts: [],
+        },
+      ],
+      collectorStatus: {
+        monitoring: { status: 'ok' },
+        docker: { status: 'ok' },
+        systemd: { status: 'ok' },
+        nginx: { status: 'ok' },
+        network: { status: 'ok' },
+      },
+    },
+    'host-tokyo-db-01': {
+      hostId: 'host-tokyo-db-01',
+      sampleHistory: buildSampleHistory(38.9, 75.6, 11.2, 8.6, true),
+      disks: [
+        {
+          id: 'disk-tyo-root',
+          mountPoint: '/',
+          device: '/dev/nvme0n1p2',
+          fsType: 'ext4',
+          usedGb: 28.4,
+          totalGb: 80,
+          usedPct: 35.5,
+          inodePct: 12.0,
+          isDeduplicatedRealMount: true,
+        },
+        {
+          id: 'disk-tyo-pgdata',
+          mountPoint: '/var/lib/postgresql',
+          device: '/dev/nvme1n1p1',
+          fsType: 'xfs',
+          usedGb: 357.5,
+          totalGb: 500,
+          usedPct: 71.5,
+          inodePct: 24.3,
+          isDeduplicatedRealMount: true,
+        },
+      ],
+      dockerContainers: [],
+      systemdUnits: [
+        {
+          id: 'unit-tyo-pg',
+          name: 'postgresql@16.service',
+          description: 'PostgreSQL Cluster 16-main',
+          activeState: 'active',
+          subState: 'running',
+          enabled: true,
+          pid: 1094,
+          memoryMb: 6840.0,
+          since: nowIso(-86400 * 118),
+          recentLogs: [
+            'Dec 03 09:41:08 tokyo-db-01 postgres[1094]: WARNING: replication slot "replica_sg" lag > 120s',
+            'Dec 03 09:42:15 tokyo-db-01 postgres[1094]: LOG: checkpoint complete: wrote 842 buffers',
+          ],
+        },
+        {
+          id: 'unit-tyo-probe',
+          name: 'ohp-probe.service',
+          description: 'One-Host Pilot Read-Only Telemetry Probe',
+          activeState: 'active',
+          subState: 'running',
+          enabled: true,
+          pid: 1412,
+          memoryMb: 19.1,
+          since: nowIso(-86400 * 30),
+          recentLogs: ['Dec 03 09:48:00 tokyo-db-01 ohp-probe[1412]: last heartbeat delivered before disconnect'],
+        },
+      ],
+      nginxSites: [],
+      listeningPorts: [
+        {
+          id: 'port-tyo-22',
+          proto: 'tcp',
+          bindAddr: '0.0.0.0',
+          port: 22,
+          processName: 'sshd',
+          pid: 604,
+          user: 'root',
+          systemdUnit: 'ssh.service',
+          exposure: 'public',
+          firewallAction: 'limit',
+        },
+        {
+          id: 'port-tyo-5432',
+          proto: 'tcp',
+          bindAddr: '192.0.2.88',
+          port: 5432,
+          processName: 'postgres',
+          pid: 1094,
+          user: 'postgres',
+          systemdUnit: 'postgresql@16.service',
+          exposure: 'private',
+          firewallAction: 'allow',
+        },
+      ],
+      firewallRules: [
+        {
+          id: 'fw-tyo-1',
+          engine: 'ufw',
+          direction: 'in',
+          portProto: '22/tcp',
+          source: 'Anywhere',
+          action: 'limit',
+          comment: 'SSH 速率限制',
+          enabled: true,
+        },
+        {
+          id: 'fw-tyo-2',
+          engine: 'ufw',
+          direction: 'in',
+          portProto: '5432/tcp',
+          source: '198.51.100.24',
+          action: 'allow',
+          comment: '仅允许 sg-app-01 访问 PostgreSQL',
+          enabled: true,
+        },
+      ],
+      sshKeys: [
+        {
+          id: 'sshk-tyo-1',
+          label: 'ohp-demo-master',
+          fingerprint: 'SHA256:DemoMasterKey01ExampleFingerprintAAAA1111',
+          keyType: 'ssh-ed25519',
+          owner: 'root',
+          addedAt: nowIso(-86400 * 110),
+          lastUsedAt: tsOld,
+          status: 'active',
+        },
+      ],
+      sshPolicy: {
+        port: 22,
+        permitRootLogin: 'no',
+        passwordAuth: false,
+        pubkeyAuth: true,
+        maxAuthTries: 3,
+        fail2banEnabled: true,
+        bannedCount: 2,
+      },
+      processes: [
+        {
+          pid: 1094,
+          ppid: 1,
+          user: 'postgres',
+          name: 'postgres',
+          state: 'S',
+          cpuPct: 24.5,
+          memPct: 42.8,
+          rssMb: 6840.0,
+          vszMb: 8420.0,
+          threads: 14,
+          elapsedSec: 86400 * 118,
+          commandLine: '/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main',
+          listeningPorts: ['192.0.2.88:5432'],
+          systemdUnit: 'postgresql@16.service',
+        },
+      ],
+      collectorStatus: {
+        monitoring: { status: 'unavailable', reason: '主机探针已断联，展示断联前最后一次快照' },
+        docker: { status: 'unavailable', reason: '未安装 Docker' },
+        systemd: { status: 'ok' },
+        network: { status: 'ok' },
+      },
+    },
+  }
+
+  const btOverviews: Record<string, BtPanelOverview> = {
+    'host-hk-edge-01': {
+      binding: {
+        hostId: 'host-hk-edge-01',
+        bound: true,
+        panelUrl: 'https://203.0.113.10:8888',
+        apiKeyMasked: 'bt-demo-...77e1',
+        skipTlsVerify: true,
+        btVersion: '9.2.0',
+        lastStatus: 'ok',
+        lastError: '',
+        lastCheckedAt: nowIso(-90),
+      },
+      system: {
+        system: 'Ubuntu 24.04.1 LTS (aarch64)',
+        version: '9.2.0',
+        memTotalMb: 8192,
+        memRealUsedMb: 3480,
+      },
+      sites: [
+        {
+          id: 101,
+          name: 'ops-demo.dev',
+          path: '/www/wwwroot/ops-demo.dev',
+          status: '1',
+          ps: '边缘演示主站',
+          addtime: '2026-08-14 12:00:00',
+          edate: '0000-00-00',
+          projectType: 'Proxy',
+        },
+        {
+          id: 102,
+          name: 'api.ops-demo.dev',
+          path: '/www/wwwroot/api.ops-demo.dev',
+          status: '1',
+          ps: 'Core API 边缘反代',
+          addtime: '2026-08-14 12:15:00',
+          edate: '0000-00-00',
+          projectType: 'Proxy',
+        },
+      ],
+      projects: [
+        {
+          id: 201,
+          name: 'edge-ssr-web',
+          projectType: 'Node',
+          path: '/www/wwwroot/edge-ssr-web',
+          runStatus: 'running',
+          port: '3000',
+          runCmd: 'node server/index.mjs',
+          domains: ['ops-demo.dev'],
+          ps: '前端 SSR 演示入口',
+          addtime: '2026-09-02 09:30:00',
+        },
+        {
+          id: 202,
+          name: 'media-webhook',
+          projectType: 'Node',
+          path: '/www/wwwroot/media-webhook',
+          runStatus: 'running',
+          port: '3100',
+          runCmd: 'node dist/webhook.js',
+          domains: ['media.ops-demo.dev'],
+          ps: '媒体转码回调接收器',
+          addtime: '2026-10-11 16:40:00',
+        },
+      ],
+      firewallRules: [
+        { id: 1, port: '80', ps: 'HTTP', addtime: '2026-08-14', status: '1', protocol: 'tcp' },
+        { id: 2, port: '443', ps: 'HTTPS', addtime: '2026-08-14', status: '1', protocol: 'tcp' },
+      ],
+      crontabs: [
+        {
+          id: 11,
+          name: '每日凌晨备份配置与数据库',
+          type: 'toShell',
+          cycle: '每天 03:30',
+          status: '1',
+          addtime: '2026-08-20',
+          echo: 'demo-cron-backup',
+        },
+      ],
+      databases: [
+        {
+          id: 301,
+          name: 'ops_demo_edge',
+          username: 'ops_demo_user',
+          type: 'MySQL',
+          ps: '演示站点配置库',
+          addtime: '2026-08-14',
+          backupCount: 7,
+        },
+      ],
+      fetchedAt: tsNow,
+      warnings: [],
+    },
+  }
+
+  const sshConfigs: Record<string, HostSSHConfig> = {
+    'host-hk-edge-01': {
+      hostId: 'host-hk-edge-01',
+      sshHost: '203.0.113.10',
+      sshPort: 22,
+      sshUser: 'root',
+      pubkeyInstalled: true,
+      lastTestStatus: 'ok',
+      lastTestError: '',
+      lastTestedAt: nowIso(-600),
+      masterPublicKey: DEMO_MASTER_PUBKEY,
+      addPubkeyCommand: `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${DEMO_MASTER_PUBKEY}' >> ~/.ssh/authorized_keys`,
+    },
+    'host-sg-app-01': {
+      hostId: 'host-sg-app-01',
+      sshHost: '198.51.100.24',
+      sshPort: 22,
+      sshUser: 'root',
+      pubkeyInstalled: true,
+      lastTestStatus: 'ok',
+      lastTestError: '',
+      lastTestedAt: nowIso(-900),
+      masterPublicKey: DEMO_MASTER_PUBKEY,
+      addPubkeyCommand: `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${DEMO_MASTER_PUBKEY}' >> ~/.ssh/authorized_keys`,
+    },
+    'host-tokyo-db-01': {
+      hostId: 'host-tokyo-db-01',
+      sshHost: '192.0.2.88',
+      sshPort: 22,
+      sshUser: 'ops',
+      pubkeyInstalled: true,
+      lastTestStatus: 'error',
+      lastTestError: '主机探针已断联',
+      lastTestedAt: tsOld,
+      masterPublicKey: DEMO_MASTER_PUBKEY,
+      addPubkeyCommand: `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${DEMO_MASTER_PUBKEY}' >> ~/.ssh/authorized_keys`,
+    },
+  }
+
+  const credentials: Record<string, HostCredentialSummary[]> = {
+    'host-hk-edge-01': [
+      {
+        credentialId: 'cred-hk-edge-01-ed25519',
+        hostId: 'host-hk-edge-01',
+        label: 'primary-probe',
+        createdAt: nowIso(-86400 * 60),
+        lastUsedAt: nowIso(-4),
+        revokedAt: '',
+        active: true,
+      },
+    ],
+    'host-sg-app-01': [
+      {
+        credentialId: 'cred-sg-app-01-ed25519',
+        hostId: 'host-sg-app-01',
+        label: 'primary-probe',
+        createdAt: nowIso(-86400 * 41),
+        lastUsedAt: nowIso(-6),
+        revokedAt: '',
+        active: true,
+      },
+    ],
+    'host-tokyo-db-01': [
+      {
+        credentialId: 'cred-tokyo-db-01-ed25519',
+        hostId: 'host-tokyo-db-01',
+        label: 'primary-probe',
+        createdAt: nowIso(-86400 * 110),
+        lastUsedAt: tsOld,
+        revokedAt: '',
+        active: true,
+      },
+    ],
+  }
+
+  const projects: Project[] = [
+    {
+      id: 'proj-ops-demo',
+      name: 'Ops Demo Platform',
+      code: 'OPS-DEMO',
+      owner: 'Platform SRE',
+      environment: 'production',
+      description: '边缘网关与核心 API 演示平台（香港 + 新加坡跨主机部署）',
+    },
+    {
+      id: 'proj-media-pipe',
+      name: 'Media Pipeline',
+      code: 'MEDIA',
+      owner: 'Billing & Media',
+      environment: 'production',
+      description: '异步计费与媒体回调工作流',
+    },
+  ]
+
+  const services: BusinessService[] = [
+    {
+      id: 'svc-edge-gateway',
+      projectId: 'proj-ops-demo',
+      name: 'Edge Gateway',
+      summary: '香港边缘 HTTPS 入口与静态/SSR 反向代理层',
+      tier: 'edge',
+      runtimeRollupStatus: 'healthy',
+      entryCheck: {
+        status: 'ok',
+        url: 'https://ops-demo.dev/',
+        httpCode: 200,
+        latencyMs: 38,
+        checkedAt: nowIso(-45),
+      },
+      instances: [
+        {
+          id: 'inst-edge-docker',
+          serviceId: 'svc-edge-gateway',
+          hostId: 'host-hk-edge-01',
+          runtimeType: 'docker',
+          targetObjectId: 'ctr-hk-edge-nginx',
+          processName: 'edge-nginx',
+          status: 'running',
+          version: 'nginx:1.27-alpine',
+          port: 443,
+          updatedAt: nowIso(-4),
+          managedBy: 'docker-compose',
+        },
+        {
+          id: 'inst-edge-systemd',
+          serviceId: 'svc-edge-gateway',
+          hostId: 'host-hk-edge-01',
+          runtimeType: 'systemd',
+          targetObjectId: 'unit-hk-nginx',
+          processName: 'nginx.service',
+          status: 'running',
+          version: '1.27.2',
+          port: 80,
+          updatedAt: nowIso(-4),
+          managedBy: 'systemd',
+        },
+      ],
+      linkedEndpointIds: ['ep-ops-web'],
+      opsNote: '香港边缘主入口，已开启 HTTP/2 与自动证书续签。',
+    },
+    {
+      id: 'svc-core-api',
+      projectId: 'proj-ops-demo',
+      name: 'Core API',
+      summary: '跨香港与新加坡双活部署的核心业务 API 服务',
+      tier: 'critical',
+      runtimeRollupStatus: 'healthy',
+      entryCheck: {
+        status: 'ok',
+        url: 'https://api.ops-demo.dev/health',
+        httpCode: 200,
+        latencyMs: 46,
+        checkedAt: nowIso(-30),
+      },
+      instances: [
+        {
+          id: 'inst-api-hk',
+          serviceId: 'svc-core-api',
+          hostId: 'host-hk-edge-01',
+          runtimeType: 'docker',
+          targetObjectId: 'ctr-hk-demo-api',
+          processName: 'ohp-demo-api',
+          status: 'running',
+          version: 'v2.4.1',
+          port: 8080,
+          updatedAt: nowIso(-4),
+          managedBy: 'docker-compose',
+        },
+        {
+          id: 'inst-api-sg',
+          serviceId: 'svc-core-api',
+          hostId: 'host-sg-app-01',
+          runtimeType: 'docker',
+          targetObjectId: 'ctr-sg-core-api',
+          processName: 'core-api-sg',
+          status: 'running',
+          version: 'v2.4.1',
+          port: 8080,
+          updatedAt: nowIso(-6),
+          managedBy: 'docker-compose',
+        },
+        {
+          id: 'inst-api-sg-wd',
+          serviceId: 'svc-core-api',
+          hostId: 'host-sg-app-01',
+          runtimeType: 'systemd',
+          targetObjectId: 'unit-sg-watchdog',
+          processName: 'core-api-watchdog.service',
+          status: 'running',
+          version: 'v1.2.0',
+          port: 0,
+          updatedAt: nowIso(-6),
+          managedBy: 'systemd',
+        },
+      ],
+      linkedEndpointIds: ['ep-ops-api', 'ep-ops-media'],
+      opsNote: '香港 + 新加坡双实例承载流量，任一单节点维护不影响对外 200。',
+    },
+    {
+      id: 'svc-billing-worker',
+      projectId: 'proj-media-pipe',
+      name: 'Billing Worker',
+      summary: '账单结算与用量汇总异步消费容器',
+      tier: 'batch',
+      runtimeRollupStatus: 'degraded',
+      entryCheck: {
+        status: 'warn',
+        url: 'https://media.ops-demo.dev/worker/health',
+        httpCode: 503,
+        latencyMs: 112,
+        checkedAt: nowIso(-60),
+        note: '消费者容器 billing-worker 当前处于 Exited (137) 状态',
+      },
+      instances: [
+        {
+          id: 'inst-billing-sg',
+          serviceId: 'svc-billing-worker',
+          hostId: 'host-sg-app-01',
+          runtimeType: 'docker',
+          targetObjectId: 'ctr-sg-billing-worker',
+          processName: 'billing-worker',
+          status: 'exited',
+          version: 'v1.9.3',
+          port: 0,
+          updatedAt: nowIso(-6),
+          managedBy: 'docker-compose',
+          note: 'OOMKilled (Exit 137)，建议批准重启并检查内存上限',
+        },
+      ],
+      linkedEndpointIds: ['ep-ops-media'],
+    },
+  ]
+
+  const unmappedProcesses: UnmappedHostProcess[] = [
+    {
+      id: 'unmap-hk-node',
+      hostId: 'host-hk-edge-01',
+      processName: 'node',
+      pid: 4210,
+      runtimeType: 'process',
+      commandLine: 'node /srv/scripts/edge-cron.mjs --interval 60s',
+      cwd: '/srv/scripts',
+      memMb: 124.6,
+      reason: '未显式绑定业务服务；与 sg-app-01 同名 node 进程按宿主机独立呈现，绝不自动合并。',
+    },
+    {
+      id: 'unmap-sg-node',
+      hostId: 'host-sg-app-01',
+      processName: 'node',
+      pid: 6188,
+      runtimeType: 'process',
+      commandLine: 'node /opt/analytics/batch-export.js --out /data/exports',
+      cwd: '/opt/analytics',
+      memMb: 342.0,
+      reason: '未显式绑定业务服务；与 hk-edge-01 同名 node 进程按宿主机独立呈现，绝不自动合并。',
+    },
+  ]
+
+  const dnsAccounts: DNSProviderAccountDTO[] = [
+    {
+      id: 'acct-cf-demo',
+      provider: 'cloudflare',
+      name: 'Cloudflare · demo-edge',
+      note: '边缘生产域权威 DNS',
+      enabled: true,
+      secretsMasked: { cloudflareApiToken: 'cf-demo-...91c0' },
+      lastTestedAt: nowIso(-1800),
+      lastTestOk: true,
+      lastTestMessage: '连通成功，已发现 1 个 Zone',
+      domainCount: 1,
+      createdAt: nowIso(-86400 * 45),
+      updatedAt: nowIso(-1800),
+    },
+    {
+      id: 'acct-ali-demo',
+      provider: 'aliyun',
+      name: 'Aliyun · demo-cn',
+      note: '状态页与备用域 DNS',
+      enabled: true,
+      secretsMasked: { aliyunAccessKeyId: 'LTAI-demo-...4b2e', aliyunAccessKeySecret: '****' },
+      lastTestedAt: nowIso(-1800),
+      lastTestOk: true,
+      lastTestMessage: '连通成功，已发现 1 个域名',
+      domainCount: 1,
+      createdAt: nowIso(-86400 * 30),
+      updatedAt: nowIso(-1800),
+    },
+  ]
+
+  const domains: RegisteredDomain[] = [
+    {
+      id: 'dom-ops-demo',
+      domain: 'ops-demo.dev',
+      registrar: 'Cloudflare Registrar',
+      autoRenew: true,
+      registeredAt: '2024-09-15T00:00:00Z',
+      expiresAt: '2027-09-15T00:00:00Z',
+      daysUntilExpiry: 286,
+      nameservers: ['ns1.demo-dns.example', 'ns2.demo-dns.example'],
+      dnssec: true,
+      status: 'active',
+      ownerNote: '核心演示业务主域',
+      provider: 'cloudflare',
+      providerZoneId: 'zone-demo-cf-01',
+      providerAccountId: 'acct-cf-demo',
+      providerAccountName: 'Cloudflare · demo-edge',
+      lastSyncedAt: nowIso(-1200),
+      recordCount: 4,
+    },
+    {
+      id: 'dom-demo-cloud',
+      domain: 'demo-cloud.io',
+      registrar: 'Alibaba Cloud',
+      autoRenew: false,
+      registeredAt: '2023-12-22T00:00:00Z',
+      expiresAt: '2026-12-22T00:00:00Z',
+      daysUntilExpiry: 19,
+      nameservers: ['dns1.demo-cn.example', 'dns2.demo-cn.example'],
+      dnssec: false,
+      status: 'expiring_soon',
+      ownerNote: '状态页独立域，到期前 19 天需手动续费',
+      provider: 'aliyun',
+      providerZoneId: 'zone-demo-ali-01',
+      providerAccountId: 'acct-ali-demo',
+      providerAccountName: 'Aliyun · demo-cn',
+      lastSyncedAt: nowIso(-1200),
+      recordCount: 2,
+    },
+  ]
+
+  const dnsRecordsByDomain: Record<string, DNSRecord[]> = {
+    'dom-ops-demo': [
+      {
+        id: 'rec-ops-1',
+        registeredDomainId: 'dom-ops-demo',
+        provider: 'cloudflare',
+        providerRecordId: 'cf-rec-1',
+        fqdn: 'ops-demo.dev',
+        rr: '@',
+        type: 'A',
+        content: '203.0.113.10',
+        ttl: 300,
+        proxied: false,
+        status: 'active',
+        remark: '香港边缘主入口',
+        syncedAt: nowIso(-1200),
+      },
+      {
+        id: 'rec-ops-2',
+        registeredDomainId: 'dom-ops-demo',
+        provider: 'cloudflare',
+        providerRecordId: 'cf-rec-2',
+        fqdn: 'api.ops-demo.dev',
+        rr: 'api',
+        type: 'A',
+        content: '203.0.113.10',
+        ttl: 300,
+        proxied: false,
+        status: 'active',
+        remark: 'Core API 网关',
+        syncedAt: nowIso(-1200),
+      },
+      {
+        id: 'rec-ops-3',
+        registeredDomainId: 'dom-ops-demo',
+        provider: 'cloudflare',
+        providerRecordId: 'cf-rec-3',
+        fqdn: 'media.ops-demo.dev',
+        rr: 'media',
+        type: 'A',
+        content: '198.51.100.24',
+        ttl: 300,
+        proxied: false,
+        status: 'active',
+        remark: '新加坡媒体入口',
+        syncedAt: nowIso(-1200),
+      },
+      {
+        id: 'rec-ops-4',
+        registeredDomainId: 'dom-ops-demo',
+        provider: 'cloudflare',
+        providerRecordId: 'cf-rec-4',
+        fqdn: 'www.ops-demo.dev',
+        rr: 'www',
+        type: 'CNAME',
+        content: 'ops-demo.dev',
+        ttl: 600,
+        proxied: false,
+        status: 'active',
+        syncedAt: nowIso(-1200),
+      },
+    ],
+    'dom-demo-cloud': [
+      {
+        id: 'rec-cloud-1',
+        registeredDomainId: 'dom-demo-cloud',
+        provider: 'aliyun',
+        providerRecordId: 'ali-rec-1',
+        fqdn: 'status.demo-cloud.io',
+        rr: 'status',
+        type: 'A',
+        content: '203.0.113.10',
+        ttl: 600,
+        line: 'default',
+        status: 'ENABLE',
+        remark: '状态页入口',
+        syncedAt: nowIso(-1200),
+      },
+      {
+        id: 'rec-cloud-2',
+        registeredDomainId: 'dom-demo-cloud',
+        provider: 'aliyun',
+        providerRecordId: 'ali-rec-2',
+        fqdn: 'demo-cloud.io',
+        rr: '@',
+        type: 'TXT',
+        content: 'v=spf1 ~all',
+        ttl: 600,
+        line: 'default',
+        status: 'ENABLE',
+        syncedAt: nowIso(-1200),
+      },
+    ],
+  }
+
+  const endpoints: HostnameEndpoint[] = [
+    {
+      id: 'ep-ops-web',
+      fqdn: 'ops-demo.dev',
+      registeredDomainId: 'dom-ops-demo',
+      recordType: 'A',
+      expectedValue: '203.0.113.10',
+      observedValue: '203.0.113.10',
+      dnsMatch: true,
+      observedFrom: 'ohpd 主控节点 (单点观测)',
+      observedAt: nowIso(-120),
+      singlePointDisclaimer: '该结果仅代表控制面单点 DNS/TLS/HTTP 观测，不等同于全球多地域拨测。',
+      tlsStatus: 'valid',
+      tlsIssuer: "Let's Encrypt R11",
+      tlsExpiresAt: nowIso(86400 * 68),
+      tlsDaysLeft: 68,
+      httpStatus: 200,
+      httpLatencyMs: 38,
+      endpointHealth: 'ok',
+      linkedServiceId: 'svc-edge-gateway',
+      linkedHostId: 'host-hk-edge-01',
+      linkedNginxSiteId: 'nginx-hk-web',
+    },
+    {
+      id: 'ep-ops-api',
+      fqdn: 'api.ops-demo.dev',
+      registeredDomainId: 'dom-ops-demo',
+      recordType: 'A',
+      expectedValue: '203.0.113.10',
+      observedValue: '203.0.113.10',
+      dnsMatch: true,
+      observedFrom: 'ohpd 主控节点 (单点观测)',
+      observedAt: nowIso(-120),
+      singlePointDisclaimer: '该结果仅代表控制面单点 DNS/TLS/HTTP 观测，不等同于全球多地域拨测。',
+      tlsStatus: 'valid',
+      tlsIssuer: "Let's Encrypt R11",
+      tlsExpiresAt: nowIso(86400 * 68),
+      tlsDaysLeft: 68,
+      httpStatus: 200,
+      httpLatencyMs: 46,
+      endpointHealth: 'ok',
+      linkedServiceId: 'svc-core-api',
+      linkedHostId: 'host-hk-edge-01',
+      linkedNginxSiteId: 'nginx-hk-api',
+    },
+    {
+      id: 'ep-ops-media',
+      fqdn: 'media.ops-demo.dev',
+      registeredDomainId: 'dom-ops-demo',
+      recordType: 'A',
+      expectedValue: '198.51.100.24',
+      observedValue: '198.51.100.24',
+      dnsMatch: true,
+      observedFrom: 'ohpd 主控节点 (单点观测)',
+      observedAt: nowIso(-120),
+      singlePointDisclaimer: '该结果仅代表控制面单点 DNS/TLS/HTTP 观测，不等同于全球多地域拨测。',
+      tlsStatus: 'expiring',
+      tlsIssuer: "Let's Encrypt R11",
+      tlsExpiresAt: nowIso(86400 * 21),
+      tlsDaysLeft: 21,
+      httpStatus: 200,
+      httpLatencyMs: 64,
+      endpointHealth: 'degraded',
+      diagnosticNote: 'TLS 证书剩余 21 天，且关联异步服务 billing-worker 当前已退出。',
+      linkedServiceId: 'svc-billing-worker',
+      linkedHostId: 'host-sg-app-01',
+      linkedNginxSiteId: 'nginx-sg-media',
+    },
+    {
+      id: 'ep-cloud-status',
+      fqdn: 'status.demo-cloud.io',
+      registeredDomainId: 'dom-demo-cloud',
+      recordType: 'A',
+      expectedValue: '203.0.113.10',
+      observedValue: '203.0.113.10',
+      dnsMatch: true,
+      observedFrom: 'ohpd 主控节点 (单点观测)',
+      observedAt: nowIso(-120),
+      singlePointDisclaimer: '该结果仅代表控制面单点 DNS/TLS/HTTP 观测，不等同于全球多地域拨测。',
+      tlsStatus: 'valid',
+      tlsIssuer: "Let's Encrypt R11",
+      tlsExpiresAt: nowIso(86400 * 52),
+      tlsDaysLeft: 52,
+      httpStatus: 200,
+      httpLatencyMs: 41,
+      endpointHealth: 'ok',
+      linkedHostId: 'host-hk-edge-01',
+    },
+  ]
+
+  const plugins: ApiPluginConfig[] = [
+    {
+      id: 'monitoring',
+      name: '监控与磁盘',
+      shortDesc: 'CPU、内存、负载与磁盘容量监控',
+      category: 'observability',
+      categoryLabel: '监控',
+      contributes: { cardSummaries: ['CPU / 内存 / 负载', '磁盘使用率'], hostTabs: ['监控与磁盘'] },
+      defaultEnabled: true,
+      enabled: true,
+      disableImpactNote: '停用后仅隐藏监控页签，历史数据已保留。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'systemd',
+      name: 'systemd 服务',
+      shortDesc: '系统服务状态、日志与启停重启',
+      category: 'runtime',
+      categoryLabel: '运行时',
+      contributes: { cardSummaries: ['systemd 异常直达'], hostTabs: ['systemd'] },
+      defaultEnabled: true,
+      enabled: true,
+      disableImpactNote: '停用后仅隐藏 systemd 页签，不影响主机服务。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'docker',
+      name: 'Docker 容器',
+      shortDesc: '容器状态、日志、Compose 与重启管理',
+      category: 'runtime',
+      categoryLabel: '运行时',
+      contributes: { cardSummaries: ['容器异常直达'], hostTabs: ['Docker'] },
+      defaultEnabled: true,
+      enabled: true,
+      disableImpactNote: '停用后仅隐藏 Docker 页签，不影响宿主机容器。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'network',
+      name: '网络与防火墙',
+      shortDesc: '监听端口与 UFW 防火墙规则管理',
+      category: 'edge',
+      categoryLabel: '网络',
+      contributes: { hostTabs: ['网络与防火墙'] },
+      defaultEnabled: true,
+      enabled: true,
+      disableImpactNote: '停用后仅隐藏网络页签，主机防火墙规则不变。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'nginx',
+      name: 'Nginx 站点',
+      shortDesc: '反代站点、TLS 证书与配置重载',
+      category: 'edge',
+      categoryLabel: '网络',
+      contributes: { cardSummaries: ['Nginx 站点异常直达'], hostTabs: ['Nginx'] },
+      defaultEnabled: true,
+      enabled: true,
+      disableImpactNote: '停用后仅隐藏 Nginx 页签，不影响站点运行。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'domains',
+      name: '域名资产',
+      shortDesc: '域名到期、权威 DNS 解析与站点探活',
+      category: 'edge',
+      categoryLabel: '网络',
+      contributes: { navItems: ['域名资产'] },
+      defaultEnabled: true,
+      enabled: true,
+      disableImpactNote: '停用后仅隐藏域名资产入口，数据已保留。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'ssh',
+      name: 'SSH 与公钥',
+      shortDesc: '主机授权公钥与 sshd 安全策略查看',
+      category: 'security',
+      categoryLabel: '安全',
+      contributes: { hostTabs: ['SSH 与公钥'] },
+      defaultEnabled: true,
+      enabled: true,
+      disableImpactNote: '停用后仅隐藏 SSH 页签，不改动主机配置。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'web-ssh',
+      name: 'SSH 网页终端',
+      shortDesc: '浏览器内交互式 SSH 终端，复用主控密钥与主机连接配置',
+      category: 'security',
+      categoryLabel: '安全',
+      contributes: { hostTabs: ['SSH 终端'] },
+      defaultEnabled: true,
+      enabled: true,
+      disableImpactNote: '停用后隐藏网页终端入口并拒绝新建终端会话。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'bt-panel',
+      name: '宝塔面板',
+      shortDesc: '按主机桥接宝塔项目、站点、任务与备份',
+      category: 'integration',
+      categoryLabel: '桥接',
+      contributes: {
+        hostTabs: ['宝塔面板'],
+        runtimeProviders: ['bt-project', 'bt-site'],
+        serviceActions: ['宝塔项目启停与日志'],
+      },
+      defaultEnabled: false,
+      enabled: true,
+      disableImpactNote: '停用后隐藏宝塔页签，已保存绑定保留。',
+      updatedAt: tsNow,
+    },
+    {
+      id: 'looseleaf-theme',
+      name: '纸墨手绘主题',
+      shortDesc: '手绘墨线与点阵纸外观',
+      category: 'appearance',
+      categoryLabel: '外观',
+      contributes: { themeLayers: ['纸墨手绘外观'] },
+      defaultEnabled: false,
+      enabled: false,
+      disableImpactNote: '关闭后切回默认界面风格。',
+      updatedAt: tsNow,
+    },
+  ]
+
+  const auditLogs: AuditLogEntry[] = [
+    {
+      id: 'aud-demo-1',
+      timestamp: nowIso(-240),
+      actor: 'claude-ai',
+      hostId: 'host-hk-edge-01',
+      targetType: 'claude',
+      targetLabel: 'list_hosts',
+      action: 'claude_tool_exec',
+      result: 'success',
+      detail: '只读巡检 3 台纳管主机状态与异常摘要（Claude Code 容器模式）。',
+      viaConfirmation: false,
+    },
+    {
+      id: 'aud-demo-2',
+      timestamp: nowIso(-780),
+      actor: DEMO_ACTOR,
+      hostId: 'host-tokyo-db-01',
+      targetType: 'systemd',
+      targetLabel: 'postgresql@16.service',
+      action: 'systemd_reload',
+      result: 'blocked',
+      detail: '主机 tokyo-db-01 处于断联状态，内核按安全红线拒绝执行写操作 (HTTP 409)。',
+      viaConfirmation: true,
+    },
+    {
+      id: 'aud-demo-3',
+      timestamp: nowIso(-1500),
+      actor: DEMO_ACTOR,
+      hostId: 'host-hk-edge-01',
+      targetType: 'nginx',
+      targetLabel: 'ops-demo.dev',
+      action: 'nginx_reload',
+      result: 'success',
+      detail: '经统一确认弹窗校验 nginx -t 通过后平滑重载配置。',
+      viaConfirmation: true,
+    },
+    {
+      id: 'aud-demo-4',
+      timestamp: nowIso(-3200),
+      actor: DEMO_ACTOR,
+      targetType: 'domain',
+      targetLabel: 'ops-demo.dev',
+      action: 'dns_sync',
+      result: 'success',
+      detail: '从 Cloudflare · demo-edge 与 Aliyun · demo-cn 同步 2 个注册域与 6 条权威解析记录。',
+      viaConfirmation: false,
+    },
+  ]
+
+  const claudeConfig: ClaudeConfigDTO = {
+    configured: true,
+    runtimeMode: 'claude-code',
+    runnerOnline: true,
+    runnerCliVersion: '2.1.335 (Claude Code)',
+    baseUrl: 'https://api.relay.example.com',
+    apiKeyMasked: 'sk-demo-...8f2a',
+    hasApiKey: true,
+    authHeaderMode: 'x-api-key',
+    defaultModel: 'claude-sonnet-5-5',
+    customModels: ['claude-sonnet-5-5', 'claude-opus-4-6'],
+    thinkingEffort: 'medium',
+    showThinking: true,
+    maxTokens: CLAUDE_DEFAULTS.maxTokens,
+    maxToolSteps: CLAUDE_DEFAULTS.maxToolSteps,
+    timeoutSec: CLAUDE_DEFAULTS.timeoutSec,
+    customSystemPrompt:
+      '排查时优先汇总根因结论与影响范围；涉及 sg-app-01 变更前务必给出清晰的 Diff 与回滚说明。',
+    kernelSystemPrompt:
+      '【内核硬红线】1) 严禁触碰 sshd / ohp-* 核心服务与 /etc/ohp/ 密钥目录；2) 断联主机冻结全部写操作；3) 全局急停开启后仅允许只读巡检；4) 所有写工具自动备份并写入审计日志。',
+    globalWriteKillSwitch: false,
+    updatedAt: tsRecent,
+  }
+
+  const claudePolicies: Record<string, ClaudeHostPolicyDTO> = {
+    'host-hk-edge-01': {
+      hostId: 'host-hk-edge-01',
+      hostName: 'hk-edge-01',
+      hostStatus: 'online',
+      permissionTier: 'full_access',
+      debugShellEnabled: true,
+      debugShellActive: true,
+      debugShellRemainingSec: 0,
+      hostNote: '香港边缘网关：允许全授权自动化排查与常开受控调试命令。',
+      updatedAt: tsRecent,
+    },
+    'host-sg-app-01': {
+      hostId: 'host-sg-app-01',
+      hostName: 'sg-app-01',
+      hostStatus: 'online',
+      permissionTier: 'confirm_write',
+      debugShellEnabled: false,
+      debugShellActive: false,
+      debugShellRemainingSec: 0,
+      hostNote: '新加坡应用节点：写操作（如重启 billing-worker）须经 Diff 写前审批。',
+      updatedAt: tsRecent,
+    },
+    'host-tokyo-db-01': {
+      hostId: 'host-tokyo-db-01',
+      hostName: 'tokyo-db-01',
+      hostStatus: 'disconnected',
+      permissionTier: 'read_only',
+      debugShellEnabled: false,
+      debugShellActive: false,
+      debugShellRemainingSec: 0,
+      hostNote: '东京主库节点：仅只读权限，当前探针断联已自动冻结写操作。',
+      updatedAt: tsOld,
+    },
+  }
+
+  const welcomeSessionId = 'sess-demo-welcome'
+  const welcomeSession: ClaudeSessionDetailDTO = {
+    id: welcomeSessionId,
+    title: '全站巡检与异常定位（演示会话）',
+    scopeType: 'global',
+    scopeLabel: '全局运维视角',
+    scopeSublabel: '全部服务器 · 服务 · 域名资产',
+    scopeRoutePath: '/',
+    model: 'claude-sonnet-5-5',
+    thinkingEffort: 'medium',
+    cliSessionId: 'demo-cli-8f2a19c0-4b3e',
+    lastContextTokens: 12740,
+    messageCount: 2,
+    toolCallCount: 1,
+    totalInputTokens: 12740,
+    totalOutputTokens: 486,
+    createdAt: nowIso(-600),
+    updatedAt: nowIso(-580),
+    pendingApprovals: [],
+    messages: [
+      {
+        id: 'msg-demo-u1',
+        sessionId: welcomeSessionId,
+        role: 'user',
+        content: '汇总当前所有纳管主机的实时状态与待处理异常',
+        toolCalls: [],
+        status: 'done',
+        createdAt: nowIso(-600),
+      },
+      {
+        id: 'msg-demo-a1',
+        sessionId: welcomeSessionId,
+        role: 'assistant',
+        thinkingText:
+          '先通过只读工具 list_hosts 拉取全部纳管主机的探针心跳、资源水位与异常列表，再按优先级汇总为表格并给出下一步建议。',
+        content: `已完成全站 3 台主机的只读巡检，当前有 **2 项活跃异常** 与 **1 台断联主机**：
+
+| 主机 | 状态 | AI 授权 | 关键指标 | 待处理项 |
+| --- | --- | --- | --- | --- |
+| \`hk-edge-01\` | 在线 | 全授权 | CPU 24.6% · 磁盘 48.2% | 无异常，边缘反代与宝塔站点正常 |
+| \`sg-app-01\` | 在线 | 审批写 | CPU 54.2% · \`/data\` **88.4%** | **\`billing-worker\` 容器 Exit 137**、\`/data\` 高水位 |
+| \`tokyo-db-01\` | 断联 (27m) | 只读 | 快照冻结 | 断联前残留 \`postgresql@16\` 复制延迟（已冻结写操作） |
+
+### 推荐下一步（可直接在本窗口体验）
+1. 输入 **「帮我重启 sg-app-01 的 billing-worker 容器」** — 体验 **红/绿 Diff 写前审批 + 悬浮实时终端直播**。
+2. 输入 **「帮我打开 Web SSH 终端排查磁盘」** — 体验 **一键跳转交互式模拟终端**。
+3. 点击上方 **` + '`压缩`' + `** 按钮 — 体验 **Claude Code 原生 \`/compact\` 上下文压缩**。`,
+        toolCalls: [
+          {
+            id: 'tc-demo-1',
+            toolName: 'list_hosts',
+            category: 'read',
+            executionMode: 'api',
+            summary: '拉取全部 3 台纳管主机实时状态与异常摘要',
+            status: 'success',
+            output:
+              '{"hosts":[{"id":"host-hk-edge-01","status":"online","anomalies":0},{"id":"host-sg-app-01","status":"online","anomalies":2},{"id":"host-tokyo-db-01","status":"disconnected","anomalies":1}]}',
+            durationMs: 42,
+            textOffset: 0,
+            startedAt: nowIso(-598),
+            finishedAt: nowIso(-598),
+          },
+        ],
+        status: 'done',
+        model: 'claude-sonnet-5-5',
+        thinkingEffort: 'medium',
+        inputTokens: 12740,
+        outputTokens: 486,
+        createdAt: nowIso(-598),
+      },
+    ],
+  }
+
+  return {
+    hosts,
+    hostDetails,
+    btOverviews,
+    sshConfigs,
+    credentials,
+    projects,
+    services,
+    unmappedProcesses,
+    domains,
+    endpoints,
+    dnsAccounts,
+    dnsRecordsByDomain,
+    plugins,
+    pluginSettings: {
+      domains: {
+        pluginId: 'domains',
+        config: { autoSyncIntervalMin: '30' },
+        secretsMasked: {},
+        updatedBy: DEMO_ACTOR,
+        updatedAt: tsRecent,
+      },
+    },
+    auditLogs,
+    claudeConfig,
+    claudePolicies,
+    claudeSessions: {
+      [welcomeSessionId]: welcomeSession,
+    },
+    composeFiles: {
+      'host-hk-edge-01:ops-edge': `services:
+  edge-nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+  core-api:
+    image: ghcr.io/ops-demo/core-api:v2.4.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+  redis-cache:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+`,
+      'host-sg-app-01:ops-app': `services:
+  core-api:
+    image: ghcr.io/ops-demo/core-api:v2.4.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+  billing-worker:
+    image: ghcr.io/ops-demo/billing-worker:v1.9.3
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+`,
+    },
+    systemdUnitFiles: {
+      'host-hk-edge-01:nginx.service': `[Unit]
+Description=A high performance web server and a reverse proxy server
+After=network-online.target
+
+[Service]
+Type=forking
+ExecStartPre=/usr/sbin/nginx -t -q
+ExecStart=/usr/sbin/nginx -g 'daemon on; master_process on;'
+ExecReload=/usr/sbin/nginx -g 'daemon on; master_process on;' -s reload
+
+[Install]
+WantedBy=multi-user.target
+`,
+    },
+  }
+}
+
+let state: DemoState = createInitialDemoState()
+
+export function resetDemoState(): void {
+  for (const [, cancel] of activeRunCancelers) {
+    try {
+      cancel()
+    } catch {
+      // ignore
+    }
+  }
+  activeRunCancelers.clear()
+  for (const [, waiter] of activeApprovalWaiters) {
+    waiter.resolve('cancelled')
+  }
+  activeApprovalWaiters.clear()
+  state = createInitialDemoState()
+}
+
+export function getDemoUnmappedProcesses(): UnmappedHostProcess[] {
+  return clone(state.unmappedProcesses)
+}
+
+function clone<T>(val: T): T {
+  return JSON.parse(JSON.stringify(val)) as T
+}
+
+function isPluginEnabled(pluginId: PluginId): boolean {
+  const found = state.plugins.find((p) => p.id === pluginId)
+  return found ? found.enabled : true
+}
+
+function recordAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): AuditLogEntry {
+  const created: AuditLogEntry = {
+    ...entry,
+    id: nextId('aud'),
+    timestamp: nowIso(),
+  }
+  state.auditLogs = [created, ...state.auditLogs].slice(0, 200)
+  return created
+}
+
+function parseJsonBody(body?: BodyInit | null): Record<string, unknown> {
+  if (typeof body !== 'string' || !body.trim()) return {}
+  try {
+    const parsed = JSON.parse(body)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function makeResponse<T>(
+  status: number,
+  data: unknown,
+  url: string,
+  acceptStatuses?: number[],
+): { status: number; data: T } {
+  const accepted =
+    (status >= 200 && status < 300) ||
+    (Array.isArray(acceptStatuses) && acceptStatuses.includes(status))
+  if (!accepted) {
+    const msg =
+      data && typeof data === 'object' && typeof (data as { message?: unknown }).message === 'string'
+        ? (data as { message: string }).message
+        : data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
+          ? (data as { error: string }).error
+          : `HTTP ${status} (${url})`
+    throw new ApiError(msg, status, data)
+  }
+  return { status, data: clone(data) as T }
+}
+
+function toSessionSummary(detail: ClaudeSessionDetailDTO): ClaudeSessionSummaryDTO {
+  const { messages: _m, pendingApprovals: _p, ...summary } = detail
+  return clone(summary)
+}
+
+function recoverBillingWorkerOnSg(): void {
+  const detail = state.hostDetails['host-sg-app-01']
+  if (detail) {
+    const ctr = detail.dockerContainers.find((c) => c.id === 'ctr-sg-billing-worker')
+    if (ctr) {
+      ctr.state = 'running'
+      ctr.health = 'healthy'
+      ctr.cpuPct = 4.6
+      ctr.memMb = 214
+      ctr.startedAt = nowIso()
+      ctr.recentLogs = [
+        ...ctr.recentLogs,
+        `${nowIso()} INFO billing-worker started cleanly (memory limit OK, queue connected)`,
+      ]
+    }
+  }
+  const host = state.hosts.find((h) => h.id === 'host-sg-app-01')
+  if (host) {
+    host.anomalies = host.anomalies.filter((a) => a.id !== 'anom-sg-billing-exited')
+  }
+  const svc = state.services.find((s) => s.id === 'svc-billing-worker')
+  if (svc) {
+    svc.runtimeRollupStatus = 'healthy'
+    svc.entryCheck = {
+      status: 'ok',
+      url: 'https://media.ops-demo.dev/worker/health',
+      httpCode: 200,
+      latencyMs: 28,
+      checkedAt: nowIso(),
+    }
+    for (const inst of svc.instances) {
+      if (inst.targetObjectId === 'ctr-sg-billing-worker') {
+        inst.status = 'running'
+        inst.updatedAt = nowIso()
+        inst.note = '已恢复运行'
+      }
+    }
+  }
+}
+
+function findHost(hostId: string): ServerNode | undefined {
+  return state.hosts.find((h) => h.id === hostId)
+}
+
+function handleHostAction<T>(
+  hostId: string,
+  body: HostActionRequest,
+  url: string,
+  accept?: number[],
+): { status: number; data: T } {
+  const host = findHost(hostId)
+  if (!host) {
+    return makeResponse<T>(404, { error: `主机 ${hostId} 不存在` }, url, accept)
+  }
+  if (host.probeStatus === 'disconnected') {
+    const auditLog = recordAudit({
+      actor: body.actor || DEMO_ACTOR,
+      hostId,
+      targetType: body.targetType,
+      targetLabel: body.targetLabel,
+      action: body.actionCode || body.action || 'host_action',
+      result: 'blocked',
+      detail: `主机 ${host.name} 当前处于断联状态，内核已拦截写操作并保留历史快照 (HTTP 409)。`,
+      viaConfirmation: Boolean(body.viaConfirmation),
+    })
+    return makeResponse<T>(
+      409,
+      {
+        ok: false,
+        result: 'blocked',
+        message: `主机 ${host.name} 当前探针已断联，禁止执行任何写操作（断联 ≠ 故障恢复）。`,
+        auditLog,
+      },
+      url,
+      accept,
+    )
+  }
+
+  // Apply realistic in-memory side effects for interactive Demo actions
+  if (
+    hostId === 'host-sg-app-01' &&
+    body.targetType === 'docker' &&
+    (body.targetObjectId === 'ctr-sg-billing-worker' || body.targetLabel === 'billing-worker') &&
+    (body.actionCode === 'docker_restart' || body.actionCode === 'docker_start')
+  ) {
+    recoverBillingWorkerOnSg()
+  } else if (body.targetType === 'docker' && body.targetObjectId) {
+    const detail = state.hostDetails[hostId]
+    const ctr = detail?.dockerContainers.find(
+      (c) => c.id === body.targetObjectId || c.name === body.targetLabel,
+    )
+    if (ctr) {
+      if (body.actionCode === 'docker_stop') {
+        ctr.state = 'exited'
+        ctr.health = 'none'
+        ctr.cpuPct = 0
+        ctr.memMb = 0
+      } else if (body.actionCode === 'docker_restart' || body.actionCode === 'docker_start') {
+        ctr.state = 'running'
+        ctr.health = 'healthy'
+        ctr.startedAt = nowIso()
+      }
+    }
+  } else if (body.targetType === 'firewall' && body.targetObjectId) {
+    const detail = state.hostDetails[hostId]
+    const rule = detail?.firewallRules.find((r) => r.id === body.targetObjectId)
+    if (rule) {
+      rule.enabled = !rule.enabled
+    }
+  }
+
+  const auditLog = recordAudit({
+    actor: body.actor || DEMO_ACTOR,
+    hostId,
+    targetType: body.targetType,
+    targetLabel: body.targetLabel,
+    action: body.actionCode || body.action || 'host_action',
+    result: 'success',
+    detail: `演示模式已在 ${host.name} 执行 ${body.actionCode || '操作'}（目标：${body.targetLabel}）。`,
+    viaConfirmation: Boolean(body.viaConfirmation),
+  })
+
+  return makeResponse<T>(
+    200,
+    {
+      ok: true,
+      result: 'success',
+      message: `已在 ${host.name} 执行 ${body.targetLabel} 操作（演示环境）。`,
+      output: `[demo-ssh] ${host.name}: ${body.actionCode || 'action'} ${body.targetLabel} -> OK`,
+      auditLog,
+    },
+    url,
+    accept,
+  )
+}
+
+/* ============================================================================
+ * Main REST Interceptor (routed from src/lib/http.ts when VITE_DEMO_MODE=true)
+ * ========================================================================== */
+
+export async function handleDemoApiRequest<T>(
+  rawUrl: string,
+  options: RequestJsonOptions = {},
+): Promise<{ status: number; data: T }> {
+  // Subtle realistic tick so loading spinners feel natural without slowing UX
+  await new Promise((resolve) => setTimeout(resolve, 45))
+
+  const method = (options.method ?? 'GET').toUpperCase()
+  const parsedUrl = new URL(rawUrl, 'http://demo.local')
+  const pathname = parsedUrl.pathname
+  const qs = parsedUrl.searchParams
+  const body = parseJsonBody(options.body)
+  const accept = options.acceptStatuses
+
+  // 1. Auth & Health & Kernel Info
+  if (pathname === '/api/v1/auth/status' && method === 'GET') {
+    return makeResponse(200, { authEnabled: false, authenticated: true }, rawUrl, accept)
+  }
+  if (pathname === '/api/v1/auth/login' && method === 'POST') {
+    return makeResponse(200, { ok: true, authenticated: true }, rawUrl, accept)
+  }
+  if (pathname === '/api/v1/auth/logout' && method === 'POST') {
+    return makeResponse(200, { ok: true }, rawUrl, accept)
+  }
+  if (pathname === '/api/v1/health' && method === 'GET') {
+    return makeResponse(
+      200,
+      { status: 'ok', version: 'demo-1.0.0', serverTime: nowIso(), dbStatus: 'demo-memory' },
+      rawUrl,
+      accept,
+    )
+  }
+  if (pathname === '/api/v1/kernel/info' && method === 'GET') {
+    const info: KernelInfoResponse = {
+      version: '0.12.0-demo',
+      masterPublicKey: DEMO_MASTER_PUBKEY,
+      addPubkeyCommand: `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${DEMO_MASTER_PUBKEY}' >> ~/.ssh/authorized_keys`,
+      staleThresholdSec: 60,
+      disconnectThresholdSec: 180,
+      reportIntervalSec: 10,
+      availableArtifacts: ['linux-amd64', 'linux-arm64'],
+      listenAddr: '127.0.0.1:18090',
+      defaultProbeServerUrl: 'https://demo.ops-demo.dev:19114',
+    }
+    return makeResponse(200, info, rawUrl, accept)
+  }
+
+  // 2. Plugins & Plugin Settings
+  if (pathname === '/api/v1/plugins' && method === 'GET') {
+    return makeResponse(200, state.plugins, rawUrl, accept)
+  }
+  const pluginMatch = pathname.match(/^\/api\/v1\/plugins\/([^/]+)$/)
+  if (pluginMatch && method === 'PATCH') {
+    const pid = decodeURIComponent(pluginMatch[1]!) as PluginId
+    const plugin = state.plugins.find((p) => p.id === pid)
+    if (!plugin) return makeResponse(404, { error: '插件不存在' }, rawUrl, accept)
+    plugin.enabled = Boolean(body.enabled)
+    plugin.updatedAt = nowIso()
+    recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      targetType: 'plugin',
+      targetLabel: plugin.name,
+      action: plugin.enabled ? 'plugin_enable' : 'plugin_disable',
+      result: 'success',
+      detail: `演示模式已${plugin.enabled ? '启用' : '停用'}插件「${plugin.name}」。`,
+      viaConfirmation: false,
+    })
+    return makeResponse(200, plugin, rawUrl, accept)
+  }
+  const pluginSettingsMatch = pathname.match(/^\/api\/v1\/plugins\/([^/]+)\/settings$/)
+  if (pluginSettingsMatch) {
+    const pid = decodeURIComponent(pluginSettingsMatch[1]!)
+    if (method === 'GET') {
+      const existing = state.pluginSettings[pid] ?? {
+        pluginId: pid,
+        config: {},
+        secretsMasked: {},
+        updatedBy: DEMO_ACTOR,
+        updatedAt: nowIso(),
+      }
+      return makeResponse(200, existing, rawUrl, accept)
+    }
+    if (method === 'PUT') {
+      const prev = state.pluginSettings[pid] ?? {
+        pluginId: pid,
+        config: {},
+        secretsMasked: {},
+        updatedBy: DEMO_ACTOR,
+        updatedAt: nowIso(),
+      }
+      const next: PluginSettingsDTO = {
+        ...prev,
+        config: { ...prev.config, ...((body.config as Record<string, string>) ?? {}) },
+        updatedBy: String(body.actor || DEMO_ACTOR),
+        updatedAt: nowIso(),
+      }
+      state.pluginSettings[pid] = next
+      return makeResponse(200, next, rawUrl, accept)
+    }
+  }
+
+  // 3. Hosts & Host Sub-Resources
+  if (pathname === '/api/v1/hosts' && method === 'GET') {
+    return makeResponse(200, state.hosts, rawUrl, accept)
+  }
+  if (pathname === '/api/v1/hosts/register' && method === 'POST') {
+    const id = String(body.id || nextId('host')).trim()
+    const name = String(body.name || id).trim()
+    const node: ServerNode = {
+      id,
+      name,
+      hostname: String(body.hostname || `${name}.ops-demo.dev`),
+      region: String(body.region || '演示区域'),
+      provider: String(body.provider || 'Demo VPS'),
+      os: String(body.os || 'Ubuntu 24.04 LTS'),
+      kernel: String(body.kernel || '6.8.0-generic'),
+      ip: String(body.ip || '203.0.113.99'),
+      role: String(body.role || '演示纳管节点'),
+      probeStatus: 'online',
+      lastSampleAt: nowIso(),
+      lastSampleChangedAt: nowIso(),
+      isRepeatedSample: false,
+      sampleAgeSec: 2,
+      probeVersion: 'ohp-probe 0.12.0',
+      credentialId: `cred-${id}-ed25519`,
+      hostedProjectIds: [],
+      metrics: {
+        cpuPct: 8.4,
+        memUsedGb: 1.2,
+        memTotalGb: 4,
+        load1: 0.15,
+        diskMaxPct: 22.0,
+        netRxMbps: 1.2,
+        netTxMbps: 0.9,
+        uptimeDays: 1,
+      },
+      anomalies: [],
+    }
+    state.hosts = [...state.hosts, node]
+    state.hostDetails[id] = {
+      hostId: id,
+      sampleHistory: buildSampleHistory(8.4, 30, 1.2, 0.9),
+      disks: [
+        {
+          id: `disk-${id}-root`,
+          mountPoint: '/',
+          device: '/dev/vda1',
+          fsType: 'ext4',
+          usedGb: 11.0,
+          totalGb: 50,
+          usedPct: 22.0,
+          inodePct: 8.1,
+          isDeduplicatedRealMount: true,
+        },
+      ],
+      dockerContainers: [],
+      systemdUnits: [],
+      nginxSites: [],
+      listeningPorts: [],
+      firewallRules: [],
+      sshKeys: [],
+      sshPolicy: {
+        port: 22,
+        permitRootLogin: 'prohibit-password',
+        passwordAuth: false,
+        pubkeyAuth: true,
+        maxAuthTries: 4,
+        fail2banEnabled: false,
+        bannedCount: 0,
+      },
+      processes: [],
+    }
+    state.claudePolicies[id] = {
+      hostId: id,
+      hostName: name,
+      hostStatus: 'online',
+      permissionTier: 'read_only',
+      debugShellEnabled: false,
+      debugShellActive: false,
+      debugShellRemainingSec: 0,
+      hostNote: '',
+      updatedAt: nowIso(),
+    }
+    return makeResponse(
+      201,
+      { hostId: id, name, credentialId: node.credentialId, token: 'ohp_probe_demo_token_only' },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const hostPatchMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)$/)
+  if (hostPatchMatch && method === 'PATCH') {
+    const hostId = decodeURIComponent(hostPatchMatch[1]!)
+    const host = findHost(hostId)
+    if (!host) return makeResponse(404, { error: '主机不存在' }, rawUrl, accept)
+    if (typeof body.name === 'string' && body.name.trim()) host.name = body.name.trim()
+    if (typeof body.region === 'string') host.region = body.region.trim()
+    if (typeof body.provider === 'string') host.provider = body.provider.trim()
+    if (typeof body.role === 'string') host.role = body.role.trim()
+    if (typeof body.ip === 'string') host.ip = body.ip.trim()
+    return makeResponse(200, host, rawUrl, accept)
+  }
+
+  const hostDetailMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/detail$/)
+  if (hostDetailMatch && method === 'GET') {
+    const hostId = decodeURIComponent(hostDetailMatch[1]!)
+    const host = findHost(hostId)
+    const detail = state.hostDetails[hostId]
+    if (!host || !detail) return makeResponse(404, { error: '主机不存在' }, rawUrl, accept)
+    const hostLogs = state.auditLogs.filter((l) => l.hostId === hostId).slice(0, 50)
+    return makeResponse(200, { ...detail, host, auditLogs: hostLogs }, rawUrl, accept)
+  }
+
+  const hostActionsMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/actions$/)
+  if (hostActionsMatch && method === 'POST') {
+    const hostId = decodeURIComponent(hostActionsMatch[1]!)
+    return handleHostAction<T>(hostId, body as unknown as HostActionRequest, rawUrl, accept)
+  }
+
+  const hostProcessesMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/processes$/)
+  if (hostProcessesMatch && method === 'GET') {
+    const hostId = decodeURIComponent(hostProcessesMatch[1]!)
+    const detail = state.hostDetails[hostId]
+    const host = findHost(hostId)
+    if (!detail || !host) return makeResponse(404, { error: '主机不存在' }, rawUrl, accept)
+    const procs = detail.processes ?? []
+    return makeResponse(
+      200,
+      {
+        hostId,
+        source: host.probeStatus === 'disconnected' ? 'probe' : 'live',
+        totalCount: procs.length,
+        runningCount: procs.filter((p) => p.state === 'R').length,
+        sleepingCount: procs.filter((p) => p.state === 'S').length,
+        zombieCount: 0,
+        stoppedCount: 0,
+        processes: procs,
+        fetchedAt: nowIso(),
+        notice:
+          host.probeStatus === 'disconnected'
+            ? '主机已断联，展示断联前进程快照。'
+            : undefined,
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const hostProcDetailMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/processes\/(\d+)$/)
+  if (hostProcDetailMatch && method === 'GET') {
+    const hostId = decodeURIComponent(hostProcDetailMatch[1]!)
+    const pid = Number(hostProcDetailMatch[2])
+    const proc = state.hostDetails[hostId]?.processes?.find((p) => p.pid === pid)
+    if (!proc) return makeResponse(404, { error: '进程不存在' }, rawUrl, accept)
+    const resp: HostProcessDetail = {
+      hostId,
+      process: proc,
+      parentName: proc.ppid === 1 ? 'systemd' : 'dockerd',
+      cwd: proc.name === 'node' ? '/srv/scripts' : '/',
+      exe: `/usr/bin/${proc.name}`,
+      cgroup: proc.systemdUnit ? `/system.slice/${proc.systemdUnit}` : '/docker',
+      openFds: 42,
+      envKeys: ['PATH', 'NODE_ENV', 'TZ'],
+      children: [],
+      fetchedAt: nowIso(),
+    }
+    return makeResponse(200, resp, rawUrl, accept)
+  }
+
+  const hostNetworkLiveMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/network\/live$/)
+  if (hostNetworkLiveMatch && method === 'GET') {
+    const hostId = decodeURIComponent(hostNetworkLiveMatch[1]!)
+    const detail = state.hostDetails[hostId]
+    const host = findHost(hostId)
+    if (!detail || !host) return makeResponse(404, { error: '主机不存在' }, rawUrl, accept)
+    const resp: NetworkLiveResponse = {
+      hostId,
+      listeningPorts: detail.listeningPorts,
+      firewallRules: detail.firewallRules,
+      firewallActive: true,
+      defaultIncoming: 'deny',
+      defaultOutgoing: 'allow',
+      source: host.probeStatus === 'disconnected' ? 'probe' : 'live',
+      fetchedAt: nowIso(),
+    }
+    return makeResponse(200, resp, rawUrl, accept)
+  }
+
+  const dockerLogsMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/docker\/([^/]+)\/logs$/)
+  if (dockerLogsMatch && method === 'GET') {
+    const hostId = decodeURIComponent(dockerLogsMatch[1]!)
+    const ctrName = decodeURIComponent(dockerLogsMatch[2]!)
+    const ctr = state.hostDetails[hostId]?.dockerContainers.find(
+      (c) => c.name === ctrName || c.id === ctrName,
+    )
+    const resp: DockerLogsResponse = {
+      hostId,
+      container: ctrName,
+      tail: Number(qs.get('tail') ?? 100),
+      lines: ctr?.recentLogs ?? [`[demo] no logs for ${ctrName}`],
+      fetchedAt: nowIso(),
+    }
+    return makeResponse(200, resp, rawUrl, accept)
+  }
+
+  const dockerInspectMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/docker\/([^/]+)\/inspect$/)
+  if (dockerInspectMatch && method === 'GET') {
+    const hostId = decodeURIComponent(dockerInspectMatch[1]!)
+    const ctrName = decodeURIComponent(dockerInspectMatch[2]!)
+    const ctr = state.hostDetails[hostId]?.dockerContainers.find(
+      (c) => c.name === ctrName || c.id === ctrName,
+    )
+    if (!ctr) return makeResponse(404, { error: '容器不存在' }, rawUrl, accept)
+    const resp: DockerInspectSummary = {
+      hostId,
+      container: ctr.name,
+      id: ctr.id,
+      image: ctr.image,
+      state: ctr.state,
+      status: ctr.state === 'running' ? 'Up 12 days (healthy)' : 'Exited (137) 14 minutes ago',
+      startedAt: ctr.startedAt,
+      restartCount: ctr.restarts,
+      restartPolicy: 'unless-stopped',
+      networks: ['ops-demo-net'],
+      ports: ctr.ports,
+      mounts: [
+        { type: 'bind', source: `/opt/${ctr.composeProject || 'app'}/config`, destination: '/etc/app', rw: false },
+      ],
+      envKeys: ['APP_ENV', 'LOG_LEVEL', 'TZ'],
+      composeProject: ctr.composeProject,
+      composeService: ctr.composeService || ctr.name,
+      composeWorkdir: ctr.composeWorkdir || '/opt/ops-app',
+      composeConfigFiles: [`${ctr.composeWorkdir || '/opt/ops-app'}/docker-compose.yml`],
+    }
+    return makeResponse(200, resp, rawUrl, accept)
+  }
+
+  const composeFileMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/docker\/compose\/file$/)
+  if (composeFileMatch) {
+    const hostId = decodeURIComponent(composeFileMatch[1]!)
+    const project = qs.get('project') || 'ops-edge'
+    const key = `${hostId}:${project}`
+    if (method === 'GET') {
+      const content =
+        state.composeFiles[key] ??
+        `services:\n  ${project}:\n    image: nginx:1.27-alpine\n    restart: unless-stopped\n`
+      const resp: ComposeFileResponse = {
+        hostId,
+        project,
+        path: `/opt/${project}/docker-compose.yml`,
+        content,
+        editable: true,
+        backupDir: '/var/backups/ohp/compose',
+      }
+      return makeResponse(200, resp, rawUrl, accept)
+    }
+    if (method === 'PUT') {
+      const host = findHost(hostId)
+      if (host?.probeStatus === 'disconnected') {
+        const auditLog = recordAudit({
+          actor: String(body.actor || DEMO_ACTOR),
+          hostId,
+          targetType: 'docker',
+          targetLabel: project,
+          action: 'compose_update',
+          result: 'blocked',
+          detail: '断联主机禁止保存 Compose 文件 (HTTP 409)。',
+          viaConfirmation: Boolean(body.viaConfirmation),
+        })
+        return makeResponse(409, { ok: false, message: '主机已断联，禁止写入。', auditLog }, rawUrl, accept)
+      }
+      state.composeFiles[key] = String(body.content ?? '')
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        hostId,
+        targetType: 'docker',
+        targetLabel: project,
+        action: 'compose_update',
+        result: 'success',
+        detail: `演示模式已保存 ${project} 的 docker-compose.yml 并生成备份。`,
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(
+        200,
+        {
+          ok: true,
+          project,
+          path: `/opt/${project}/docker-compose.yml`,
+          backupPath: `/var/backups/ohp/compose/${project}.yml.bak`,
+          applied: Boolean(body.applyUp),
+          message: '演示模式已保存 Compose 配置。',
+          auditLog,
+        },
+        rawUrl,
+        accept,
+      )
+    }
+  }
+
+  const systemdFileMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/systemd\/([^/]+)\/file$/)
+  if (systemdFileMatch) {
+    const hostId = decodeURIComponent(systemdFileMatch[1]!)
+    const unit = decodeURIComponent(systemdFileMatch[2]!)
+    const key = `${hostId}:${unit}`
+    if (method === 'GET') {
+      return makeResponse(
+        200,
+        {
+          hostId,
+          unit,
+          path: `/etc/systemd/system/${unit}`,
+          content:
+            state.systemdUnitFiles[key] ??
+            `[Unit]\nDescription=${unit}\nAfter=network.target\n\n[Service]\nType=simple\nRestart=on-failure\n`,
+          editable: !unit.startsWith('ohp-') && unit !== 'ssh.service' && unit !== 'sshd.service',
+          backupDir: '/var/backups/ohp/systemd',
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    if (method === 'PUT') {
+      const host = findHost(hostId)
+      if (host?.probeStatus === 'disconnected') {
+        const auditLog = recordAudit({
+          actor: String(body.actor || DEMO_ACTOR),
+          hostId,
+          targetType: 'systemd',
+          targetLabel: unit,
+          action: 'systemd_unit_edit',
+          result: 'blocked',
+          detail: '断联主机禁止编辑 systemd 单元文件 (HTTP 409)。',
+          viaConfirmation: Boolean(body.viaConfirmation),
+        })
+        return makeResponse(409, { ok: false, message: '主机已断联，禁止写入。', auditLog }, rawUrl, accept)
+      }
+      state.systemdUnitFiles[key] = String(body.content ?? '')
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        hostId,
+        targetType: 'systemd',
+        targetLabel: unit,
+        action: 'systemd_unit_edit',
+        result: 'success',
+        detail: `演示模式已保存 ${unit} 单元文件。`,
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(
+        200,
+        {
+          ok: true,
+          unit,
+          path: `/etc/systemd/system/${unit}`,
+          backupPath: `/var/backups/ohp/systemd/${unit}.bak`,
+          reloaded: Boolean(body.daemonReload),
+          restarted: Boolean(body.restartUnit),
+          message: '演示模式已保存 systemd 单元配置。',
+          auditLog,
+        },
+        rawUrl,
+        accept,
+      )
+    }
+  }
+
+  // Host Terminal Preflight
+  const termPreflightMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/terminal\/preflight$/)
+  if (termPreflightMatch && method === 'GET') {
+    if (!isPluginEnabled('web-ssh')) {
+      return makeResponse(
+        403,
+        { error: '插件「SSH 网页终端」已停用，请在插件与设置中启用。' },
+        rawUrl,
+        accept,
+      )
+    }
+    const hostId = decodeURIComponent(termPreflightMatch[1]!)
+    const host = findHost(hostId)
+    const ssh = state.sshConfigs[hostId]
+    if (!host) return makeResponse(404, { error: '主机不存在' }, rawUrl, accept)
+    const disconnected = host.probeStatus === 'disconnected'
+    const resp: TerminalPreflightResponse = {
+      ok: !disconnected && Boolean(ssh?.sshHost),
+      hostId,
+      hostName: host.name,
+      hostStatus: host.probeStatus,
+      pluginEnabled: true,
+      sshConfigured: Boolean(ssh?.sshHost),
+      sshHost: ssh?.sshHost ?? host.ip,
+      sshPort: ssh?.sshPort ?? 22,
+      sshUser: ssh?.sshUser ?? 'root',
+      keyReady: true,
+      reason: disconnected ? 'host_disconnected' : '',
+      message: disconnected
+        ? `主机 ${host.name} 探针已断联，禁止建立新的交互式 SSH 终端会话。`
+        : '演示模式模拟 PTY 已就绪，支持在浏览器中直接体验常见 Linux 运维命令。',
+    }
+    return makeResponse(200, resp, rawUrl, accept)
+  }
+
+  // Host Credentials & SSH Config
+  const hostCredsMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/credentials$/)
+  if (hostCredsMatch && method === 'GET') {
+    const hostId = decodeURIComponent(hostCredsMatch[1]!)
+    return makeResponse(200, state.credentials[hostId] ?? [], rawUrl, accept)
+  }
+  const hostCredRotateMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/credentials\/rotate$/)
+  if (hostCredRotateMatch && method === 'POST') {
+    const hostId = decodeURIComponent(hostCredRotateMatch[1]!)
+    const newCred: HostCredentialSummary = {
+      credentialId: nextId(`cred-${hostId}`),
+      hostId,
+      label: String(body.label || 'rotated-demo'),
+      createdAt: nowIso(),
+      lastUsedAt: '',
+      revokedAt: '',
+      active: true,
+    }
+    const existing = state.credentials[hostId] ?? []
+    if (body.revokeExisting) {
+      for (const c of existing) {
+        c.active = false
+        c.revokedAt = nowIso()
+      }
+    }
+    state.credentials[hostId] = [newCred, ...existing]
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      hostId,
+      targetType: 'host',
+      targetLabel: hostId,
+      action: 'credential_rotate',
+      result: 'success',
+      detail: '演示模式已签发新的探针凭据。',
+      viaConfirmation: Boolean(body.viaConfirmation),
+    })
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        hostId,
+        credentialId: newCred.credentialId,
+        token: 'ohp_probe_demo_rotated_token',
+        createdAt: newCred.createdAt,
+        auditLog,
+      },
+      rawUrl,
+      accept,
+    )
+  }
+  const hostCredRevokeMatch = pathname.match(
+    /^\/api\/v1\/hosts\/([^/]+)\/credentials\/([^/]+)\/revoke$/,
+  )
+  if (hostCredRevokeMatch && method === 'POST') {
+    const hostId = decodeURIComponent(hostCredRevokeMatch[1]!)
+    const credId = decodeURIComponent(hostCredRevokeMatch[2]!)
+    const found = state.credentials[hostId]?.find((c) => c.credentialId === credId)
+    if (found) {
+      found.active = false
+      found.revokedAt = nowIso()
+    }
+    return makeResponse(200, { ok: true }, rawUrl, accept)
+  }
+
+  const hostSshMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/ssh-config$/)
+  if (hostSshMatch) {
+    const hostId = decodeURIComponent(hostSshMatch[1]!)
+    const host = findHost(hostId)
+    if (method === 'GET') {
+      const cfg = state.sshConfigs[hostId] ?? {
+        hostId,
+        sshHost: host?.ip ?? '',
+        sshPort: 22,
+        sshUser: 'root',
+        pubkeyInstalled: false,
+        lastTestStatus: '',
+        lastTestError: '',
+        lastTestedAt: '',
+        masterPublicKey: DEMO_MASTER_PUBKEY,
+        addPubkeyCommand: `mkdir -p ~/.ssh && echo '${DEMO_MASTER_PUBKEY}' >> ~/.ssh/authorized_keys`,
+      }
+      return makeResponse(200, cfg, rawUrl, accept)
+    }
+    if (method === 'PUT') {
+      const next: HostSSHConfig = {
+        ...(state.sshConfigs[hostId] ?? {
+          hostId,
+          sshHost: '',
+          sshPort: 22,
+          sshUser: 'root',
+          pubkeyInstalled: false,
+          lastTestStatus: '',
+          lastTestError: '',
+          lastTestedAt: '',
+          masterPublicKey: DEMO_MASTER_PUBKEY,
+          addPubkeyCommand: `mkdir -p ~/.ssh && echo '${DEMO_MASTER_PUBKEY}' >> ~/.ssh/authorized_keys`,
+        }),
+        sshHost: String(body.sshHost ?? ''),
+        sshPort: Number(body.sshPort ?? 22),
+        sshUser: String(body.sshUser ?? 'root'),
+        pubkeyInstalled: Boolean(body.pubkeyInstalled),
+      }
+      state.sshConfigs[hostId] = next
+      return makeResponse(200, next, rawUrl, accept)
+    }
+  }
+
+  const hostSshTestMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/ssh-config\/test$/)
+  if (hostSshTestMatch && method === 'POST') {
+    const hostId = decodeURIComponent(hostSshTestMatch[1]!)
+    const host = findHost(hostId)
+    const ssh = state.sshConfigs[hostId]
+    const ok = host?.probeStatus !== 'disconnected'
+    return makeResponse(
+      200,
+      {
+        ok,
+        hostId,
+        sshTarget: `${String(body.sshUser || ssh?.sshUser || 'root')}@${String(body.sshHost || ssh?.sshHost || host?.ip || '203.0.113.10')}:${Number(body.sshPort || ssh?.sshPort || 22)}`,
+        remoteHostname: host?.hostname ?? hostId,
+        remoteOs: host?.os ?? 'Ubuntu 24.04 LTS',
+        remoteArch: host?.os.includes('aarch64') ? 'aarch64' : 'x86_64',
+        latencyMs: ok ? 24 : 0,
+        message: ok ? '演示模式 SSH 密钥握手模拟成功。' : '目标主机当前处于断联状态。',
+        testedAt: nowIso(),
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const hostRemoteInstallMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/probe\/remote-install$/)
+  if (hostRemoteInstallMatch && method === 'POST') {
+    const hostId = decodeURIComponent(hostRemoteInstallMatch[1]!)
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      hostId,
+      targetType: 'host',
+      targetLabel: hostId,
+      action: 'probe_remote_install',
+      result: 'success',
+      detail: '演示模式已模拟完成只读探针远端安装。',
+      viaConfirmation: Boolean(body.viaConfirmation),
+    })
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        hostId,
+        credentialId: `cred-${hostId}-ed25519`,
+        serverUrl: String(body.serverUrl || 'https://demo.ops-demo.dev:19114'),
+        message: '演示模式探针安装模拟完成。',
+        output: '[demo] installed ohp-probe.service -> active (running)',
+        auditLog,
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  // 4. Baota Panel Bridge
+  const btBindingMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/bt\/binding$/)
+  if (btBindingMatch) {
+    const hostId = decodeURIComponent(btBindingMatch[1]!)
+    if (method === 'GET') {
+      const ov = state.btOverviews[hostId]
+      return makeResponse(
+        200,
+        ov?.binding ?? {
+          hostId,
+          bound: false,
+          panelUrl: '',
+          apiKeyMasked: '',
+          skipTlsVerify: true,
+          btVersion: '',
+          lastStatus: '',
+          lastError: '',
+          lastCheckedAt: '',
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    if (method === 'PUT') {
+      const existing = state.btOverviews[hostId]
+      const binding = {
+        hostId,
+        bound: true,
+        panelUrl: String(body.panelUrl || 'https://203.0.113.10:8888'),
+        apiKeyMasked: 'bt-demo-...saved',
+        skipTlsVerify: Boolean(body.skipTlsVerify),
+        btVersion: existing?.binding.btVersion || '9.2.0',
+        lastStatus: 'ok',
+        lastError: '',
+        lastCheckedAt: nowIso(),
+      }
+      if (existing) {
+        existing.binding = binding
+      } else {
+        state.btOverviews[hostId] = {
+          binding,
+          system: { system: 'Linux Demo', version: '9.2.0', memTotalMb: 8192, memRealUsedMb: 2800 },
+          sites: [],
+          projects: [],
+          firewallRules: [],
+          crontabs: [],
+          databases: [],
+          fetchedAt: nowIso(),
+          warnings: [],
+        }
+      }
+      return makeResponse(200, binding, rawUrl, accept)
+    }
+    if (method === 'DELETE') {
+      delete state.btOverviews[hostId]
+      return makeResponse(200, { ok: true }, rawUrl, accept)
+    }
+  }
+
+  const btTestMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/bt\/test$/)
+  if (btTestMatch && method === 'POST') {
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        btVersion: '9.2.0',
+        system: 'Ubuntu 24.04.1 LTS',
+        message: '演示模式宝塔面板 API 连通测试通过。',
+        checkedAt: nowIso(),
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const btOverviewMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/bt\/overview$/)
+  if (btOverviewMatch && method === 'GET') {
+    if (!isPluginEnabled('bt-panel')) {
+      return makeResponse(403, { error: '插件「宝塔面板」当前已停用。' }, rawUrl, accept)
+    }
+    const hostId = decodeURIComponent(btOverviewMatch[1]!)
+    const ov = state.btOverviews[hostId]
+    if (!ov) {
+      return makeResponse(
+        200,
+        {
+          binding: {
+            hostId,
+            bound: false,
+            panelUrl: '',
+            apiKeyMasked: '',
+            skipTlsVerify: true,
+            btVersion: '',
+            lastStatus: '',
+            lastError: '',
+            lastCheckedAt: '',
+          },
+          system: null,
+          sites: [],
+          projects: [],
+          firewallRules: [],
+          crontabs: [],
+          databases: [],
+          fetchedAt: nowIso(),
+          warnings: [],
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    return makeResponse(200, { ...ov, fetchedAt: nowIso() }, rawUrl, accept)
+  }
+
+  const btLogsMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/bt\/projects\/([^/]+)\/logs$/)
+  if (btLogsMatch && method === 'GET') {
+    const hostId = decodeURIComponent(btLogsMatch[1]!)
+    const project = decodeURIComponent(btLogsMatch[2]!)
+    return makeResponse(
+      200,
+      {
+        hostId,
+        project,
+        projectType: qs.get('type') || 'Node',
+        tail: Number(qs.get('tail') || 100),
+        lines: [
+          `[${nowIso(-120)}] INFO ${project} listening cleanly`,
+          `[${nowIso(-30)}] INFO GET /health 200 3ms`,
+        ],
+        fetchedAt: nowIso(),
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const btActionsMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/bt\/actions$/)
+  if (btActionsMatch && method === 'POST') {
+    const hostId = decodeURIComponent(btActionsMatch[1]!)
+    const host = findHost(hostId)
+    if (host?.probeStatus === 'disconnected') {
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        hostId,
+        targetType: 'bt_panel',
+        targetLabel: String(body.targetLabel || hostId),
+        action: String(body.action || 'bt_action'),
+        result: 'blocked',
+        detail: '断联主机拦截宝塔面板写操作 (HTTP 409)。',
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(409, { ok: false, result: 'blocked', message: '主机已断联，操作已拦截。', auditLog }, rawUrl, accept)
+    }
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      hostId,
+      targetType: 'bt_panel',
+      targetLabel: String(body.targetLabel || hostId),
+      action: String(body.action || 'bt_action'),
+      result: 'success',
+      detail: `演示模式已执行宝塔操作 ${String(body.action || '')} (${String(body.targetLabel || '')})。`,
+      viaConfirmation: Boolean(body.viaConfirmation),
+    })
+    return makeResponse(
+      200,
+      { ok: true, result: 'success', message: '演示模式宝塔操作执行成功。', auditLog },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const hostDiscoverMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/discover$/)
+  if (hostDiscoverMatch && method === 'POST') {
+    const hostId = decodeURIComponent(hostDiscoverMatch[1]!)
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      hostId,
+      targetType: 'host',
+      targetLabel: hostId,
+      action: 'discover_assets',
+      result: 'success',
+      detail: '演示模式已同步主机 Docker / systemd / 宝塔 / Nginx 资产。',
+      viaConfirmation: false,
+    })
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        hostId,
+        projectsUpserted: 2,
+        servicesUpserted: 3,
+        instancesUpserted: 5,
+        domainsUpserted: 2,
+        endpointsUpserted: 4,
+        linkedEndpoints: 3,
+        warnings: [],
+        syncedAt: nowIso(),
+        auditLog,
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  // 5. Services, Domains, DNS Accounts & Audit
+  if (pathname === '/api/v1/services' && method === 'GET') {
+    return makeResponse(
+      200,
+      { projects: state.projects, services: state.services },
+      rawUrl,
+      accept,
+    )
+  }
+  if (pathname === '/api/v1/audit' && method === 'GET') {
+    const hostIdFilter = qs.get('hostId')
+    const limit = Number(qs.get('limit') || 150)
+    const filtered = hostIdFilter
+      ? state.auditLogs.filter((l) => l.hostId === hostIdFilter)
+      : state.auditLogs
+    return makeResponse(200, filtered.slice(0, limit), rawUrl, accept)
+  }
+
+  if (pathname === '/api/v1/domains' && method === 'GET') {
+    if (!isPluginEnabled('domains')) {
+      return makeResponse(403, { error: '插件「域名资产」当前已停用。' }, rawUrl, accept)
+    }
+    return makeResponse(
+      200,
+      { domains: state.domains, endpoints: state.endpoints },
+      rawUrl,
+      accept,
+    )
+  }
+
+  if (pathname === '/api/v1/domains/accounts') {
+    if (method === 'GET') {
+      return makeResponse(200, { accounts: state.dnsAccounts }, rawUrl, accept)
+    }
+    if (method === 'POST') {
+      const provider = body.provider === 'aliyun' ? 'aliyun' : 'cloudflare'
+      const acct: DNSProviderAccountDTO = {
+        id: nextId('acct'),
+        provider,
+        name: String(body.name || `${provider} · demo`),
+        note: typeof body.note === 'string' ? body.note : '',
+        enabled: body.enabled !== false,
+        secretsMasked:
+          provider === 'aliyun'
+            ? { aliyunAccessKeyId: 'LTAI-demo-...new' }
+            : { cloudflareApiToken: 'cf-demo-...new' },
+        lastTestedAt: nowIso(),
+        lastTestOk: true,
+        lastTestMessage: '演示账号已保存',
+        domainCount: 0,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      }
+      state.dnsAccounts = [...state.dnsAccounts, acct]
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'domain',
+        targetLabel: acct.name,
+        action: 'dns_account_create',
+        result: 'success',
+        detail: `演示模式已添加 DNS 账号「${acct.name}」。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(201, { ok: true, account: acct, auditLog, message: '已添加演示 DNS 账号。' }, rawUrl, accept)
+    }
+  }
+
+  const dnsAcctMatch = pathname.match(/^\/api\/v1\/domains\/accounts\/([^/]+)$/)
+  if (dnsAcctMatch) {
+    const id = decodeURIComponent(dnsAcctMatch[1]!)
+    const idx = state.dnsAccounts.findIndex((a) => a.id === id)
+    if (idx === -1) return makeResponse(404, { error: 'DNS 账号不存在' }, rawUrl, accept)
+    if (method === 'PUT') {
+      const prev = state.dnsAccounts[idx]!
+      const updated: DNSProviderAccountDTO = {
+        ...prev,
+        name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : prev.name,
+        note: typeof body.note === 'string' ? body.note : prev.note,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : prev.enabled,
+        updatedAt: nowIso(),
+      }
+      state.dnsAccounts[idx] = updated
+      return makeResponse(200, { ok: true, account: updated, message: '已更新 DNS 账号。' }, rawUrl, accept)
+    }
+    if (method === 'DELETE') {
+      const removed = state.dnsAccounts[idx]!
+      state.dnsAccounts = state.dnsAccounts.filter((a) => a.id !== id)
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'domain',
+        targetLabel: removed.name,
+        action: 'dns_account_delete',
+        result: 'success',
+        detail: `演示模式已移除 DNS 账号「${removed.name}」。`,
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(200, { ok: true, auditLog, message: '已移除 DNS 账号。' }, rawUrl, accept)
+    }
+  }
+
+  const dnsAcctTestMatch = pathname.match(/^\/api\/v1\/domains\/accounts\/([^/]+)\/test$/)
+  if (dnsAcctTestMatch && method === 'POST') {
+    const id = decodeURIComponent(dnsAcctTestMatch[1]!)
+    const acct = state.dnsAccounts.find((a) => a.id === id)
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        results: [
+          {
+            provider: acct?.provider ?? 'cloudflare',
+            accountId: id,
+            accountName: acct?.name ?? id,
+            configured: true,
+            ok: true,
+            zoneCount: acct?.domainCount ?? 1,
+            domainApiOk: true,
+            latencyMs: 92,
+            message: '演示模式 DNS 服务商连通校验成功。',
+          },
+        ],
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  if (pathname === '/api/v1/domains/providers/test' && method === 'POST') {
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        results: state.dnsAccounts.map((a) => ({
+          provider: a.provider,
+          accountId: a.id,
+          accountName: a.name,
+          configured: true,
+          ok: true,
+          zoneCount: a.domainCount,
+          domainApiOk: true,
+          latencyMs: 88,
+          message: '演示模式连通正常',
+        })),
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  if (pathname === '/api/v1/domains/sync' && method === 'POST') {
+    const now = nowIso()
+    for (const d of state.domains) d.lastSyncedAt = now
+    const totalRecs = Object.values(state.dnsRecordsByDomain).reduce((s, r) => s + r.length, 0)
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      targetType: 'domain',
+      targetLabel: '全部注册域',
+      action: 'dns_sync',
+      result: 'success',
+      detail: `演示模式已同步 ${state.domains.length} 个注册域、${totalRecs} 条 DNS 记录。`,
+      viaConfirmation: false,
+    })
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        providersSynced: ['cloudflare', 'aliyun'],
+        accountsSynced: state.dnsAccounts.length,
+        domainsSynced: state.domains.length,
+        recordsSynced: totalRecs,
+        endpointsUpdated: state.endpoints.length,
+        warnings: [],
+        auditLog,
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const domainRecordsMatch = pathname.match(/^\/api\/v1\/domains\/([^/]+)\/records$/)
+  if (domainRecordsMatch) {
+    const domId = decodeURIComponent(domainRecordsMatch[1]!)
+    const dom = state.domains.find((d) => d.id === domId)
+    if (!dom) return makeResponse(404, { error: '注册域不存在' }, rawUrl, accept)
+    if (method === 'GET') {
+      return makeResponse(
+        200,
+        {
+          domainId: dom.id,
+          domain: dom.domain,
+          provider: dom.provider || 'cloudflare',
+          providerZoneId: dom.providerZoneId || '',
+          lastSyncedAt: dom.lastSyncedAt,
+          records: state.dnsRecordsByDomain[domId] ?? [],
+          warnings: [],
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    if (method === 'POST') {
+      const rr = String(body.rr || '@').trim()
+      const fqdn = rr === '@' ? dom.domain : `${rr}.${dom.domain}`
+      const rec: DNSRecord = {
+        id: nextId('rec'),
+        registeredDomainId: dom.id,
+        provider: dom.provider || 'cloudflare',
+        providerRecordId: nextId('prov-rec'),
+        fqdn,
+        rr,
+        type: String(body.type || 'A'),
+        content: String(body.content || '203.0.113.10'),
+        ttl: Number(body.ttl || 300),
+        proxied: typeof body.proxied === 'boolean' ? body.proxied : false,
+        priority: typeof body.priority === 'number' ? body.priority : null,
+        status: 'active',
+        remark: typeof body.remark === 'string' ? body.remark : undefined,
+        syncedAt: nowIso(),
+      }
+      state.dnsRecordsByDomain[domId] = [...(state.dnsRecordsByDomain[domId] ?? []), rec]
+      dom.recordCount = state.dnsRecordsByDomain[domId]!.length
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'domain',
+        targetLabel: `${rec.fqdn} (${rec.type})`,
+        action: 'dns_record_create',
+        result: 'success',
+        detail: `演示模式已新增 DNS 记录 ${rec.fqdn} ${rec.type} -> ${rec.content}。`,
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(201, { ok: true, record: rec, auditLog, message: '已新增 DNS 解析记录（演示内存态）。' }, rawUrl, accept)
+    }
+  }
+
+  const domainRecordItemMatch = pathname.match(/^\/api\/v1\/domains\/([^/]+)\/records\/([^/]+)$/)
+  if (domainRecordItemMatch) {
+    const domId = decodeURIComponent(domainRecordItemMatch[1]!)
+    const recId = decodeURIComponent(domainRecordItemMatch[2]!)
+    const dom = state.domains.find((d) => d.id === domId)
+    const list = state.dnsRecordsByDomain[domId] ?? []
+    const idx = list.findIndex((r) => r.id === recId || r.providerRecordId === recId)
+    if (!dom || idx === -1) return makeResponse(404, { error: 'DNS 记录不存在' }, rawUrl, accept)
+    if (method === 'PUT') {
+      const prev = list[idx]!
+      const rr = typeof body.rr === 'string' && body.rr.trim() ? body.rr.trim() : prev.rr
+      const updated: DNSRecord = {
+        ...prev,
+        rr,
+        fqdn: rr === '@' ? dom.domain : `${rr}.${dom.domain}`,
+        type: typeof body.type === 'string' ? body.type : prev.type,
+        content: typeof body.content === 'string' ? body.content : prev.content,
+        ttl: typeof body.ttl === 'number' ? body.ttl : prev.ttl,
+        proxied: typeof body.proxied === 'boolean' ? body.proxied : prev.proxied,
+        remark: typeof body.remark === 'string' ? body.remark : prev.remark,
+        syncedAt: nowIso(),
+      }
+      list[idx] = updated
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'domain',
+        targetLabel: `${updated.fqdn} (${updated.type})`,
+        action: 'dns_record_update',
+        result: 'success',
+        detail: `演示模式已更新 DNS 记录 ${updated.fqdn} -> ${updated.content}。`,
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(200, { ok: true, record: updated, auditLog, message: '已更新 DNS 解析记录。' }, rawUrl, accept)
+    }
+    if (method === 'DELETE') {
+      const removed = list[idx]!
+      state.dnsRecordsByDomain[domId] = list.filter((_, i) => i !== idx)
+      dom.recordCount = state.dnsRecordsByDomain[domId]!.length
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'domain',
+        targetLabel: `${removed.fqdn} (${removed.type})`,
+        action: 'dns_record_delete',
+        result: 'success',
+        detail: `演示模式已删除 DNS 记录 ${removed.fqdn} (${removed.type})。`,
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(200, { ok: true, auditLog, message: '已删除 DNS 解析记录。' }, rawUrl, accept)
+    }
+  }
+
+  const endpointProbeMatch = pathname.match(/^\/api\/v1\/domains\/endpoints\/([^/]+)\/probe$/)
+  if (endpointProbeMatch && method === 'POST') {
+    const epId = decodeURIComponent(endpointProbeMatch[1]!)
+    const ep = state.endpoints.find((e) => e.id === epId)
+    if (!ep) return makeResponse(404, { error: '入口不存在' }, rawUrl, accept)
+    ep.observedAt = nowIso()
+    ep.httpLatencyMs = Math.max(22, Math.round(35 + Math.random() * 25))
+    return makeResponse(
+      200,
+      { ok: true, endpoint: ep, message: `演示探活完成：HTTP ${ep.httpStatus ?? 200} (${ep.httpLatencyMs}ms)` },
+      rawUrl,
+      accept,
+    )
+  }
+
+  // 6. Claude Control Plane REST Endpoints
+  if (pathname === '/api/v1/claude/config') {
+    if (method === 'GET') {
+      return makeResponse(200, state.claudeConfig, rawUrl, accept)
+    }
+    if (method === 'PUT') {
+      const req = body as UpdateClaudeConfigRequest
+      const prev = state.claudeConfig
+      const nextMode: ClaudeRuntimeMode =
+        req.runtimeMode === 'direct-api' || req.runtimeMode === 'claude-code'
+          ? req.runtimeMode
+          : prev.runtimeMode
+      state.claudeConfig = {
+        ...prev,
+        runtimeMode: nextMode,
+        baseUrl: typeof req.baseUrl === 'string' && req.baseUrl.trim() ? req.baseUrl.trim() : prev.baseUrl,
+        authHeaderMode:
+          req.authHeaderMode === 'bearer' || req.authHeaderMode === 'x-api-key'
+            ? req.authHeaderMode
+            : prev.authHeaderMode,
+        defaultModel:
+          typeof req.defaultModel === 'string' && req.defaultModel.trim()
+            ? req.defaultModel.trim()
+            : prev.defaultModel,
+        customModels: Array.isArray(req.customModels) ? req.customModels : prev.customModels,
+        thinkingEffort: req.thinkingEffort ?? prev.thinkingEffort,
+        showThinking: typeof req.showThinking === 'boolean' ? req.showThinking : prev.showThinking,
+        maxTokens: typeof req.maxTokens === 'number' ? req.maxTokens : prev.maxTokens,
+        maxToolSteps: typeof req.maxToolSteps === 'number' ? req.maxToolSteps : prev.maxToolSteps,
+        timeoutSec: typeof req.timeoutSec === 'number' ? req.timeoutSec : prev.timeoutSec,
+        customSystemPrompt:
+          typeof req.customSystemPrompt === 'string'
+            ? req.customSystemPrompt
+            : prev.customSystemPrompt,
+        globalWriteKillSwitch:
+          typeof req.globalWriteKillSwitch === 'boolean'
+            ? req.globalWriteKillSwitch
+            : prev.globalWriteKillSwitch,
+        hasApiKey: req.clearApiKey ? false : req.apiKey ? true : prev.hasApiKey,
+        configured: req.clearApiKey ? false : req.apiKey ? true : prev.configured,
+        apiKeyMasked: req.clearApiKey
+          ? ''
+          : req.apiKey
+            ? `${req.apiKey.slice(0, 6)}...demo`
+            : prev.apiKeyMasked,
+        updatedAt: nowIso(),
+      }
+      recordAudit({
+        actor: DEMO_ACTOR,
+        targetType: 'claude',
+        targetLabel: 'Claude AI 配置',
+        action: 'claude_config_update',
+        result: 'success',
+        detail: `演示模式已更新 Claude 配置（引擎=${state.claudeConfig.runtimeMode}，急停=${state.claudeConfig.globalWriteKillSwitch ? '开' : '关'}）。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(200, state.claudeConfig, rawUrl, accept)
+    }
+  }
+
+  if (pathname === '/api/v1/claude/config/test' && method === 'POST') {
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        latencyMs: 184,
+        model: String(body.model || state.claudeConfig.defaultModel),
+        message: '演示模式连通测试通过（模拟中转接口响应）。',
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  if (pathname === '/api/v1/claude/config/models' && method === 'POST') {
+    return makeResponse(
+      200,
+      {
+        ok: true,
+        models: [
+          { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5 (Demo)', ownedBy: 'anthropic-relay' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', ownedBy: 'anthropic-relay' },
+          { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', ownedBy: 'anthropic-relay' },
+          { id: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5', ownedBy: 'anthropic-relay' },
+        ],
+        message: '演示模式已拉取 4 个可用模型。',
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  if (pathname === '/api/v1/claude/policies' && method === 'GET') {
+    return makeResponse(200, { items: Object.values(state.claudePolicies) }, rawUrl, accept)
+  }
+
+  const hostPolicyMatch = pathname.match(/^\/api\/v1\/claude\/hosts\/([^/]+)\/policy$/)
+  if (hostPolicyMatch) {
+    const hostId = decodeURIComponent(hostPolicyMatch[1]!)
+    const policy = state.claudePolicies[hostId]
+    if (!policy) return makeResponse(404, { error: '主机策略不存在' }, rawUrl, accept)
+    if (method === 'GET') {
+      return makeResponse(200, policy, rawUrl, accept)
+    }
+    if (method === 'PUT') {
+      const req = body as unknown as UpdateClaudeHostPolicyRequest
+      const validTiers: ClaudePermissionTier[] = ['disabled', 'read_only', 'confirm_write', 'full_access']
+      if (!validTiers.includes(req.permissionTier)) {
+        return makeResponse(400, { error: '无效的 permissionTier' }, rawUrl, accept)
+      }
+      policy.permissionTier = req.permissionTier
+      policy.hostNote = typeof req.hostNote === 'string' ? req.hostNote : policy.hostNote
+      if (req.permissionTier === 'full_access') {
+        policy.debugShellEnabled = true
+        policy.debugShellActive = true
+        policy.debugShellExpiresAt = undefined
+        policy.debugShellRemainingSec = 0
+      } else if (req.permissionTier === 'disabled') {
+        policy.debugShellEnabled = false
+        policy.debugShellActive = false
+        policy.debugShellExpiresAt = undefined
+        policy.debugShellRemainingSec = 0
+      }
+      policy.updatedAt = nowIso()
+      recordAudit({
+        actor: DEMO_ACTOR,
+        hostId,
+        targetType: 'claude',
+        targetLabel: policy.hostName,
+        action: 'claude_policy_update',
+        result: 'success',
+        detail: `演示模式已将主机 ${policy.hostName} AI 授权级别调整为 ${policy.permissionTier}。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(200, policy, rawUrl, accept)
+    }
+  }
+
+  const hostDebugShellMatch = pathname.match(/^\/api\/v1\/claude\/hosts\/([^/]+)\/debug-shell$/)
+  if (hostDebugShellMatch && method === 'POST') {
+    const hostId = decodeURIComponent(hostDebugShellMatch[1]!)
+    const policy = state.claudePolicies[hostId]
+    if (!policy) return makeResponse(404, { error: '主机策略不存在' }, rawUrl, accept)
+    const enabled = Boolean(body.enabled)
+    const ttlMinutes = Number(body.ttlMinutes || 30)
+    policy.debugShellEnabled = enabled
+    policy.debugShellActive = enabled
+    if (enabled) {
+      policy.debugShellExpiresAt = nowIso(ttlMinutes * 60)
+      policy.debugShellRemainingSec = ttlMinutes * 60
+    } else {
+      policy.debugShellExpiresAt = undefined
+      policy.debugShellRemainingSec = 0
+    }
+    policy.updatedAt = nowIso()
+    return makeResponse(200, policy, rawUrl, accept)
+  }
+
+  if (pathname === '/api/v1/claude/sessions') {
+    if (method === 'GET') {
+      const items = Object.values(state.claudeSessions)
+        .map(toSessionSummary)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      return makeResponse(200, { items }, rawUrl, accept)
+    }
+    if (method === 'POST') {
+      const req = body as unknown as CreateClaudeSessionRequest
+      const id = nextId('sess')
+      const ts = nowIso()
+      const created: ClaudeSessionDetailDTO = {
+        id,
+        title: req.title?.trim() || `${req.scopeLabel || '运维排查'} · 新会话`,
+        scopeType: req.scopeType || 'global',
+        scopeTargetId: req.scopeTargetId,
+        scopeLabel: req.scopeLabel || '全局运维视角',
+        scopeSublabel: req.scopeSublabel || '',
+        scopeRoutePath: req.scopeRoutePath || '/',
+        model: req.model || state.claudeConfig.defaultModel,
+        thinkingEffort: req.thinkingEffort || state.claudeConfig.thinkingEffort,
+        cliSessionId: undefined,
+        lastContextTokens: 0,
+        messageCount: 0,
+        toolCallCount: 0,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        createdAt: ts,
+        updatedAt: ts,
+        messages: [],
+        pendingApprovals: [],
+      }
+      state.claudeSessions[id] = created
+      return makeResponse(201, created, rawUrl, accept)
+    }
+  }
+
+  if (pathname === '/api/v1/claude/sessions/cleanup' && method === 'POST') {
+    const req = body as unknown as CleanupClaudeSessionsRequest
+    const allIds = Object.keys(state.claudeSessions)
+    let toDelete: string[] = []
+    if (req.mode === 'all') {
+      toDelete = allIds
+    } else if (req.mode === 'ids' && Array.isArray(req.sessionIds)) {
+      toDelete = req.sessionIds.filter((id) => id in state.claudeSessions)
+    } else if (req.mode === 'host' && req.hostId) {
+      toDelete = allIds.filter((id) => state.claudeSessions[id]?.scopeTargetId === req.hostId)
+    } else if (req.mode === 'older_than_days') {
+      const cutoff = Date.now() - (req.olderThanDays ?? 7) * 86400 * 1000
+      toDelete = allIds.filter((id) => Date.parse(state.claudeSessions[id]!.updatedAt) < cutoff)
+    }
+    for (const id of toDelete) delete state.claudeSessions[id]
+    return makeResponse(200, { ok: true, deletedCount: toDelete.length }, rawUrl, accept)
+  }
+
+  const sessItemMatch = pathname.match(/^\/api\/v1\/claude\/sessions\/([^/]+)$/)
+  if (sessItemMatch) {
+    const sid = decodeURIComponent(sessItemMatch[1]!)
+    const sess = state.claudeSessions[sid]
+    if (!sess) return makeResponse(404, { error: '会话不存在' }, rawUrl, accept)
+    if (method === 'GET') {
+      return makeResponse(200, sess, rawUrl, accept)
+    }
+    if (method === 'PATCH') {
+      const req = body as UpdateClaudeSessionRequest
+      if (typeof req.title === 'string' && req.title.trim()) sess.title = req.title.trim()
+      if (typeof req.model === 'string' && req.model.trim()) sess.model = req.model.trim()
+      if (req.thinkingEffort) sess.thinkingEffort = req.thinkingEffort
+      sess.updatedAt = nowIso()
+      return makeResponse(200, toSessionSummary(sess), rawUrl, accept)
+    }
+    if (method === 'DELETE') {
+      delete state.claudeSessions[sid]
+      return makeResponse(200, { ok: true }, rawUrl, accept)
+    }
+  }
+
+  const sessCancelMatch = pathname.match(/^\/api\/v1\/claude\/sessions\/([^/]+)\/cancel$/)
+  if (sessCancelMatch && method === 'POST') {
+    const sid = decodeURIComponent(sessCancelMatch[1]!)
+    activeRunCancelers.get(sid)?.()
+    return makeResponse(200, { ok: true }, rawUrl, accept)
+  }
+
+  const sessCompactMatch = pathname.match(/^\/api\/v1\/claude\/sessions\/([^/]+)\/compact$/)
+  if (sessCompactMatch && method === 'POST') {
+    const sid = decodeURIComponent(sessCompactMatch[1]!)
+    const sess = state.claudeSessions[sid]
+    if (!sess) return makeResponse(404, { error: '会话不存在' }, rawUrl, accept)
+    await new Promise((r) => setTimeout(r, 420))
+    const preTokens = Math.max(3200, sess.lastContextTokens || 12740)
+    const postTokens = Math.max(1400, Math.round(preTokens * 0.23))
+    const droppedTokens = Math.max(0, preTokens - postTokens)
+    sess.lastContextTokens = postTokens
+    sess.updatedAt = nowIso()
+    const resp: CompactClaudeSessionResponse = {
+      ok: true,
+      preTokens,
+      postTokens,
+      droppedTokens,
+      durationMs: 420,
+      message: `演示模式已完成上下文压缩（${preTokens} → ${postTokens} tokens）。`,
+    }
+    return makeResponse(200, resp, rawUrl, accept)
+  }
+
+  const approvalMatch = pathname.match(/^\/api\/v1\/claude\/approvals\/([^/]+)\/decision$/)
+  if (approvalMatch && method === 'POST') {
+    const apprId = decodeURIComponent(approvalMatch[1]!)
+    const decision = body.decision === 'approve' ? 'approve' : 'reject'
+    const waiter = activeApprovalWaiters.get(apprId)
+    if (!waiter) {
+      return makeResponse(409, { error: '该审批请求已失效或不再等待响应。' }, rawUrl, accept)
+    }
+    const updated: ClaudeApprovalDTO = {
+      ...waiter.approval,
+      status: decision === 'approve' ? 'approved' : 'rejected',
+      decidedAt: nowIso(),
+    }
+    activeApprovalWaiters.delete(apprId)
+    waiter.resolve(decision)
+    return makeResponse(200, { ok: true, approval: updated }, rawUrl, accept)
+  }
+
+  return makeResponse(404, { error: `演示模式未匹配的接口：${method} ${pathname}` }, rawUrl, accept)
+}
+
+/* ============================================================================
+ * Interactive Claude SSE Simulator (Live PiP, Diff Approvals, Web SSH uiAction)
+ * ========================================================================== */
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function emitTextStreamed(
+  text: string,
+  onEvent: (ev: ClaudeSseEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const chunkSize = 18
+  for (let i = 0; i < text.length; i += chunkSize) {
+    await sleepAbortable(22, signal)
+    onEvent({ type: 'text_delta', data: { delta: text.slice(i, i + chunkSize) } })
+  }
+}
+
+export async function streamDemoClaudeMessage(
+  sessionId: string,
+  payload: SendClaudeMessageRequest,
+  onEvent: (ev: ClaudeSseEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const sess = state.claudeSessions[sessionId]
+  if (!sess) {
+    throw new ApiError('会话不存在', 404)
+  }
+
+  const localController = new AbortController()
+  const onOuterAbort = () => localController.abort()
+  signal?.addEventListener('abort', onOuterAbort, { once: true })
+  activeRunCancelers.set(sessionId, () => localController.abort())
+
+  const runSignal = localController.signal
+  const userMsgId = nextId('msg-u')
+  const assistantMsgId = nextId('msg-a')
+  const model = payload.model || sess.model || state.claudeConfig.defaultModel
+  const thinkingEffort: ClaudeThinkingEffort =
+    payload.thinkingEffort || sess.thinkingEffort || state.claudeConfig.thinkingEffort
+
+  const userMsg: ClaudeMessageDTO = {
+    id: userMsgId,
+    sessionId,
+    role: 'user',
+    content: payload.content,
+    toolCalls: [],
+    status: 'done',
+    createdAt: nowIso(),
+  }
+
+  let accThinking = ''
+  let accContent = ''
+  const accToolCalls: ClaudeToolCallRecord[] = []
+
+  const emit = (ev: ClaudeSseEvent) => {
+    if (ev.type === 'thinking_delta') accThinking += ev.data.delta
+    if (ev.type === 'text_delta') accContent += ev.data.delta
+    onEvent(ev)
+  }
+
+  try {
+    emit({
+      type: 'session_meta',
+      data: {
+        sessionId,
+        userMessageId: userMsgId,
+        assistantMessageId: assistantMsgId,
+        model,
+        thinkingEffort,
+      },
+    })
+
+    const lower = payload.content.toLowerCase()
+    const isWebSshIntent =
+      /web\s*ssh|打开终端|打开\s*ssh|终端|terminal|交互式/.test(lower) &&
+      !/重启|restart|修复|fix/.test(lower)
+    const isWriteIntent = /重启|restart|修复|fix|启动|start|清理|写|billing-worker/.test(lower)
+    const isTokyoIntent = /tokyo|东京|postgres|主库/.test(lower)
+
+    if (isWebSshIntent) {
+      if (thinkingEffort !== 'off') {
+        emit({
+          type: 'thinking_delta',
+          data: { delta: '用户希望进入交互式 Web SSH 终端，检查各主机的 SSH 就绪状态并返回一键直达入口。' },
+        })
+        await sleepAbortable(180, runSignal)
+      }
+
+      const tcId = nextId('tc')
+      const startedAt = nowIso()
+      emit({
+        type: 'tool_start',
+        data: {
+          toolCallId: tcId,
+          toolName: 'open_web_ssh',
+          category: 'read',
+          executionMode: 'api',
+          summary: '准备交互式 Web SSH 终端快捷入口',
+          textOffset: 0,
+        },
+      })
+      await sleepAbortable(220, runSignal)
+
+      const webSshEnabled = isPluginEnabled('web-ssh')
+      const tcDone: ClaudeToolCallRecord = {
+        id: tcId,
+        toolName: 'open_web_ssh',
+        category: 'read',
+        executionMode: 'api',
+        summary: '已生成交互式 Web SSH 终端入口（含推荐只读排查命令）',
+        status: 'success',
+        durationMs: 48,
+        textOffset: 0,
+        uiAction: {
+          type: 'open_web_ssh',
+          webSshPluginEnabled: webSshEnabled,
+          initialCommand: 'df -h && docker ps',
+          targets: state.hosts.map((h) => ({
+            hostId: h.id,
+            hostName: h.name,
+            hostStatus: h.probeStatus,
+            ready: webSshEnabled && h.probeStatus !== 'disconnected',
+            sshTarget: `${state.sshConfigs[h.id]?.sshUser || 'root'}@${h.ip}:22`,
+            routePath: `/hosts/${h.id}?tab=terminal`,
+            reason: !webSshEnabled
+              ? 'plugin_disabled'
+              : h.probeStatus === 'disconnected'
+                ? 'host_disconnected'
+                : undefined,
+            reasonLabel: !webSshEnabled
+              ? '终端插件已停用'
+              : h.probeStatus === 'disconnected'
+                ? '主机断联'
+                : undefined,
+          })),
+        },
+        startedAt,
+        finishedAt: nowIso(),
+      }
+      accToolCalls.push(tcDone)
+      emit({ type: 'tool_done', data: { toolCall: tcDone } })
+
+      await emitTextStreamed(
+        `已为你准备好在线模拟 **Web SSH 终端**入口（见上方快捷按钮）：\n\n1. 点击 **\`打开 hk-edge-01 SSH 终端\`** 或 **\`打开 sg-app-01 SSH 终端\`** 即可进入交互式终端。\n2. 跳转后顶部会出现安全的 **「运行 \`df -h && docker ps\`」** 确认条（绝不未经点击自动执行）。\n3. \`tokyo-db-01\` 当前处于断联状态，已按红线禁止建连。`,
+        emit,
+        runSignal,
+      )
+    } else if (isWriteIntent) {
+      const targetHostId = isTokyoIntent
+        ? 'host-tokyo-db-01'
+        : sess.scopeType === 'host' && sess.scopeTargetId && state.claudePolicies[sess.scopeTargetId]
+          ? sess.scopeTargetId
+          : 'host-sg-app-01'
+      const targetHost = findHost(targetHostId) ?? state.hosts[1]!
+      const policy = state.claudePolicies[targetHost.id]
+
+      if (thinkingEffort !== 'off') {
+        emit({
+          type: 'thinking_delta',
+          data: {
+            delta: `目标主机为 ${targetHost.name}（授权级别 ${policy?.permissionTier ?? 'confirm_write'}，全局急停=${state.claudeConfig.globalWriteKillSwitch}）。先校验写权限与主机连通性，再发起受控容器重启。`,
+          },
+        })
+        await sleepAbortable(200, runSignal)
+      }
+
+      const tcId = nextId('tc')
+      const startedAt = nowIso()
+      const cmdStr =
+        targetHost.id === 'host-sg-app-01'
+          ? 'docker restart billing-worker'
+          : `docker restart edge-nginx`
+
+      emit({
+        type: 'tool_start',
+        data: {
+          toolCallId: tcId,
+          toolName: 'restart_docker_container',
+          category: 'write',
+          executionMode: 'ssh',
+          hostId: targetHost.id,
+          hostName: targetHost.name,
+          summary: `重启 ${targetHost.name} 容器 ${targetHost.id === 'host-sg-app-01' ? 'billing-worker' : 'edge-nginx'}`,
+          command: cmdStr,
+          textOffset: 0,
+        },
+      })
+
+      emit({
+        type: 'tool_chunk',
+        data: {
+          toolCallId: tcId,
+          hostId: targetHost.id,
+          hostName: targetHost.name,
+          stream: 'banner',
+          chunk: `\r\n\x1b[1;36m$ [${targetHost.name}] ${cmdStr}\x1b[0m\r\n`,
+        },
+      })
+
+      if (state.claudeConfig.globalWriteKillSwitch) {
+        await sleepAbortable(180, runSignal)
+        const errText = '全局 AI 写权限急停开关已开启，已拦截本次写操作。'
+        emit({
+          type: 'tool_chunk',
+          data: {
+            toolCallId: tcId,
+            hostId: targetHost.id,
+            hostName: targetHost.name,
+            stream: 'stderr',
+            chunk: `${errText}\r\n`,
+          },
+        })
+        emit({
+          type: 'tool_chunk',
+          data: {
+            toolCallId: tcId,
+            hostId: targetHost.id,
+            hostName: targetHost.name,
+            stream: 'banner',
+            chunk: `\x1b[31m✗ blocked (12ms)\x1b[0m\r\n`,
+          },
+        })
+        const tcBlocked: ClaudeToolCallRecord = {
+          id: tcId,
+          toolName: 'restart_docker_container',
+          category: 'write',
+          executionMode: 'ssh',
+          hostId: targetHost.id,
+          hostName: targetHost.name,
+          summary: '全局 AI 写权限急停生效，操作已拦截',
+          command: cmdStr,
+          status: 'blocked',
+          output: errText,
+          durationMs: 12,
+          textOffset: 0,
+          startedAt,
+          finishedAt: nowIso(),
+        }
+        accToolCalls.push(tcBlocked)
+        emit({ type: 'tool_done', data: { toolCall: tcBlocked } })
+        await emitTextStreamed(
+          `当前 **全局 AI 写权限急停开关** 已开启，系统已立即拦截对 \`${targetHost.name}\` 的写操作。你可以先点击顶栏「已急停 · 点击恢复」后再重试。`,
+          emit,
+          runSignal,
+        )
+      } else if (targetHost.probeStatus === 'disconnected') {
+        await sleepAbortable(180, runSignal)
+        const errText = `主机 ${targetHost.name} 当前探针处于断联状态（硬红线规则），已拦截所有写操作。`
+        emit({
+          type: 'tool_chunk',
+          data: {
+            toolCallId: tcId,
+            hostId: targetHost.id,
+            hostName: targetHost.name,
+            stream: 'stderr',
+            chunk: `${errText}\r\n`,
+          },
+        })
+        emit({
+          type: 'tool_chunk',
+          data: {
+            toolCallId: tcId,
+            hostId: targetHost.id,
+            hostName: targetHost.name,
+            stream: 'banner',
+            chunk: `\x1b[31m✗ blocked (15ms)\x1b[0m\r\n`,
+          },
+        })
+        const tcBlocked: ClaudeToolCallRecord = {
+          id: tcId,
+          toolName: 'restart_docker_container',
+          category: 'write',
+          executionMode: 'ssh',
+          hostId: targetHost.id,
+          hostName: targetHost.name,
+          summary: '断联主机写操作已被内核安全红线拦截',
+          command: cmdStr,
+          status: 'blocked',
+          output: errText,
+          durationMs: 15,
+          textOffset: 0,
+          startedAt,
+          finishedAt: nowIso(),
+        }
+        accToolCalls.push(tcBlocked)
+        emit({ type: 'tool_done', data: { toolCall: tcBlocked } })
+        await emitTextStreamed(
+          `已按安全红线拦截对断联主机 **\`${targetHost.name}\`** 的写操作。请先恢复探针心跳与网络连通性后再执行变更。`,
+          emit,
+          runSignal,
+        )
+      } else if (policy?.permissionTier === 'disabled' || policy?.permissionTier === 'read_only') {
+        await sleepAbortable(180, runSignal)
+        const errText = `主机 ${targetHost.name} 当前 AI 授权等级为「${policy.permissionTier}」，不允许执行写工具。`
+        const tcBlocked: ClaudeToolCallRecord = {
+          id: tcId,
+          toolName: 'restart_docker_container',
+          category: 'write',
+          executionMode: 'ssh',
+          hostId: targetHost.id,
+          hostName: targetHost.name,
+          summary: '主机授权等级不足，已拦截写操作',
+          command: cmdStr,
+          status: 'blocked',
+          output: errText,
+          durationMs: 14,
+          textOffset: 0,
+          startedAt,
+          finishedAt: nowIso(),
+        }
+        accToolCalls.push(tcBlocked)
+        emit({ type: 'tool_done', data: { toolCall: tcBlocked } })
+        await emitTextStreamed(
+          `主机 **\`${targetHost.name}\`** 当前授权为 \`${policy.permissionTier}\`，写操作已被拒绝。你可以在主机设置或右上角 Claude 配置中调整该主机授权级别。`,
+          emit,
+          runSignal,
+        )
+      } else {
+        const needsApproval = policy?.permissionTier !== 'full_access'
+        let approved = true
+        let apprId: string | undefined
+        const diffBefore = `container: billing-worker
+host: ${targetHost.name} (${targetHost.ip})
+state: exited (Exit 137 / OOMKilled)
+health: unhealthy
+memory_limit: 512M`
+        const diffAfter = `container: billing-worker
+host: ${targetHost.name} (${targetHost.ip})
+state: running (restarted via ohpd)
+health: healthy
+memory_limit: 512M`
+
+        if (needsApproval) {
+          apprId = nextId('appr')
+          const approval: ClaudeApprovalDTO = {
+            id: apprId,
+            sessionId,
+            messageId: assistantMsgId,
+            toolCallId: tcId,
+            hostId: targetHost.id,
+            hostName: targetHost.name,
+            toolName: 'restart_docker_container',
+            summary: `重启 ${targetHost.name} 上的 billing-worker 容器`,
+            argsJson: JSON.stringify({ hostId: targetHost.id, container: 'billing-worker' }),
+            diffBefore,
+            diffAfter,
+            status: 'pending',
+            createdAt: nowIso(),
+          }
+          emit({
+            type: 'tool_chunk',
+            data: {
+              toolCallId: tcId,
+              hostId: targetHost.id,
+              hostName: targetHost.name,
+              stream: 'meta',
+              chunk: `\x1b[33m⏳ 等待管理员审批写操作：${approval.summary}\x1b[0m\r\n`,
+            },
+          })
+          emit({ type: 'approval_required', data: { approval } })
+
+          const decision = await new Promise<'approve' | 'reject' | 'cancelled'>((resolve) => {
+            activeApprovalWaiters.set(apprId!, { resolve, approval })
+            runSignal.addEventListener(
+              'abort',
+              () => {
+                activeApprovalWaiters.delete(apprId!)
+                resolve('cancelled')
+              },
+              { once: true },
+            )
+          })
+
+          if (decision === 'cancelled') {
+            throw new DOMException('Aborted', 'AbortError')
+          }
+
+          approved = decision === 'approve'
+          emit({
+            type: 'approval_resolved',
+            data: {
+              approvalId: apprId,
+              toolCallId: tcId,
+              status: approved ? 'approved' : 'rejected',
+            },
+          })
+        }
+
+        if (!approved) {
+          emit({
+            type: 'tool_chunk',
+            data: {
+              toolCallId: tcId,
+              hostId: targetHost.id,
+              hostName: targetHost.name,
+              stream: 'banner',
+              chunk: `\x1b[33m⊘ 已由管理员拒绝 (180ms)\x1b[0m\r\n`,
+            },
+          })
+          const tcRejected: ClaudeToolCallRecord = {
+            id: tcId,
+            toolName: 'restart_docker_container',
+            category: 'write',
+            executionMode: 'ssh',
+            hostId: targetHost.id,
+            hostName: targetHost.name,
+            summary: '管理员已拒绝本次重启变更',
+            command: cmdStr,
+            status: 'rejected',
+            approvalId: apprId,
+            diffBefore,
+            diffAfter,
+            output: '管理员拒绝执行该变更，主机状态未修改。',
+            durationMs: 180,
+            textOffset: 0,
+            startedAt,
+            finishedAt: nowIso(),
+          }
+          accToolCalls.push(tcRejected)
+          emit({ type: 'tool_done', data: { toolCall: tcRejected } })
+          await emitTextStreamed(
+            `已收到你的拒绝决定，本次对 **\`${targetHost.name}\`** 的重启操作未执行，主机与容器保持原状。`,
+            emit,
+            runSignal,
+          )
+        } else {
+          const liveLines = [
+            'Stopping billing-worker (already exited)...\r\n',
+            'Starting billing-worker...\r\n',
+            'billing-worker\r\n',
+            'Waiting for container healthcheck -> healthy (214 MiB / 512 MiB)\r\n',
+          ]
+          for (const line of liveLines) {
+            await sleepAbortable(260, runSignal)
+            emit({
+              type: 'tool_chunk',
+              data: {
+                toolCallId: tcId,
+                hostId: targetHost.id,
+                hostName: targetHost.name,
+                stream: 'stdout',
+                chunk: line,
+              },
+            })
+          }
+          emit({
+            type: 'tool_chunk',
+            data: {
+              toolCallId: tcId,
+              hostId: targetHost.id,
+              hostName: targetHost.name,
+              stream: 'banner',
+              chunk: `\x1b[32m✓ 完成 (1040ms)\x1b[0m\r\n`,
+            },
+          })
+
+          if (targetHost.id === 'host-sg-app-01') {
+            recoverBillingWorkerOnSg()
+          }
+          const audit = recordAudit({
+            actor: 'claude-ai',
+            hostId: targetHost.id,
+            targetType: 'docker',
+            targetLabel: targetHost.id === 'host-sg-app-01' ? 'billing-worker' : 'edge-nginx',
+            action: 'claude_restart_docker_container',
+            result: 'success',
+            detail: `Claude AI 在 ${targetHost.name} 成功执行容器重启${needsApproval ? '（经管理员 Diff 审批）' : '（全授权自动执行）'}。`,
+            viaConfirmation: needsApproval,
+          })
+
+          const tcSuccess: ClaudeToolCallRecord = {
+            id: tcId,
+            toolName: 'restart_docker_container',
+            category: 'write',
+            executionMode: 'ssh',
+            hostId: targetHost.id,
+            hostName: targetHost.name,
+            summary: `已成功重启 ${targetHost.name} 容器并校验健康检查通过`,
+            command: cmdStr,
+            status: 'success',
+            approvalId: apprId,
+            diffBefore,
+            diffAfter,
+            auditId: audit.id,
+            output: liveLines.join('').replace(/\r\n/g, '\n'),
+            durationMs: 1040,
+            textOffset: 0,
+            startedAt,
+            finishedAt: nowIso(),
+          }
+          accToolCalls.push(tcSuccess)
+          emit({ type: 'tool_done', data: { toolCall: tcSuccess } })
+
+          await emitTextStreamed(
+            `已重启 **\`${targetHost.name}\`** 上的 **\`billing-worker\`** 容器并同步刷新了服务与异常状态：\n\n- **容器状态**：\`running (healthy)\`，当前内存占用 \`214 MiB / 512 MiB\`。\n- **审计追踪**：已自动写入控制面审计日志（\`${audit.id}\`）。\n- **后续建议**：\`/data\` 磁盘使用率仍为 \`88.4%\`，建议进一步排查归档日志目录。`,
+            emit,
+            runSignal,
+          )
+        }
+      }
+    } else {
+      // Default rich read-only inspection with live PiP terminal stream!
+      const inspectHost =
+        sess.scopeType === 'host' && sess.scopeTargetId
+          ? (findHost(sess.scopeTargetId) ?? state.hosts[1]!)
+          : state.hosts[1]!
+
+      if (thinkingEffort !== 'off') {
+        emit({
+          type: 'thinking_delta',
+          data: {
+            delta: `针对当前上下文（${sess.scopeLabel}），通过白名单只读命令在 ${inspectHost.name} 上实时采集负载、磁盘挂载点与容器运行态。`,
+          },
+        })
+        await sleepAbortable(220, runSignal)
+      }
+
+      const tcId = nextId('tc')
+      const startedAt = nowIso()
+      const cmdStr = 'uptime && df -h / /data && docker ps -a --format "table {{.Names}}\\t{{.Status}}"'
+      emit({
+        type: 'tool_start',
+        data: {
+          toolCallId: tcId,
+          toolName: 'ssh_readonly_inspect',
+          category: 'read',
+          executionMode: 'ssh',
+          hostId: inspectHost.id,
+          hostName: inspectHost.name,
+          summary: `在 ${inspectHost.name} 执行白名单只读巡检`,
+          command: cmdStr,
+          textOffset: 0,
+        },
+      })
+
+      emit({
+        type: 'tool_chunk',
+        data: {
+          toolCallId: tcId,
+          hostId: inspectHost.id,
+          hostName: inspectHost.name,
+          stream: 'banner',
+          chunk: `\r\n\x1b[1;36m$ [${inspectHost.name}] ${cmdStr}\x1b[0m\r\n`,
+        },
+      })
+
+      const isBillingFixed =
+        state.hostDetails['host-sg-app-01']?.dockerContainers.find(
+          (c) => c.id === 'ctr-sg-billing-worker',
+        )?.state === 'running'
+
+      const stdoutLines = [
+        ` 10:22:18 up ${inspectHost.metrics.uptimeDays ?? 41} days, 4:12,  1 user,  load average: ${inspectHost.metrics.load1 ?? 1.86}, 1.62, 1.48\r\n`,
+        `Filesystem      Size  Used Avail Use% Mounted on\r\n`,
+        `/dev/vda1        60G   26G   34G  42% /\r\n`,
+        `/dev/vdb1       200G  177G   23G  88% /data\r\n`,
+        `NAMES            STATUS\r\n`,
+        `core-api-sg      Up 9 days (healthy)\r\n`,
+        `billing-worker   ${isBillingFixed ? 'Up 1 minute (healthy)' : 'Exited (137) 14 minutes ago'}\r\n`,
+      ]
+
+      for (const line of stdoutLines) {
+        await sleepAbortable(190, runSignal)
+        emit({
+          type: 'tool_chunk',
+          data: {
+            toolCallId: tcId,
+            hostId: inspectHost.id,
+            hostName: inspectHost.name,
+            stream: 'stdout',
+            chunk: line,
+          },
+        })
+      }
+
+      emit({
+        type: 'tool_chunk',
+        data: {
+          toolCallId: tcId,
+          hostId: inspectHost.id,
+          hostName: inspectHost.name,
+          stream: 'banner',
+          chunk: `\x1b[32m✓ 完成 (920ms)\x1b[0m\r\n`,
+        },
+      })
+
+      const tcDone: ClaudeToolCallRecord = {
+        id: tcId,
+        toolName: 'ssh_readonly_inspect',
+        category: 'read',
+        executionMode: 'ssh',
+        hostId: inspectHost.id,
+        hostName: inspectHost.name,
+        summary: `已完成 ${inspectHost.name} 只读负载、磁盘与容器巡检`,
+        command: cmdStr,
+        status: 'success',
+        output: stdoutLines.join('').replace(/\r\n/g, '\n'),
+        durationMs: 920,
+        textOffset: 0,
+        startedAt,
+        finishedAt: nowIso(),
+      }
+      accToolCalls.push(tcDone)
+      emit({ type: 'tool_done', data: { toolCall: tcDone } })
+
+      await emitTextStreamed(
+        `已完成 **\`${inspectHost.name}\`** 的实时只读巡检（你可以在右下角「悬浮直播终端」回看完整执行流）：\n\n| 检查项 | 当前状态 | 说明 |\n| --- | --- | --- |\n| 系统负载 | 正常 | \`load1 = ${inspectHost.metrics.load1 ?? 1.86}\`（8 核余量充足） |\n| \`/data\` 挂载点 | **告警 (88.4%)** | 剩余 23 GB，主要来自 \`/data/exports\` 批处理归档 |\n| \`billing-worker\` | ${isBillingFixed ? '**已恢复 (healthy)**' : '**异常 (Exit 137)**'} | ${isBillingFixed ? '运行正常，内存 214 MiB' : '触发 OOMKilled，输入「重启 billing-worker」可体验 Diff 写前审批'} |`,
+        emit,
+        runSignal,
+      )
+    }
+
+    const inTok = 2840
+    const outTok = Math.max(120, Math.round(accContent.length * 1.1))
+    const finalMsg: ClaudeMessageDTO = {
+      id: assistantMsgId,
+      sessionId,
+      role: 'assistant',
+      content: accContent,
+      thinkingText: accThinking || undefined,
+      toolCalls: accToolCalls,
+      status: 'done',
+      model,
+      thinkingEffort,
+      inputTokens: inTok,
+      outputTokens: outTok,
+      createdAt: nowIso(),
+    }
+
+    sess.cliSessionId = sess.cliSessionId || `demo-cli-${sessionId.slice(-8)}`
+    sess.lastContextTokens = (sess.lastContextTokens || 3200) + inTok + outTok
+    sess.totalInputTokens += inTok
+    sess.totalOutputTokens += outTok
+    sess.toolCallCount += accToolCalls.length
+    sess.messages = [...sess.messages, userMsg, finalMsg]
+    sess.messageCount = sess.messages.length
+    sess.updatedAt = nowIso()
+
+    emit({
+      type: 'done',
+      data: {
+        message: clone(finalMsg),
+        session: toSessionSummary(sess),
+      },
+    })
+  } finally {
+    signal?.removeEventListener('abort', onOuterAbort)
+    activeRunCancelers.delete(sessionId)
+  }
+}
+
+/* ============================================================================
+ * Simulated Local Interactive Shell Commands (used by HostTerminalTab in Demo)
+ * ========================================================================== */
+
+export function executeDemoShellCommand(host: ServerNode, rawCmd: string): {
+  output: string
+  clear?: boolean
+} {
+  const cmd = rawCmd.trim()
+  if (!cmd) return { output: '' }
+
+  // Support chained `a && b` (e.g. from Claude Web SSH quick-run chip `df -h && docker ps`)
+  if (cmd.includes('&&')) {
+    const parts = cmd
+      .split('&&')
+      .map((p) => p.trim())
+      .filter(Boolean)
+    const outputs: string[] = []
+    for (const part of parts) {
+      const res = executeDemoShellCommand(host, part)
+      if (res.output) outputs.push(res.output)
+    }
+    return { output: outputs.join('\r\n') }
+  }
+
+  const detail = state.hostDetails[host.id]
+  const base = cmd.split(/\s+/)[0]
+
+  if (cmd === 'clear') return { output: '', clear: true }
+
+  if (cmd === 'help' || cmd === '?') {
+    return {
+      output: [
+        '\x1b[1;36mOne-Host Pilot 演示模拟终端 — 可用命令：\x1b[0m',
+        '  help                      显示此帮助菜单',
+        '  hostname                  查看当前主机名',
+        '  uname -a                  查看内核与架构信息',
+        '  uptime                    查看运行时长与平均负载',
+        '  df -h                     查看真实去重后的磁盘挂载点使用率',
+        '  free -h                   查看内存使用概览',
+        '  docker ps                 查看当前主机 Docker 容器状态',
+        '  systemctl status nginx    查看 nginx.service 运行状态',
+        '  ls                        列出 /root 演示工作目录文件',
+        '  clear                     清空终端屏幕',
+      ].join('\r\n'),
+    }
+  }
+
+  if (cmd === 'hostname') {
+    return { output: host.hostname || host.name }
+  }
+
+  if (cmd === 'uname -a' || base === 'uname') {
+    const arch = host.os.includes('aarch64') ? 'aarch64' : 'x86_64'
+    return {
+      output: `Linux ${host.name} ${host.kernel} #1 SMP PREEMPT_DYNAMIC ${arch} GNU/Linux`,
+    }
+  }
+
+  if (cmd === 'uptime') {
+    const load1 = (host.metrics.load1 ?? 0.42).toFixed(2)
+    return {
+      output: ` ${new Date().toTimeString().slice(0, 8)} up ${host.metrics.uptimeDays ?? 41} days,  4:18,  1 user,  load average: ${load1}, 0.58, 0.49`,
+    }
+  }
+
+  if (cmd.startsWith('df')) {
+    const disks = detail?.disks ?? []
+    const rows = [
+      'Filesystem      Size  Used Avail Use% Mounted on',
+      ...disks.map((d) => {
+        const total = d.totalGb ?? 80
+        const used = d.usedGb ?? 20
+        const avail = Math.max(0, total - used)
+        const pct = Math.round(d.usedPct ?? 25)
+        return `${d.device.padEnd(15)} ${String(`${total}G`).padStart(4)}  ${String(`${used.toFixed(0)}G`).padStart(4)}  ${String(`${avail.toFixed(0)}G`).padStart(4)} ${String(`${pct}%`).padStart(4)} ${d.mountPoint}`
+      }),
+    ]
+    return { output: rows.join('\r\n') }
+  }
+
+  if (cmd.startsWith('free')) {
+    const total = host.metrics.memTotalGb ?? 8
+    const used = host.metrics.memUsedGb ?? 3.4
+    const avail = Math.max(0.4, total - used)
+    return {
+      output: [
+        '               total        used        free      shared  buff/cache   available',
+        `Mem:           ${total.toFixed(1)}Gi       ${used.toFixed(1)}Gi       ${(avail * 0.45).toFixed(1)}Gi       0.2Gi       ${(avail * 0.55).toFixed(1)}Gi       ${avail.toFixed(1)}Gi`,
+        'Swap:          2.0Gi       0.0Gi       2.0Gi',
+      ].join('\r\n'),
+    }
+  }
+
+  if (cmd.startsWith('docker ps')) {
+    const ctrs = detail?.dockerContainers ?? []
+    if (ctrs.length === 0) {
+      return { output: 'CONTAINER ID   IMAGE   STATUS   NAMES\r\n(no containers on this host)' }
+    }
+    const rows = [
+      'CONTAINER ID   IMAGE                                STATUS                     NAMES',
+      ...ctrs.map((c) => {
+        const st =
+          c.state === 'running'
+            ? `Up (${c.health})`
+            : `Exited (137) [${c.state}]`
+        return `${c.id.slice(-12).padEnd(14)} ${c.image.padEnd(36)} ${st.padEnd(26)} ${c.name}`
+      }),
+    ]
+    return { output: rows.join('\r\n') }
+  }
+
+  if (cmd.startsWith('systemctl status')) {
+    const target = cmd.replace(/^systemctl status\s*/, '').trim() || 'nginx'
+    const unitName = target.endsWith('.service') ? target : `${target}.service`
+    const unit: SystemdUnit | undefined = detail?.systemdUnits.find((u) => u.name === unitName)
+    if (!unit) {
+      return {
+        output: `\x1b[33mUnit ${unitName} could not be found on ${host.name}.\x1b[0m`,
+      }
+    }
+    return {
+      output: [
+        `\x1b[32m●\x1b[0m ${unit.name} - ${unit.description}`,
+        `     Loaded: loaded (/lib/systemd/system/${unit.name}; ${unit.enabled ? 'enabled' : 'disabled'})`,
+        `     Active: \x1b[32m${unit.activeState} (${unit.subState})\x1b[0m since ${unit.since}`,
+        `   Main PID: ${unit.pid ?? 1024}  Memory: ${(unit.memoryMb ?? 32).toFixed(1)}M`,
+        ...unit.recentLogs.slice(0, 2).map((l) => `     ${l}`),
+      ].join('\r\n'),
+    }
+  }
+
+  if (base === 'ls') {
+    return {
+      output: 'README.demo  compose/  scripts/  backups/  nginx-check.sh',
+    }
+  }
+
+  return {
+    output: `\x1b[90mbash: ${base}: 演示模拟终端暂未内置该命令（输入 \x1b[36mhelp\x1b[90m 查看支持列表）\x1b[0m`,
+  }
+}

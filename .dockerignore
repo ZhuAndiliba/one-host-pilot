@@ -5,11 +5,14 @@
 .idea
 .DS_Store
 
-# Frontend build outputs & local deps
+# Frontend & VitePress docs outputs & local deps
 node_modules
 dist
 coverage
 *.tsbuildinfo
+site/node_modules
+site/.vitepress/dist
+site/.vitepress/cache
 
 # Local secrets & environment files (never bake into images)
 .env

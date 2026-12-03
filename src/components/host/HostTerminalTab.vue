@@ -87,6 +87,91 @@ let activeConnectSeq = 0
 let preflightSeq = 0
 let lastSentCols = 0
 let lastSentRows = 0
+let demoShellExec:
+  | ((host: ServerNode, cmd: string) => { output: string; clear?: boolean })
+  | null = null
+let demoLineBuf = ''
+let demoHistory: string[] = []
+let demoHistoryIdx = 0
+
+function demoPrompt(): string {
+  return `\x1b[32mroot@${props.host.name}\x1b[0m:\x1b[34m~\x1b[0m# `
+}
+
+function writeDemoPrompt() {
+  term?.write(demoPrompt())
+}
+
+function runDemoCommandLine(cmd: string) {
+  const trimmed = cmd.trim()
+  if (trimmed && demoHistory[demoHistory.length - 1] !== trimmed) {
+    demoHistory.push(trimmed)
+    if (demoHistory.length > 50) demoHistory.shift()
+  }
+  demoHistoryIdx = demoHistory.length
+  demoLineBuf = ''
+  if (trimmed && demoShellExec) {
+    const res = demoShellExec(props.host, trimmed)
+    if (res.clear) {
+      term?.clear()
+    } else if (res.output) {
+      term?.write(`${res.output}\r\n`)
+    }
+  }
+  writeDemoPrompt()
+}
+
+function handleDemoInputData(data: string) {
+  if (!term || sessionState.value !== 'connected') return
+  if (data === '\x1b[A') {
+    if (demoHistory.length === 0) return
+    demoHistoryIdx = Math.max(0, demoHistoryIdx - 1)
+    demoLineBuf = demoHistory[demoHistoryIdx] ?? ''
+    term.write(`\r\x1b[K${demoPrompt()}${demoLineBuf}`)
+    return
+  }
+  if (data === '\x1b[B') {
+    if (demoHistoryIdx < demoHistory.length) {
+      demoHistoryIdx += 1
+    }
+    demoLineBuf = demoHistoryIdx < demoHistory.length ? (demoHistory[demoHistoryIdx] ?? '') : ''
+    term.write(`\r\x1b[K${demoPrompt()}${demoLineBuf}`)
+    return
+  }
+  if (data.startsWith('\x1b')) {
+    return
+  }
+  for (const ch of data) {
+    if (ch === '\r' || ch === '\n') {
+      term.write('\r\n')
+      runDemoCommandLine(demoLineBuf)
+      continue
+    }
+    if (ch === '\x7f' || ch === '\b') {
+      if (demoLineBuf.length > 0) {
+        demoLineBuf = demoLineBuf.slice(0, -1)
+        term.write('\b \b')
+      }
+      continue
+    }
+    if (ch === '\x03') {
+      demoLineBuf = ''
+      demoHistoryIdx = demoHistory.length
+      term.write('^C\r\n')
+      writeDemoPrompt()
+      continue
+    }
+    if (ch === '\x0c') {
+      term.clear()
+      term.write(`${demoPrompt()}${demoLineBuf}`)
+      continue
+    }
+    if (ch >= ' ') {
+      demoLineBuf += ch
+      term.write(ch)
+    }
+  }
+}
 
 const targetDisplay = computed<string>(() => {
   if (liveSshTarget.value) return liveSshTarget.value
@@ -260,12 +345,17 @@ function initTerminalInstance() {
   instance.open(terminalViewportRef.value)
 
   instance.onData((data) => {
+    if (import.meta.env.VITE_DEMO_MODE === 'true') {
+      handleDemoInputData(data)
+      return
+    }
     if (sessionState.value === 'connected' || sessionState.value === 'connecting') {
       sendWsJson({ type: 'input', data })
     }
   })
 
   instance.onBinary((data) => {
+    if (import.meta.env.VITE_DEMO_MODE === 'true') return
     if (sessionState.value === 'connected' || sessionState.value === 'connecting') {
       sendWsJson({ type: 'input', data })
     }
@@ -299,6 +389,11 @@ function flushPendingRunCmd() {
   pendingRunCmd.value = null
   suggestedCmd.value = ''
   clearCmdQueryParam()
+  if (import.meta.env.VITE_DEMO_MODE === 'true') {
+    term?.write(`${cmdToRun}\r\n`)
+    runDemoCommandLine(cmdToRun)
+    return
+  }
   sendWsJson({ type: 'input', data: `${cmdToRun}\n` })
 }
 
@@ -398,6 +493,31 @@ async function connectTerminal() {
   const seq = ++activeConnectSeq
   sessionState.value = 'connecting'
   hasEverConnected.value = true
+
+  if (import.meta.env.VITE_DEMO_MODE === 'true') {
+    const demo = await import('@/lib/demoMock')
+    if (seq !== activeConnectSeq) return
+    demoShellExec = demo.executeDemoShellCommand
+    demoLineBuf = ''
+    demoHistoryIdx = demoHistory.length
+    liveSshTarget.value = targetDisplay.value || `root@${props.host.ip || props.host.name}:22`
+    sessionState.value = 'connected'
+    sessionError.value = null
+    ptyReadyForCmd = true
+    startTimers()
+    if (term) {
+      term.reset()
+      term.writeln(
+        '\x1b[36m[演示模拟 PTY]\x1b[0m \x1b[90m纯前端交互终端（无真实 SSH 连接）· 输入 help 查看内置命令\x1b[0m',
+      )
+      writeDemoPrompt()
+      term.focus()
+    }
+    if (pendingRunCmd.value) {
+      flushPendingRunCmd()
+    }
+    return
+  }
 
   if (term) {
     term.reset()
@@ -545,7 +665,12 @@ function runSuggestedCmd() {
   const cmd = suggestedCmd.value.trim()
   if (!cmd) return
   if (sessionState.value === 'connected') {
-    sendWsJson({ type: 'input', data: `${cmd}\n` })
+    if (import.meta.env.VITE_DEMO_MODE === 'true') {
+      term?.write(`${cmd}\r\n`)
+      runDemoCommandLine(cmd)
+    } else {
+      sendWsJson({ type: 'input', data: `${cmd}\n` })
+    }
     term?.focus()
     suggestedCmd.value = ''
     pendingRunCmd.value = null
@@ -571,6 +696,9 @@ function disconnectTerminal() {
 
 function clearTerminal() {
   term?.clear()
+  if (import.meta.env.VITE_DEMO_MODE === 'true' && sessionState.value === 'connected') {
+    term?.write(`${demoPrompt()}${demoLineBuf}`)
+  }
   term?.focus()
 }
 

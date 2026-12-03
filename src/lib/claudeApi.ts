@@ -666,6 +666,11 @@ export const claudeApi = {
     onEvent: (event: ClaudeSseEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
+    if (import.meta.env.VITE_DEMO_MODE === 'true') {
+      const demo = await import('./demoMock')
+      return demo.streamDemoClaudeMessage(sessionId, payload, onEvent, signal)
+    }
+
     const encoded = encodeURIComponent(sessionId)
     const path = `/sessions/${encoded}/messages`
     const res = await fetch(`${CLAUDE_API_BASE}${path}`, {

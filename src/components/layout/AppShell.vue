@@ -3,8 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   ChevronRight,
+  ExternalLink,
   Globe,
   Layers,
   LogOut,
@@ -13,6 +15,7 @@ import {
   Moon,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   Server,
   ShieldAlert,
   Sparkles,
@@ -44,6 +47,8 @@ const claudeStore = useClaudeStore()
 const isLooseleaf = themeStore.isLooseleaf
 const activeThemeChoice = themeStore.activeThemeChoice
 const mobileNavOpen = ref(false)
+const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
+const resettingDemo = ref(false)
 
 interface NavItem {
   key: 'servers' | 'services' | 'domains' | 'plugins'
@@ -177,6 +182,11 @@ onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', handleGlobalKeydown)
   }
+  if (import.meta.env.VITE_DEMO_MODE === 'true') {
+    void import('@/lib/demoMock').then((demo) => {
+      opsStore.unmappedHostProcesses.value = demo.getDemoUnmappedProcesses()
+    })
+  }
 })
 
 onBeforeUnmount(() => {
@@ -202,6 +212,32 @@ function formatSyncClock(iso: string | null): string {
 function handleManualSync() {
   void pluginStore.hydratePlugins()
   void opsStore.refreshAll()
+}
+
+async function handleResetDemo() {
+  if (import.meta.env.VITE_DEMO_MODE !== 'true' || resettingDemo.value) return
+  resettingDemo.value = true
+  try {
+    const demo = await import('@/lib/demoMock')
+    demo.resetDemoState()
+    opsStore.unmappedHostProcesses.value = demo.getDemoUnmappedProcesses()
+    claudeStore.clearPipLogs()
+    claudeStore.closePip()
+    await Promise.allSettled([
+      pluginStore.hydratePlugins(),
+      opsStore.refreshAll(),
+      claudeStore.loadConfig(true),
+      claudeStore.loadPolicies(),
+      claudeStore.refreshSessions(),
+    ])
+    const firstSession = claudeStore.sortedSessions.value[0]
+    if (firstSession) {
+      await claudeStore.selectSession(firstSession.id)
+    }
+    opsStore.setFeedback('success', '演示状态已重置为初始快照。')
+  } finally {
+    resettingDemo.value = false
+  }
 }
 
 function handleLogout() {
@@ -669,6 +705,49 @@ function sidebarBadgeStyle(item: NavItem) {
       class="flex min-h-dvh min-w-0 flex-1 flex-col bg-transparent transition-[padding] duration-200"
       :class="isClaudeDocked ? 'xl:pr-[440px]' : ''"
     >
+      <!-- Slim Interactive Demo Mode Banner (compiled ONLY when VITE_DEMO_MODE=true) -->
+      <div
+        v-if="isDemoMode"
+        role="region"
+        aria-label="在线互动演示提示"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-marker-border)] bg-[var(--ll-marker-soft)]/70 px-3 py-1.5 text-[11.5px] text-ink sm:px-4"
+      >
+        <div class="flex min-w-0 items-center gap-1.5">
+          <Sparkles class="h-3.5 w-3.5 shrink-0 text-[var(--ll-marker)]" aria-hidden="true" />
+          <span class="truncate font-medium">
+            在线互动演示模式 · 全部数据为模拟演示，可自由体验面板、Web SSH 与 Claude AI
+          </span>
+        </div>
+
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            :disabled="resettingDemo"
+            class="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--ll-marker-border)] bg-card px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:border-[var(--ll-marker)] hover:text-[var(--ll-marker)] disabled:opacity-50"
+            @click="handleResetDemo"
+          >
+            <RotateCcw class="h-3 w-3" :class="resettingDemo ? 'animate-spin' : ''" />
+            <span>重置演示</span>
+          </button>
+          <a
+            href="../"
+            class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-card/80 hover:text-ink"
+          >
+            <BookOpen class="h-3 w-3" />
+            <span>返回文档</span>
+          </a>
+          <a
+            href="https://github.com/zhuandiliba/one-host-pilot"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-card/80 hover:text-ink"
+          >
+            <span>GitHub</span>
+            <ExternalLink class="h-3 w-3" />
+          </a>
+        </div>
+      </div>
+
       <!-- Compact Sticky Top Bar -->
       <header
         :class="

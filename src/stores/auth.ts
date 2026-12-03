@@ -11,6 +11,15 @@ const loading = ref<boolean>(false)
 const error = ref<string | null>(null)
 
 async function checkStatus(): Promise<boolean> {
+  if (import.meta.env.VITE_DEMO_MODE === 'true') {
+    authEnabled.value = false
+    authenticated.value = true
+    expiresAt.value = null
+    error.value = null
+    checked.value = true
+    loading.value = false
+    return true
+  }
   loading.value = true
   try {
     const res = await ohpApi.getAuthStatus()

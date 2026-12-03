@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="ohp-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#1e293b" />
+    </linearGradient>
+    <linearGradient id="ohp-accent" x1="24" y1="24" x2="104" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="55%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#ohp-bg)" stroke="#334155" stroke-width="2.5" />
+  <!-- Control-plane topology rings & hub -->
+  <circle cx="64" cy="64" r="34" stroke="#334155" stroke-width="2" stroke-dasharray="5 5" />
+  <line x1="64" y1="64" x2="36" y2="42" stroke="url(#ohp-accent)" stroke-width="3" stroke-linecap="round" opacity="0.9" />
+  <line x1="64" y1="64" x2="94" y2="44" stroke="url(#ohp-accent)" stroke-width="3" stroke-linecap="round" opacity="0.9" />
+  <line x1="64" y1="64" x2="40" y2="88" stroke="url(#ohp-accent)" stroke-width="3" stroke-linecap="round" opacity="0.9" />
+  <line x1="64" y1="64" x2="92" y2="86" stroke="url(#ohp-accent)" stroke-width="3" stroke-linecap="round" opacity="0.9" />
+  <!-- Satellite managed hosts -->
+  <circle cx="36" cy="42" r="7" fill="#0f172a" stroke="#38bdf8" stroke-width="3" />
+  <circle cx="94" cy="44" r="7" fill="#0f172a" stroke="#60a5fa" stroke-width="3" />
+  <circle cx="40" cy="88" r="7" fill="#0f172a" stroke="#818cf8" stroke-width="3" />
+  <circle cx="92" cy="86" r="7" fill="#0f172a" stroke="#34d399" stroke-width="3" />
+  <!-- Central master microkernel node -->
+  <rect x="49" y="49" width="30" height="30" rx="9" fill="url(#ohp-accent)" />
+  <path d="M58 64h12M64 58v12" stroke="#0f172a" stroke-width="3.2" stroke-linecap="round" />
+</svg>

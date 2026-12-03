@@ -51,6 +51,11 @@ export async function requestJsonWithStatus<T>(
   url: string,
   options: RequestJsonOptions = {},
 ): Promise<{ status: number; data: T }> {
+  if (import.meta.env.VITE_DEMO_MODE === 'true') {
+    const demo = await import('./demoMock')
+    return demo.handleDemoApiRequest<T>(url, options)
+  }
+
   const {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     acceptStatuses,

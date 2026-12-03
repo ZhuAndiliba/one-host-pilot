@@ -1,10 +1,13 @@
 # Dependencies
 node_modules/
+site/node_modules/
 
-# Build & Vite cache
+# Build & Vite / VitePress cache
 dist/
 dist-ssr/
 .vite/
+site/.vitepress/dist/
+site/.vitepress/cache/
 *.tsbuildinfo
 
 # Local env & overrides

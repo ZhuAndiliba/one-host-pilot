@@ -1,0 +1,128 @@
+name: one-host-pilot
+
+services:
+  ohp-postgres:
+    image: postgres:18-alpine
+    container_name: ohp-postgres
+    env_file:
+      - path: ${OHP_ENV_FILE:-.env}
+        required: false
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ohp}
+      POSTGRES_DB: ${POSTGRES_DB:-ohp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ohp-pgdata:/var/lib/postgresql
+    networks:
+      - ohp-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-ohp} -d $${POSTGRES_DB:-ohp}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    restart: unless-stopped
+
+  ohp-api:
+    image: ghcr.io/zhuandiliba/one-host-pilot-api:${OHP_IMAGE_TAG:-latest}
+    container_name: ohp-api
+    env_file:
+      - path: ${OHP_ENV_FILE:-.env}
+        required: false
+    environment:
+      OHP_DATABASE_URL: ${OHP_DATABASE_URL}
+      OHP_SECRET_KEY: ${OHP_SECRET_KEY}
+      OHP_ADMIN_KEY: ${OHP_ADMIN_KEY:-}
+      OHP_DEFAULT_PROBE_SERVER_URL: ${OHP_DEFAULT_PROBE_SERVER_URL:-}
+      OHP_CORS_ORIGINS: ${OHP_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      OHP_CLAUDE_RUNNER_SECRET: ${OHP_CLAUDE_RUNNER_SECRET:-}
+      OHP_LISTEN_ADDR: 0.0.0.0:18090
+      OHP_PROBE_LISTEN_ADDR: 0.0.0.0:19114
+      OHP_LOCAL_HOST_ID: none
+      OHP_DIST_DIR: /var/lib/ohp/dist
+      OHP_INSTALL_SCRIPT_PATH: /app/deploy/install-probe.sh
+      OHP_MASTER_SSH_KEY_PATH: /etc/ohp/ssh/ohp_ed25519
+      OHP_MASTER_SSH_PUBKEY_PATH: /etc/ohp/ssh/ohp_ed25519.pub
+      OHP_MASTER_SSH_KNOWN_HOSTS: /etc/ohp/ssh/known_hosts
+      OHP_CLAUDE_RUNNER_URL: http://ohp-claude:18095
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ohp-ssh:/etc/ohp/ssh
+    ports:
+      - "127.0.0.1:18090:18090"
+      - "0.0.0.0:19114:19114"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      ohp-postgres:
+        condition: service_healthy
+    networks:
+      - ohp-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18090/api/v1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+
+  ohp-web:
+    image: ghcr.io/zhuandiliba/one-host-pilot-web:${OHP_IMAGE_TAG:-latest}
+    container_name: ohp-web
+    ports:
+      - "${OHP_WEB_PORT:-5173}:80"
+    depends_on:
+      ohp-api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ohp-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  ohp-claude:
+    image: ghcr.io/zhuandiliba/one-host-pilot-claude:${OHP_IMAGE_TAG:-latest}
+    container_name: ohp-claude
+    environment:
+      PORT: "18095"
+      HOME: /home/claude
+      CLAUDE_WORKDIR: /workspace
+      OHP_CLAUDE_RUNNER_SECRET: ${OHP_CLAUDE_RUNNER_SECRET}
+    volumes:
+      - ohp-claude-data:/home/claude/.claude
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ohp-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18095/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+
+networks:
+  ohp-net:
+    driver: bridge
+
+volumes:
+  ohp-pgdata:
+  ohp-ssh:
+  ohp-claude-data:

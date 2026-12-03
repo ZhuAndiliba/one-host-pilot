@@ -1,4 +1,9 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import {
+  createRouter,
+  createWebHashHistory,
+  createWebHistory,
+  type RouteRecordRaw,
+} from 'vue-router'
 import ServersOverviewView from '@/views/ServersOverviewView.vue'
 import PluginsView from '@/views/PluginsView.vue'
 
@@ -56,7 +61,10 @@ const routes: RouteRecordRaw[] = [
 ]
 
 export const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
+  history:
+    import.meta.env.VITE_DEMO_MODE === 'true'
+      ? createWebHashHistory()
+      : createWebHistory(import.meta.env.BASE_URL),
   routes,
   scrollBehavior(to, from) {
     if (to.path !== from.path) {
