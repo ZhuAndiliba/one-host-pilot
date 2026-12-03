@@ -1,10 +1,13 @@
 import type { Theme } from 'vitepress'
 import DefaultTheme from 'vitepress/theme'
+import HomeLanding from './components/HomeLanding.vue'
 import './custom.css'
 
 const theme: Theme = {
   extends: DefaultTheme,
-  enhanceApp({ router }) {
+  enhanceApp({ app, router }) {
+    app.component('HomeLanding', HomeLanding)
+
     if (typeof window === 'undefined') return
     const prev = router.onBeforeRouteChange
     router.onBeforeRouteChange = async (to) => {

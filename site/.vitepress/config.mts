@@ -5,6 +5,7 @@ export default defineConfig({
   titleTemplate: ':title · OH Pilot',
   description: '一台主控统管多台 Linux 服务器的微内核运维面板',
   lang: 'zh-CN',
+  appearance: 'dark',
   base: '/one-host-pilot/',
   cleanUrls: false,
   lastUpdated: false,
