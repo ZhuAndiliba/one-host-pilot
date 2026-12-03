@@ -20,6 +20,7 @@ export default defineConfig({
       '/api': {
         target: 'http://127.0.0.1:18090',
         changeOrigin: true,
+        ws: true,
       },
       '/install': {
         target: 'http://127.0.0.1:18090',

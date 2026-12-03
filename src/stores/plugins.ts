@@ -7,7 +7,7 @@ export type PluginWithState = PluginMeta & { enabled: boolean }
 
 const DEFAULT_ACTOR = 'lin-admin'
 
-/** 全部 9 个内置插件的完整前端元数据（8 个功能插件默认启用 + 1 个外观主题插件默认关闭） */
+/** 全部 11 个内置插件的完整前端元数据 */
 const BUILTIN_PLUGINS: PluginMeta[] = [
   {
     id: 'monitoring',
@@ -96,6 +96,18 @@ const BUILTIN_PLUGINS: PluginMeta[] = [
     },
     defaultEnabled: true,
     disableImpactNote: '停用后仅隐藏 SSH 页签，不改动主机配置。',
+  },
+  {
+    id: 'web-ssh',
+    name: 'SSH 网页终端',
+    shortDesc: '浏览器内交互式 SSH 终端，复用主控密钥与主机连接配置',
+    category: 'security',
+    categoryLabel: '安全',
+    contributes: {
+      hostTabs: ['SSH 终端'],
+    },
+    defaultEnabled: true,
+    disableImpactNote: '停用后隐藏网页终端入口并拒绝新建终端会话，不改动主机 SSH 配置。',
   },
   {
     id: 'claude',

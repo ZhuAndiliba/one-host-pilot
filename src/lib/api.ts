@@ -61,6 +61,7 @@ import type {
   SyncDomainsRequest,
   SyncDomainsResponse,
   SystemdUnit,
+  TerminalPreflightResponse,
   TestDNSProvidersRequest,
   TestDNSProvidersResponse,
   TestHostSSHRequest,
@@ -1344,4 +1345,46 @@ export const ohpApi = {
       notice: data?.notice || undefined,
     }
   },
+
+  async getHostTerminalPreflight(hostId: string): Promise<TerminalPreflightResponse> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<TerminalPreflightResponse>(
+      `/hosts/${encoded}/terminal/preflight`,
+      { timeoutMs: 12_000 },
+    )
+    return {
+      ok: Boolean(data?.ok),
+      hostId: data?.hostId ?? hostId,
+      hostName: data?.hostName ?? '',
+      hostStatus: data?.hostStatus ?? 'online',
+      pluginEnabled: Boolean(data?.pluginEnabled),
+      sshConfigured: Boolean(data?.sshConfigured),
+      sshHost: data?.sshHost ?? '',
+      sshPort: typeof data?.sshPort === 'number' && Number.isFinite(data.sshPort) ? data.sshPort : 22,
+      sshUser: data?.sshUser ?? 'root',
+      keyReady: Boolean(data?.keyReady),
+      reason: data?.reason ?? '',
+      message: data?.message ?? '',
+    }
+  },
+
+  buildHostTerminalWsUrl(hostId: string, cols = 100, rows = 32): string {
+    return buildHostTerminalWsUrl(hostId, cols, rows)
+  },
+}
+
+export function buildHostTerminalWsUrl(hostId: string, cols = 100, rows = 32): string {
+  const safeCols = Math.min(500, Math.max(20, Math.round(Number.isFinite(cols) ? cols : 100)))
+  const safeRows = Math.min(200, Math.max(5, Math.round(Number.isFinite(rows) ? rows : 32)))
+  const encoded = encodeURIComponent(hostId)
+  const qs = `cols=${safeCols}&rows=${safeRows}`
+  if (typeof window === 'undefined') {
+    return `ws://127.0.0.1:5173/api/v1/hosts/${encoded}/terminal/ws?${qs}`
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}/api/v1/hosts/${encoded}/terminal/ws?${qs}`
+}
+
+export function getHostTerminalPreflight(hostId: string): Promise<TerminalPreflightResponse> {
+  return ohpApi.getHostTerminalPreflight(hostId)
 }

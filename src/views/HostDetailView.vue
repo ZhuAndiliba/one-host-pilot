@@ -17,14 +17,16 @@ import {
   ServerOff,
   Settings2,
   Shield,
+  Terminal,
   X,
 } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { InkCard } from '@/components/looseleaf'
-import { Badge, Button, Tabs, TabsList, TabsTrigger } from '@/components/ui'
+import { Button } from '@/components/ui'
 import HostHeaderBar from '@/components/host/HostHeaderBar.vue'
+import HostDetailNav from '@/components/host/HostDetailNav.vue'
 import HostTabDisabledCard from '@/components/host/HostTabDisabledCard.vue'
 import HostProjectsTab from '@/components/host/HostProjectsTab.vue'
 import HostDisksTab from '@/components/host/HostDisksTab.vue'
@@ -34,6 +36,7 @@ import HostDockerTab from '@/components/host/HostDockerTab.vue'
 import HostNetworkTab from '@/components/host/HostNetworkTab.vue'
 import HostNginxTab from '@/components/host/HostNginxTab.vue'
 import HostSshTab from '@/components/host/HostSshTab.vue'
+import HostTerminalTab from '@/components/host/HostTerminalTab.vue'
 import HostBtPanelTab from '@/components/host/HostBtPanelTab.vue'
 import HostAuditTab from '@/components/host/HostAuditTab.vue'
 import HostSettingsTab from '@/components/host/HostSettingsTab.vue'
@@ -58,6 +61,7 @@ const TAB_ICONS: Record<HostDetailTabId, Component> = {
   network: Shield,
   nginx: Globe,
   ssh: KeyRound,
+  terminal: Terminal,
   'bt-panel': Plug,
   audit: ScrollText,
   settings: Settings2,
@@ -186,6 +190,7 @@ const tabCounters = computed<
       network: { count: 0, alert: false },
       nginx: { count: 0, alert: false },
       ssh: { count: 0, alert: false },
+      terminal: { count: 0, alert: false },
       'bt-panel': { count: 0, alert: false },
       audit: { count: 0, alert: false },
       settings: { count: 0, alert: false },
@@ -246,6 +251,10 @@ const tabCounters = computed<
       count: activeKeys,
       alert: false,
       missing: isMissing('ssh'),
+    },
+    terminal: {
+      count: 0,
+      alert: false,
     },
     'bt-panel': {
       count: 0,
@@ -348,7 +357,7 @@ function clearFocus() {
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-[1360px] space-y-3 pb-8">
+  <div class="mx-auto w-full max-w-[1440px] space-y-3 pb-8">
     <!-- 加载中 / 连接异常 / 未找到主机的兜底卡片 -->
     <InkCard
       v-if="isDetailLoading"
@@ -432,46 +441,18 @@ function clearFocus() {
         @switch-host="handleSwitchHost"
       />
 
-      <!-- 8 个单机栏目标签页（尊重插件开关；停用插件自动从标签栏撤掉） -->
-      <section class="space-y-3">
-        <Tabs
-          :model-value="disabledPluginId ? '' : activeTab"
-          @update:model-value="selectTab"
-        >
-          <TabsList
-            variant="underline"
-            class="scrollbar-thin w-full justify-start overflow-x-auto bg-transparent px-0.5"
-          >
-            <TabsTrigger
-              v-for="tab in visibleTabs"
-              :key="tab.id"
-              :value="tab.id"
-              class="gap-1.5 px-2.5 py-2 text-xs sm:px-3 sm:text-[13.5px]"
-            >
-              <component :is="TAB_ICONS[tab.id]" class="h-3.5 w-3.5 shrink-0" />
-              <span class="font-hand">{{ tab.label }}</span>
-              <Badge
-                v-if="tabCounters[tab.id].missing && tabCounters[tab.id].count === 0"
-                variant="warn"
-                size="xs"
-                class="h-4 px-1 text-[10px]"
-              >
-                缺测
-              </Badge>
-              <Badge
-                v-else-if="tabCounters[tab.id].count > 0 || tabCounters[tab.id].alert"
-                :variant="tabCounters[tab.id].alert ? 'danger' : 'secondary'"
-                size="xs"
-                mono
-                class="h-4 px-1 text-[10px]"
-              >
-                {{ tabCounters[tab.id].count }}
-              </Badge>
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+      <!-- 左侧轻量分组折叠导航 + 右侧主内容区（尊重插件开关；窄屏自动降级为单行横滑条） -->
+      <div class="flex flex-col gap-4 lg:flex-row lg:items-start">
+        <HostDetailNav
+          :tabs="visibleTabs"
+          :active-tab="disabledPluginId ? '' : activeTab"
+          :icons="TAB_ICONS"
+          :counters="tabCounters"
+          @select="selectTab"
+        />
 
-        <!-- 异常直达聚焦提示条（荧光笔高亮 + 浓墨硬影） -->
+        <section class="min-w-0 flex-1 space-y-3">
+          <!-- 异常直达聚焦提示条（荧光笔高亮 + 浓墨硬影） -->
         <div
           v-if="focusId && !disabledPluginId"
           class="ll-marker-highlight ll-ink-shadow-sm flex flex-wrap items-center justify-between gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border-strong)] px-3 py-1.5 text-xs text-ink"
@@ -579,6 +560,11 @@ function clearFocus() {
             :focus-id="focusId"
           />
 
+          <HostTerminalTab
+            v-else-if="activeTab === 'terminal'"
+            :host="host"
+          />
+
           <HostBtPanelTab
             v-else-if="activeTab === 'bt-panel'"
             :host="host"
@@ -595,7 +581,8 @@ function clearFocus() {
             :host="host"
           />
         </template>
-      </section>
+        </section>
+      </div>
     </template>
   </div>
 </template>

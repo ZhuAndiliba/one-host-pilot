@@ -81,8 +81,18 @@ func TestMigrateLiveDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query plugin_configs: %v", err)
 	}
-	if totalPlugins != 10 {
-		t.Fatalf("expected 10 built-in plugins, got total=%d", totalPlugins)
+	if totalPlugins != 11 {
+		t.Fatalf("expected 11 built-in plugins, got total=%d", totalPlugins)
+	}
+
+	var webSSHDefault bool
+	var webSSHCategory string
+	err = pool.QueryRow(ctx, `SELECT default_enabled, category FROM plugin_configs WHERE id = 'web-ssh'`).Scan(&webSSHDefault, &webSSHCategory)
+	if err != nil {
+		t.Fatalf("query web-ssh: %v", err)
+	}
+	if !webSSHDefault || webSSHCategory != "security" {
+		t.Fatalf("expected web-ssh default_enabled=true category=security, got default=%v category=%q", webSSHDefault, webSSHCategory)
 	}
 
 	var looseleafDefault bool

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { KeyRound, ShieldCheck } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
+import { KeyRound, ShieldCheck, Terminal } from 'lucide-vue-next'
 import type { CollectorState, ServerNode, SshKey, SshPolicy } from '@/types/domain'
+import { usePluginStore } from '@/stores/plugins'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
 import CollectorStatusNotice from './CollectorStatusNotice.vue'
@@ -14,6 +16,17 @@ const props = defineProps<{
   collectorState?: CollectorState
   focusId: string | null
 }>()
+
+const router = useRouter()
+const pluginStore = usePluginStore()
+const webSshEnabled = computed(() => pluginStore.isEnabled('web-ssh'))
+
+function openWebTerminal() {
+  router.push({
+    path: `/hosts/${props.host.id}`,
+    query: { tab: 'terminal' },
+  })
+}
 
 const isCollectorDegraded = computed(
   () => Boolean(props.collectorState && props.collectorState.status !== 'ok'),
@@ -62,13 +75,24 @@ const isPolicyUnavailable = computed(
             <ShieldCheck class="h-4 w-4 text-marker" />
             <h2 class="font-hand text-[14.5px] font-semibold text-ink">SSH 登录策略与安全基线</h2>
           </div>
-          <Badge
-            :variant="sshPolicy.fail2banEnabled ? 'ok' : 'warn'"
-            size="xs"
-            mono
-          >
-            fail2ban {{ sshPolicy.fail2banEnabled ? `运行中 · 已封禁 ${sshPolicy.bannedCount} IP` : '未启用' }}
-          </Badge>
+          <div class="flex flex-wrap items-center gap-2">
+            <Badge
+              :variant="sshPolicy.fail2banEnabled ? 'ok' : 'warn'"
+              size="xs"
+              mono
+            >
+              fail2ban {{ sshPolicy.fail2banEnabled ? `运行中 · 已封禁 ${sshPolicy.bannedCount} IP` : '未启用' }}
+            </Badge>
+            <Button
+              v-if="webSshEnabled"
+              size="xs"
+              variant="outline"
+              @click="openWebTerminal"
+            >
+              <Terminal class="h-3 w-3" />
+              <span>打开 SSH 终端</span>
+            </Button>
+          </div>
         </div>
       </template>
 

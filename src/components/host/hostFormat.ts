@@ -10,14 +10,30 @@ export type HostDetailTabId =
   | 'network'
   | 'nginx'
   | 'ssh'
+  | 'terminal'
   | 'bt-panel'
   | 'audit'
   | 'settings'
+
+export type HostTabGroupId = 'overview' | 'runtime' | 'security' | 'extensions'
+
+export interface HostTabGroupDefinition {
+  id: HostTabGroupId
+  label: string
+}
+
+export const HOST_TAB_GROUPS: readonly HostTabGroupDefinition[] = [
+  { id: 'overview', label: '总览与终端' },
+  { id: 'runtime', label: '运行与服务' },
+  { id: 'security', label: '网络与安全' },
+  { id: 'extensions', label: '扩展与管理' },
+] as const
 
 export interface HostTabDefinition {
   id: HostDetailTabId
   label: string
   shortLabel: string
+  group: HostTabGroupId
   /** null 表示微内核常驻栏目，不可停用 */
   pluginId: PluginId | null
   description: string
@@ -28,6 +44,7 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     id: 'projects',
     label: '部署项目',
     shortLabel: '项目',
+    group: 'overview',
     pluginId: null,
     description: '本机承载的业务项目、部署实例与未归并进程',
   },
@@ -35,6 +52,7 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     id: 'disks',
     label: '监控与磁盘',
     shortLabel: '磁盘监控',
+    group: 'overview',
     pluginId: 'monitoring',
     description: '探针采样轨迹与去重后的真实挂载点容量',
   },
@@ -42,41 +60,55 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     id: 'processes',
     label: '进程',
     shortLabel: '进程',
+    group: 'overview',
     pluginId: null,
     description: '实时进程资源占用、监听端口映射、详情检视与受控信号操作',
   },
   {
-    id: 'systemd',
-    label: 'systemd',
-    shortLabel: 'systemd',
-    pluginId: 'systemd',
-    description: '系统服务状态、journald 日志与经确认控制',
+    id: 'terminal',
+    label: 'SSH 终端',
+    shortLabel: '终端',
+    group: 'overview',
+    pluginId: 'web-ssh',
+    description: '浏览器交互式 SSH 终端，复用主控密钥与主机 SSH 连接配置',
   },
   {
     id: 'docker',
     label: 'Docker',
     shortLabel: 'Docker',
+    group: 'runtime',
     pluginId: 'docker',
     description: '容器健康度、日志预览与经确认重启',
   },
   {
-    id: 'network',
-    label: '网络与防火墙',
-    shortLabel: '网络防墙',
-    pluginId: 'network',
-    description: '监听端口暴露面与 UFW / nftables 策略',
+    id: 'systemd',
+    label: 'systemd',
+    shortLabel: 'systemd',
+    group: 'runtime',
+    pluginId: 'systemd',
+    description: '系统服务状态、journald 日志与经确认控制',
   },
   {
     id: 'nginx',
     label: 'Nginx 站点',
     shortLabel: 'Nginx',
+    group: 'runtime',
     pluginId: 'nginx',
     description: '反代站点、TLS 证书与域名/服务互跳',
+  },
+  {
+    id: 'network',
+    label: '网络与防火墙',
+    shortLabel: '网络防墙',
+    group: 'security',
+    pluginId: 'network',
+    description: '监听端口暴露面与 UFW / nftables 策略',
   },
   {
     id: 'ssh',
     label: 'SSH 与公钥',
     shortLabel: 'SSH',
+    group: 'security',
     pluginId: 'ssh',
     description: 'sshd 安全基线与授权公钥生命周期管理',
   },
@@ -84,6 +116,7 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     id: 'bt-panel',
     label: '宝塔面板',
     shortLabel: '宝塔',
+    group: 'extensions',
     pluginId: 'bt-panel',
     description: '宝塔面板桥接：站点启停、带备注防火墙、计划任务与托管数据库备份',
   },
@@ -91,6 +124,7 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     id: 'audit',
     label: '操作记录',
     shortLabel: '审计',
+    group: 'extensions',
     pluginId: null,
     description: '本机微内核确认操作与拦截审计流水',
   },
@@ -98,6 +132,7 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     id: 'settings',
     label: '主机设置',
     shortLabel: '设置',
+    group: 'extensions',
     pluginId: null,
     description: '基础信息、探针凭据轮换、主控 SSH 接入与单机生态插件配置',
   },
@@ -111,6 +146,7 @@ export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
   if (typeof raw !== 'string') return null
   const value = raw.trim().toLowerCase()
   if (value === 'monitoring' || value === 'disks') return 'disks'
+  if (value === 'terminal' || value === 'web-ssh') return 'terminal'
   if (
     value === 'projects' ||
     value === 'processes' ||
@@ -296,6 +332,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   process_term: '优雅终止进程 (SIGTERM)',
   process_kill: '强制结束进程 (SIGKILL)',
   ssh_test: '测试 SSH 连通',
+  web_ssh_open: '打开 SSH 网页终端',
+  web_ssh_close: '关闭 SSH 网页终端',
   probe_remote_install: 'SSH 远程安装探针',
   dns_account_create: '新增域名商账号',
   dns_account_update: '更新域名商账号',

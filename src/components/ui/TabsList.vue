@@ -157,10 +157,10 @@ const pillFramePath = computed(() =>
     :data-variant="variant"
     :class="
       cn(
-        'group/tabs-list relative inline-flex max-w-full items-center overflow-x-auto',
+        'group/tabs-list relative inline-flex max-w-full items-center overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
         isLooseleaf
           ? variant === 'underline'
-            ? 'w-full gap-1 pb-1'
+            ? 'w-full gap-1 pb-0.5'
             : 'gap-0.5 rounded-[var(--ll-radius)] bg-paper-2 p-1 shadow-[var(--ll-shadow-sm)]'
           : variant === 'underline'
             ? 'w-full gap-1 border-b border-border'

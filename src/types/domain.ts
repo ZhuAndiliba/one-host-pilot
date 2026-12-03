@@ -21,6 +21,7 @@ export type PluginId =
   | 'nginx'
   | 'domains'
   | 'ssh'
+  | 'web-ssh'
   | 'claude'
   | 'bt-panel'
   | 'looseleaf-theme'
@@ -134,6 +135,7 @@ export type HostTabId =
   | 'network'
   | 'nginx'
   | 'ssh'
+  | 'terminal'
   | 'bt-panel'
   | 'audit'
 
@@ -1030,4 +1032,29 @@ export interface NetworkLiveResponse {
   source: 'live' | 'probe' | string
   fetchedAt: string
   notice?: string
+}
+
+/* ============================================================================
+ * 11. Web SSH 网页终端（web-ssh 插件）
+ * ========================================================================== */
+
+export type TerminalPreflightReason =
+  | ''
+  | 'host_disconnected'
+  | 'ssh_not_configured'
+  | 'master_key_missing'
+
+export interface TerminalPreflightResponse {
+  ok: boolean
+  hostId: string
+  hostName: string
+  hostStatus: ProbeStatus | string
+  pluginEnabled: boolean
+  sshConfigured: boolean
+  sshHost: string
+  sshPort: number
+  sshUser: string
+  keyReady: boolean
+  reason: TerminalPreflightReason | string
+  message: string
 }

@@ -32,6 +32,10 @@ type Server struct {
 	dnsProviderFactory DNSProviderFactory
 	endpointProber     EndpointProber
 	dnsMigrateMu       sync.Mutex
+	terminalMu         sync.Mutex
+	terminalSessions   map[string]int
+	knownHostsMu       sync.Mutex
+	terminalSSHDialer  TerminalSSHDialer
 	now                func() time.Time
 	handler            http.Handler
 	probeHandler       http.Handler
@@ -98,6 +102,7 @@ func NewServer(cfg Config, store Store) *Server {
 		dnsLookup:          defaultDNSLookup,
 		nsLookup:           defaultNSLookup,
 		dnsProviderFactory: defaultDNSProviderFactory,
+		terminalSessions:   make(map[string]int),
 		now:                time.Now,
 		logger:             log.Default(),
 	}
@@ -141,6 +146,8 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("GET /api/v1/hosts/{id}/ssh-config", s.handleGetHostSSHConfig)
 	mux.HandleFunc("PUT /api/v1/hosts/{id}/ssh-config", s.handlePutHostSSHConfig)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/ssh-config/test", s.handleTestHostSSH)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/terminal/preflight", s.handleHostTerminalPreflight)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/terminal/ws", s.handleHostTerminalWS)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/probe/remote-install", s.handleRemoteInstallProbe)
 	mux.HandleFunc("GET /api/v1/plugins", s.handleListPlugins)
 	mux.HandleFunc("PATCH /api/v1/plugins/{id}", s.handlePatchPlugin)

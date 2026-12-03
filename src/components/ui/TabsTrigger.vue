@@ -165,12 +165,12 @@ const activePillPath = computed(() =>
         isLooseleaf
           ? [
               'group/tab font-hand relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap px-3 py-1.5 text-[13px] font-medium text-ink-muted transition-colors duration-150 select-none hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ll-marker)] disabled:pointer-events-none disabled:opacity-45',
-              'group-data-[variant=underline]/tabs-list:data-[state=active]:font-semibold group-data-[variant=underline]/tabs-list:data-[state=active]:text-ink',
+              'group-data-[variant=underline]/tabs-list:pb-2 group-data-[variant=underline]/tabs-list:data-[state=active]:font-semibold group-data-[variant=underline]/tabs-list:data-[state=active]:text-ink',
               'group-data-[variant=pill]/tabs-list:rounded-[5px] group-data-[variant=pill]/tabs-list:py-1 group-data-[variant=pill]/tabs-list:text-xs group-data-[variant=pill]/tabs-list:data-[state=active]:bg-surface group-data-[variant=pill]/tabs-list:data-[state=active]:font-semibold group-data-[variant=pill]/tabs-list:data-[state=active]:text-ink group-data-[variant=pill]/tabs-list:data-[state=active]:shadow-[var(--ll-shadow-sm)]',
             ]
           : [
               'group/tab relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap font-medium text-muted-foreground transition-all duration-150 select-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50',
-              'group-data-[variant=underline]/tabs-list:-mb-px group-data-[variant=underline]/tabs-list:border-b-2 group-data-[variant=underline]/tabs-list:border-transparent group-data-[variant=underline]/tabs-list:px-3 group-data-[variant=underline]/tabs-list:py-2 group-data-[variant=underline]/tabs-list:text-[13px] group-data-[variant=underline]/tabs-list:data-[state=active]:border-[var(--ll-marker)] group-data-[variant=underline]/tabs-list:data-[state=active]:font-semibold group-data-[variant=underline]/tabs-list:data-[state=active]:text-[var(--ll-marker)]',
+              'group-data-[variant=underline]/tabs-list:px-3 group-data-[variant=underline]/tabs-list:py-2 group-data-[variant=underline]/tabs-list:text-[13px] group-data-[variant=underline]/tabs-list:after:pointer-events-none group-data-[variant=underline]/tabs-list:after:absolute group-data-[variant=underline]/tabs-list:after:inset-x-0 group-data-[variant=underline]/tabs-list:after:bottom-0 group-data-[variant=underline]/tabs-list:after:h-[2px] group-data-[variant=underline]/tabs-list:after:bg-transparent group-data-[variant=underline]/tabs-list:data-[state=active]:font-semibold group-data-[variant=underline]/tabs-list:data-[state=active]:text-[var(--ll-marker)] group-data-[variant=underline]/tabs-list:data-[state=active]:after:bg-[var(--ll-marker)]',
               'group-data-[variant=pill]/tabs-list:rounded-md group-data-[variant=pill]/tabs-list:px-2.5 group-data-[variant=pill]/tabs-list:py-1 group-data-[variant=pill]/tabs-list:text-xs group-data-[variant=pill]/tabs-list:data-[state=active]:bg-card group-data-[variant=pill]/tabs-list:data-[state=active]:font-medium group-data-[variant=pill]/tabs-list:data-[state=active]:text-foreground group-data-[variant=pill]/tabs-list:data-[state=active]:shadow-xs',
             ],
         props.class
@@ -190,7 +190,7 @@ const activePillPath = computed(() =>
         </svg>
         <svg
           aria-hidden="true"
-          class="pointer-events-none absolute inset-x-0 -bottom-[4px] z-[2] h-[8px] w-full overflow-visible opacity-0 transition-opacity duration-150 group-data-[state=active]/tab:opacity-100"
+          class="pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-[7px] w-full overflow-visible opacity-0 transition-opacity duration-150 group-data-[state=active]/tab:opacity-100"
           :viewBox="`0 0 ${box.width} 8`"
           preserveAspectRatio="none"
         >

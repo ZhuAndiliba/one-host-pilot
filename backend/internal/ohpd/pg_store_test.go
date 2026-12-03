@@ -175,12 +175,12 @@ func TestPGStore_Integration(t *testing.T) {
 		t.Fatalf("expected 409 on disconnected PG host, got %d: %s", actRec.Code, actRec.Body.String())
 	}
 
-	// 5. Verify 10 seeded plugins exist (including bt-panel) and PG bt_bindings CRUD works.
+	// 5. Verify 11 seeded plugins exist (including bt-panel and web-ssh) and PG bt_bindings CRUD works.
 	pRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/plugins", nil, nil)
 	var plugins []protocol.PluginConfig
 	_ = json.Unmarshal(pRec.Body.Bytes(), &plugins)
-	if len(plugins) != 10 {
-		t.Fatalf("expected 10 seeded plugins in PG, got %d", len(plugins))
+	if len(plugins) != 11 {
+		t.Fatalf("expected 11 seeded plugins in PG, got %d", len(plugins))
 	}
 
 	savedBind, err := store.UpsertBtBinding(ctx, BtBindingRecord{

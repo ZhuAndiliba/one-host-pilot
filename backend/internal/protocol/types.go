@@ -1299,3 +1299,20 @@ type NetworkLiveResponse struct {
 	FetchedAt       string          `json:"fetchedAt"`
 	Notice          string          `json:"notice,omitempty"`
 }
+
+// TerminalPreflightResponse reports whether a host is ready for an interactive
+// Web SSH terminal session (GET /api/v1/hosts/{id}/terminal/preflight).
+type TerminalPreflightResponse struct {
+	OK            bool   `json:"ok"`
+	HostID        string `json:"hostId"`
+	HostName      string `json:"hostName"`
+	HostStatus    string `json:"hostStatus"`
+	PluginEnabled bool   `json:"pluginEnabled"`
+	SSHConfigured bool   `json:"sshConfigured"`
+	SSHHost       string `json:"sshHost"`
+	SSHPort       int    `json:"sshPort"`
+	SSHUser       string `json:"sshUser"`
+	KeyReady      bool   `json:"keyReady"`
+	Reason        string `json:"reason"`
+	Message       string `json:"message"`
+}

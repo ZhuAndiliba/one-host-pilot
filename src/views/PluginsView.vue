@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Settings2,
   Sparkles,
+  Terminal,
   Waypoints,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard } from '@/components/looseleaf'
@@ -124,6 +125,10 @@ const PLUGIN_VISUALS: Record<
   ssh: {
     icon: KeyRound,
     tileClass: 'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800/70 dark:text-slate-300 dark:border-slate-700/60',
+  },
+  'web-ssh': {
+    icon: Terminal,
+    tileClass: 'bg-indigo-50 text-indigo-600 border-indigo-200/80 dark:bg-indigo-950/60 dark:text-indigo-400 dark:border-indigo-800/60',
   },
   claude: {
     icon: Sparkles,

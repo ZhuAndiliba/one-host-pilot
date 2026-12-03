@@ -645,15 +645,15 @@ func TestPluginsToggleAndCORSAndCleanArrays(t *testing.T) {
 		t.Fatalf("expected CORS origin http://localhost:5173, got %q", got)
 	}
 
-	// 2. GET /api/v1/plugins -> 10 plugins (8 functional enabled, looseleaf-theme & bt-panel disabled)
+	// 2. GET /api/v1/plugins -> 11 plugins (9 functional enabled including web-ssh, looseleaf-theme & bt-panel disabled)
 	pRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/plugins", nil, nil)
 	if pRec.Code != http.StatusOK {
 		t.Fatalf("GET plugins failed: %d", pRec.Code)
 	}
 	var plugins []protocol.PluginConfig
 	_ = json.Unmarshal(pRec.Body.Bytes(), &plugins)
-	if len(plugins) != 10 {
-		t.Fatalf("expected 10 plugins, got %d", len(plugins))
+	if len(plugins) != 11 {
+		t.Fatalf("expected 11 plugins, got %d", len(plugins))
 	}
 
 	// 3. PATCH /api/v1/plugins/looseleaf-theme -> enable and write audit log

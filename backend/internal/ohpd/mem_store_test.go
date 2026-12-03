@@ -135,6 +135,7 @@ func defaultTestPlugins() []protocol.PluginConfig {
 		{ID: "nginx", Name: "Nginx 站点", Category: "edge", CategoryLabel: "网络与边缘", DefaultEnabled: true, Enabled: true},
 		{ID: "domains", Name: "域名资产", Category: "edge", CategoryLabel: "网络与边缘", DefaultEnabled: true, Enabled: true},
 		{ID: "ssh", Name: "SSH 与公钥", Category: "security", CategoryLabel: "安全基线", DefaultEnabled: true, Enabled: true},
+		{ID: "web-ssh", Name: "SSH 网页终端", Category: "security", CategoryLabel: "安全", DefaultEnabled: true, Enabled: true},
 		{ID: "claude", Name: "Claude 只读排查", Category: "assistant", CategoryLabel: "辅助排查", DefaultEnabled: true, Enabled: true},
 		{ID: "looseleaf-theme", Name: "Looseleaf 纸墨手绘主题", Category: "appearance", CategoryLabel: "外观主题", DefaultEnabled: false, Enabled: false},
 		{ID: "bt-panel", Name: "宝塔面板桥接", Category: "integration", CategoryLabel: "第三方桥接", DefaultEnabled: false, Enabled: false},
