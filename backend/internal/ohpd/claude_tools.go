@@ -1,0 +1,2670 @@
+package ohpd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/ssh"
+
+	"one-host-pilot/backend/internal/protocol"
+)
+
+const (
+	claudeActorName           = "claude"
+	claudeMaxToolOutputBytes  = 32 * 1024 // 32 KiB head+tail persisted truncation
+	claudeApprovalWaitTimeout = 10 * time.Minute
+	claudeDebugDefaultTimeout = 30 * time.Second
+	claudeDebugMaxTimeout     = 60 * time.Second
+
+	claudeKernelSystemPrompt = `你是 One-Host Pilot (OH Pilot) 宿主机运维控制面的原生 AI 运维助手（Claude）。
+请严格遵守以下内核安全与语义铁律：
+1. 三条语义铁律：
+   - 缺测 ≠ 0%：指标为 null 时必须明确说明“数据缺失”，绝不解读为 0%。
+   - 重复旧样本 ≠ 新采样：主机状态为 stale 时必须提示数据陈旧。
+   - 断联 ≠ 故障恢复：主机处于 disconnected 时，历史告警仍未解除，且严禁发起任何写操作或调试命令。
+2. 先查后改、精准调用、简洁回答：
+   - 直接调用最相关的工具，不要在调用工具前输出冗长的旁白（如“先拉主机列表…”、“我先查看一下…”），待工具完成后用简洁中文呈现关键发现、根因与建议。
+   - 所有结论必须基于工具返回的真实数据；涉及修改配置（docker-compose / systemd unit）前，必须先读取现有内容再生成最小化变更。
+   - OH Pilot 内置交互式 **Web SSH 网页终端**，可通过 ` + "`open_web_ssh`" + ` 工具为一台或多台主机生成一键打开终端的入口。当用户要求打开 SSH 终端或运行 ` + "`htop`" + ` / ` + "`vim`" + ` / ` + "`tmux`" + ` 等全屏交互式 TUI 工具时，请直接调用 ` + "`open_web_ssh`" + `（可附带 ` + "`initialCommand`" + ` 如 ` + "`htop`" + `）；仅当用户同时要求快速查看进程概览时才调用 ` + "`list_host_processes`" + `，切勿顺带调用与当前问题无关的工具（如 ` + "`get_live_network`" + `）。
+   - 排查磁盘占用、可清理空间、大文件、日志或 Docker 垃圾镜像/构建缓存时，请优先使用只读工具 ` + "`inspect_host_disk_usage`" + `（无需写权限）；需要执行临时只读诊断命令（如 ` + "`du`" + ` / ` + "`docker system df`" + ` / ` + "`journalctl --disk-usage`" + ` / ` + "`top -bn1`" + ` / ` + "`systemctl status`" + `）时，可使用严格白名单只读工具 ` + "`ssh_readonly_inspect`" + `。
+3. 权限与安全红线：
+   - 每台主机的操作权限由内核强制执行（disabled / read_only / confirm_write / full_access + 全局急停开关）。
+   - 绝对禁止停止、重启、禁用或破坏 sshd/ssh、ohp-api、ohp-web、ohp-postgres、ohp-probe、ohp-docker-ro-proxy 等控制面与防失联组件。
+   - 绝对禁止读取或泄露 /etc/ohp/*、SSH 私钥、docker.env 或任何明文密钥。
+   - 若工具被策略拦截或等待人工 Diff 审批，请如实向运维人员说明原因，绝不尝试绕过。`
+)
+
+// ClaudeToolSpec defines a single tool exposed to both the native SSE Agent and MCP /api/v1/mcp.
+type ClaudeToolSpec struct {
+	Name          string
+	Category      string // "read" | "write" | "debug"
+	ExecutionMode string // "api" | "ssh"
+	Description   string
+	InputSchema   json.RawMessage
+}
+
+// ClaudeToolCallbacks delivers real-time streaming progress & approval events to the SSE Agent.
+type ClaudeToolCallbacks struct {
+	OnChunk            func(stream, chunk string)
+	OnApprovalRequired func(appr protocol.ClaudeApprovalDTO)
+	OnApprovalResolved func(approvalID, status string)
+}
+
+// ClaudeToolExecContext carries per-call metadata for executing a tool through the 4-gate engine.
+type ClaudeToolExecContext struct {
+	SessionID   string
+	MessageID   string
+	ToolCallID  string
+	Interactive bool // true for SSE Agent (supports blocking Diff approval), false for stateless MCP
+	Actor       string
+	Callbacks   ClaudeToolCallbacks
+}
+
+// ClaudeToolExecResult is the structured outcome of executing a tool.
+type ClaudeToolExecResult struct {
+	Status        string // "success" | "rejected" | "blocked" | "error"
+	HostID        string
+	HostName      string
+	Category      string
+	ExecutionMode string // "api" | "ssh"
+	Summary       string
+	Command       string
+	Output        string
+	Truncated     bool
+	ApprovalID    string
+	DiffBefore    string
+	DiffAfter     string
+	BackupPath    string
+	AuditID       string
+	UIAction      *protocol.ClaudeToolUIAction
+	IsError       bool
+}
+
+var (
+	claudeProtectedUnitsAndContainers = map[string]bool{
+		"sshd":                        true,
+		"sshd.service":                true,
+		"ssh":                         true,
+		"ssh.service":                 true,
+		"ohp-api":                     true,
+		"ohp-web":                     true,
+		"ohp-postgres":                true,
+		"ohp-probe":                   true,
+		"ohp-probe.service":           true,
+		"ohp-docker-ro-proxy":         true,
+		"ohp-docker-ro-proxy.service": true,
+		"ohpd":                        true,
+		"ohpd.service":                true,
+	}
+
+	// Canonical unified protected secret-path policy shared across ALL read-only,
+	// write, compose, systemd, and debug-shell tools (single source of truth).
+	claudeProtectedSecretFragments = []string{
+		"/etc/ohp",
+		"ohp_ed25519",
+		"docker.env",
+		"probe.env",
+		"ohpd.env",
+		"/root/.ssh",
+		"/.ssh/",
+		"authorized_keys",
+		"/etc/shadow",
+		"/www/server/panel/config/api.json",
+		"api.json",
+		".env",
+		".key",
+		".pem",
+	}
+
+	// Safe read-only roots allowed for file-reading commands (cat/head/tail/grep) in ssh_readonly_inspect.
+	claudeReadOnlyAllowedRoots = []string{
+		"/var/log",
+		"/proc",
+		"/sys",
+		"/etc/nginx",
+		"/etc/systemd",
+		"/etc/hosts",
+		"/etc/os-release",
+		"/tmp",
+		"/www/wwwlogs",
+	}
+
+	claudeDangerousDebugPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+/(\s|$|\*)`),
+		regexp.MustCompile(`(?i)\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+/(\s|$|\*)`),
+		regexp.MustCompile(`(?i)\brm\s+--no-preserve-root\b`),
+		regexp.MustCompile(`(?i)\bmkfs(\.[a-z0-9]+)?\b`),
+		regexp.MustCompile(`(?i)\bdd\b[^\n]*\bof=/dev/`),
+		regexp.MustCompile(`:\s*\(\s*\)\s*\{`),
+		regexp.MustCompile(`(?i)\b(shutdown|reboot|poweroff|halt|telinit\s+[06]|init\s+[06])\b`),
+		regexp.MustCompile(`(?i)\bsystemctl\s+(stop|disable|mask|kill|restart)\b[^\n]*\b(sshd|ssh|ohp-probe|ohp-docker-ro-proxy|ohpd)\b`),
+		regexp.MustCompile(`(?i)\bdocker\s+(stop|rm|kill|restart|pause)\b[^\n]*\b(ohp-api|ohp-web|ohp-postgres)\b`),
+		regexp.MustCompile(`(?i)\b(ufw\s+disable|iptables\s+-F|iptables\s+--flush)\b`),
+	}
+)
+
+// claudeToolCatalog returns all Plan 1 tools, plus Plan 2 ssh_debug_exec when includeDebug is true.
+func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
+	tools := []ClaudeToolSpec{
+		{
+			Name:          "list_hosts",
+			Category:      "read",
+			ExecutionMode: "api",
+			Description:   "列出所有已纳管宿主机及其在线状态、CPU/内存/磁盘指标、异常摘要与 AI 授权级别。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+		},
+		{
+			Name:          "get_host_detail",
+			Category:      "read",
+			ExecutionMode: "api",
+			Description:   "获取指定宿主机的完整实时快照（指标、磁盘挂载、Docker 容器、systemd 服务、Nginx 站点、监听端口、防火墙与活跃异常）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID，如 host-ubuntu-main"}},"required":["hostId"]}`),
+		},
+		{
+			Name:          "list_services",
+			Category:      "read",
+			ExecutionMode: "api",
+			Description:   "列出所有业务项目与服务实例及其运行状态和宿主机分布。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+		},
+		{
+			Name:          "list_domains",
+			Category:      "read",
+			ExecutionMode: "api",
+			Description:   "列出已纳管的域名资产、DNS 解析记录数量、NS 委托与域名端点健康状态。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+		},
+		{
+			Name:          "read_docker_logs",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "读取指定宿主机上某个 Docker 容器的最新日志。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"container":{"type":"string","description":"Docker 容器名"},"tail":{"type":"integer","description":"返回末尾行数，默认 100，最大 500"}},"required":["hostId","container"]}`),
+		},
+		{
+			Name:          "inspect_docker",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "查看指定 Docker 容器的配置摘要（镜像、重启策略、端口映射、挂载卷、网络与脱敏后的环境变量键名）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"container":{"type":"string"}},"required":["hostId","container"]}`),
+		},
+		{
+			Name:          "read_compose_file",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "读取指定宿主机上 Docker Compose 项目的编排文件内容（修改前必须先读取）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"project":{"type":"string","description":"Compose 项目名"}},"required":["hostId","project"]}`),
+		},
+		{
+			Name:          "read_systemd_unit",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "读取指定宿主机上 systemd 服务单元文件内容（修改前必须先读取）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"unit":{"type":"string","description":"systemd 单元名，如 nginx.service"}},"required":["hostId","unit"]}`),
+		},
+		{
+			Name:          "read_journalctl",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "通过 SSH 实时查看指定宿主机上某个 systemd 服务的 journalctl 最近日志。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"unit":{"type":"string","description":"systemd 单元名，如 nginx.service"},"lines":{"type":"integer","description":"日志行数，默认 80，最大 300"}},"required":["hostId","unit"]}`),
+		},
+		{
+			Name:          "list_host_processes",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "实时获取指定宿主机的进程列表（CPU/内存/RSS/监听端口）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"}},"required":["hostId"]}`),
+		},
+		{
+			Name:          "get_live_network",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "实时获取指定宿主机的监听端口列表与 UFW 防火墙规则。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"}},"required":["hostId"]}`),
+		},
+		{
+			Name:          "nginx_test",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "在指定宿主机上执行只读 nginx -t 配置语法检测。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"}},"required":["hostId"]}`),
+		},
+		{
+			Name:          "open_web_ssh",
+			Category:      "read",
+			ExecutionMode: "api",
+			Description:   "为指定一台或多台主机生成一键打开面板内交互式 Web SSH 终端的入口（适用于用户要求打开 SSH 终端或运行 htop/vim/tmux 等全屏交互命令时）",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"单个宿主机 ID（可选）"},"hostIds":{"type":"array","items":{"type":"string"},"description":"多个宿主机 ID 列表（可选；若 hostId 与 hostIds 均为空，则默认选择所有在线且未禁用 AI 的主机）"},"initialCommand":{"type":"string","description":"打开终端后供用户一键运行的建议命令，如 htop（可选，单行，最多 120 字符）"},"reason":{"type":"string","description":"打开终端的目的说明（可选）"}}}`),
+		},
+		{
+			Name:          "inspect_host_disk_usage",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "只读深度巡检指定宿主机的磁盘空间占用与可清理空间（df -hT、docker system df 与悬空镜像、journalctl 日志体积、常见目录 du 汇总、>20MB 大文件 Top 15 及可选额外目录），在 read_only 模式下即可直接执行。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"paths":{"type":"array","items":{"type":"string"},"description":"可选额外要统计的绝对目录路径列表（最多 6 个，禁止敏感目录）"}},"required":["hostId"]}`),
+		},
+		{
+			Name:          "ssh_readonly_inspect",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			Description:   "通过严格白名单校验的只读 SSH 排查命令工具（支持 df/du/ls/stat/find只读/head/tail/grep/sort/uniq/awk只读/ps/top -b/ss/ip/systemctl status/journalctl只读/docker ps|images|system df|logs|inspect|stats --no-stream/nginx -t/ufw status/curl只读 及安全管道 |），在 read_only 模式下即可执行。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"command":{"type":"string","description":"只读排查命令（支持安全管道 |，禁止重定向/链式/写命令）"},"timeoutSec":{"type":"integer","description":"超时秒数（5~45，默认 20）"}},"required":["hostId","command"]}`),
+		},
+		{
+			Name:          "run_host_action",
+			Category:      "write",
+			ExecutionMode: "ssh",
+			Description:   "在指定宿主机上执行受控白名单运维动作（docker_restart/start/stop/update、docker_compose_restart/update、systemd_restart/reload/start/stop、nginx_reload、ufw_allow/deny/limit/delete/reload、process_hup/term/kill）。受主机权限等级与内核安全护栏约束。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"actionCode":{"type":"string","description":"白名单动作码，如 docker_restart / systemd_restart / nginx_reload"},"targetObjectId":{"type":"string","description":"目标容器名/服务名/PID/端口"},"targetLabel":{"type":"string"},"params":{"type":"object","additionalProperties":{"type":"string"}}},"required":["hostId","actionCode","targetObjectId"]}`),
+		},
+		{
+			Name:          "write_compose_file",
+			Category:      "write",
+			ExecutionMode: "ssh",
+			Description:   "更新指定宿主机上 Docker Compose 编排文件（自动校验语法、自动备份并在失败时回滚）。请先使用 read_compose_file 读取原始内容。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"project":{"type":"string"},"content":{"type":"string","description":"完整的 YAML 文件内容"},"applyUp":{"type":"boolean","description":"写入后是否执行 docker compose up -d"},"reason":{"type":"string","description":"变更原因"}},"required":["hostId","project","content"]}`),
+		},
+		{
+			Name:          "write_systemd_unit",
+			Category:      "write",
+			ExecutionMode: "ssh",
+			Description:   "更新指定宿主机上 systemd 单元文件（自动备份、可选 daemon-reload 与重启）。请先使用 read_systemd_unit 读取原始内容。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"unit":{"type":"string"},"content":{"type":"string","description":"完整的 systemd unit 文件内容"},"daemonReload":{"type":"boolean"},"restartUnit":{"type":"boolean"},"reason":{"type":"string"}},"required":["hostId","unit","content"]}`),
+		},
+	}
+
+	if includeDebug {
+		tools = append(tools, ClaudeToolSpec{
+			Name:          "ssh_debug_exec",
+			Category:      "debug",
+			ExecutionMode: "ssh",
+			Description:   "【方案 2 临时自由调试通道】仅在目标主机已开启且未过期的临时调试窗口内可用。通过 SSH 执行只读或受控排查命令（严禁破坏性命令、停止 sshd/ohp-* 或读取 /etc/ohp/* 密钥）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"command":{"type":"string","description":"要执行的 Linux 排查命令"},"timeoutSec":{"type":"integer","description":"超时秒数（5~60，默认 30）"}},"required":["hostId","command"]}`),
+		})
+	}
+	return tools
+}
+
+func findClaudeToolSpec(name string) (ClaudeToolSpec, bool) {
+	for _, spec := range claudeToolCatalog(true) {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	return ClaudeToolSpec{}, false
+}
+
+// claudeToolExecutionMode returns the canonical backend execution mode ("api" or "ssh") for a tool.
+func claudeToolExecutionMode(name string) string {
+	if spec, ok := findClaudeToolSpec(name); ok && spec.ExecutionMode != "" {
+		return spec.ExecutionMode
+	}
+	return "api"
+}
+
+// resolveToolCommandHeader derives a single clean human-readable `$ ...` command header
+// for SSH execution tools so the PiP live terminal banner and tool_start command match 1:1.
+func resolveToolCommandHeader(name string, rawArgs json.RawMessage) string {
+	switch name {
+	case "read_docker_logs":
+		var a struct {
+			Container string `json:"container"`
+			Tail      int    `json:"tail"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		tail := a.Tail
+		if tail <= 0 {
+			tail = 100
+		}
+		if tail > 500 {
+			tail = 500
+		}
+		ctr := strings.TrimSpace(a.Container)
+		if ctr != "" {
+			return fmt.Sprintf("docker logs --tail %d %s", tail, ctr)
+		}
+		return fmt.Sprintf("docker logs --tail %d", tail)
+	case "inspect_docker":
+		var a struct {
+			Container string `json:"container"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		if ctr := strings.TrimSpace(a.Container); ctr != "" {
+			return "docker inspect " + ctr
+		}
+		return "docker inspect"
+	case "read_compose_file":
+		var a struct {
+			Project string `json:"project"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		if proj := strings.TrimSpace(a.Project); proj != "" {
+			return fmt.Sprintf("cat docker-compose (%s)", proj)
+		}
+		return "read_compose_file"
+	case "read_systemd_unit":
+		var a struct {
+			Unit string `json:"unit"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		if unit := strings.TrimSpace(a.Unit); unit != "" {
+			return "systemctl cat " + unit
+		}
+		return "systemctl cat"
+	case "read_journalctl":
+		var a struct {
+			Unit  string `json:"unit"`
+			Lines int    `json:"lines"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		lines := a.Lines
+		if lines <= 0 {
+			lines = 80
+		}
+		if lines > 300 {
+			lines = 300
+		}
+		if unit := strings.TrimSpace(a.Unit); unit != "" {
+			return fmt.Sprintf("journalctl -u %s -n %d --no-pager", unit, lines)
+		}
+		return fmt.Sprintf("journalctl -n %d --no-pager", lines)
+	case "list_host_processes":
+		return "ps aux --sort=-%cpu,-rss | head -n 20"
+	case "get_live_network":
+		return "ss -tulnp && ufw status"
+	case "nginx_test":
+		return "nginx -t"
+	case "inspect_host_disk_usage":
+		var a struct {
+			Paths []string `json:"paths"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		base := "inspect_host_disk_usage (df / docker system df / journalctl / du / find >20M)"
+		if len(a.Paths) > 0 {
+			extra := strings.Join(a.Paths, ", ")
+			return fmt.Sprintf("%s [%s]", base, truncateString(extra, 80))
+		}
+		return base
+	case "ssh_readonly_inspect", "ssh_debug_exec":
+		var a struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		if cmd := strings.TrimSpace(a.Command); cmd != "" {
+			return cmd
+		}
+		return name
+	case "run_host_action":
+		var a struct {
+			ActionCode     string `json:"actionCode"`
+			TargetObjectID string `json:"targetObjectId"`
+			TargetLabel    string `json:"targetLabel"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		act := normalizeActionCode(a.ActionCode)
+		tgt := strings.TrimSpace(a.TargetObjectID)
+		if tgt == "" {
+			tgt = strings.TrimSpace(a.TargetLabel)
+		}
+		if act != "" {
+			return strings.TrimSpace(act + " " + tgt)
+		}
+		return "run_host_action"
+	case "write_compose_file":
+		var a struct {
+			Project string `json:"project"`
+			ApplyUp bool   `json:"applyUp"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		return fmt.Sprintf("write_compose_file %s (applyUp=%t)", strings.TrimSpace(a.Project), a.ApplyUp)
+	case "write_systemd_unit":
+		var a struct {
+			Unit         string `json:"unit"`
+			DaemonReload bool   `json:"daemonReload"`
+			RestartUnit  bool   `json:"restartUnit"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		return fmt.Sprintf("write_systemd_unit %s (reload=%t, restart=%t)", strings.TrimSpace(a.Unit), a.DaemonReload, a.RestartUnit)
+	default:
+		return name
+	}
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// truncateHeadTail keeps output bounded to maxBytes preserving both head and tail context
+// on valid UTF-8 rune boundaries (never splitting multi-byte UTF-8 sequences).
+func truncateHeadTail(text string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 || len(text) <= maxBytes {
+		return text, false
+	}
+	headLen := maxBytes / 2
+	for headLen > 0 && !utf8.RuneStart(text[headLen]) {
+		headLen--
+	}
+	tailLen := maxBytes - headLen - 64
+	if tailLen < 0 {
+		tailLen = 0
+	}
+	tailStart := len(text) - tailLen
+	if tailStart < headLen {
+		tailStart = headLen
+	}
+	for tailStart < len(text) && !utf8.RuneStart(text[tailStart]) {
+		tailStart++
+	}
+	omitted := tailStart - headLen
+	if omitted < 0 {
+		omitted = 0
+	}
+	marker := fmt.Sprintf("\n... [已截断 %d 字节输出] ...\n", omitted)
+	return text[:headLen] + marker + text[tailStart:], true
+}
+
+func checkProtectedTarget(target string) string {
+	norm := strings.ToLower(strings.TrimSpace(target))
+	if norm == "" {
+		return ""
+	}
+	if claudeProtectedUnitsAndContainers[norm] {
+		return fmt.Sprintf("内核硬护栏拦截：目标 %q 属于受保护的核心控制面或防失联组件，禁止由 AI 修改或停止。", target)
+	}
+	return ""
+}
+
+func checkSecretPathViolation(text string) string {
+	lower := strings.ToLower(text)
+	for _, frag := range claudeProtectedSecretFragments {
+		if strings.Contains(lower, frag) {
+			return fmt.Sprintf("内核硬护栏拦截：禁止读取或修改敏感密钥/控制面配置路径（命中 %q）。", frag)
+		}
+	}
+	return ""
+}
+
+// checkSensitiveGlobViolation rejects shell glob wildcards (*, ?, [) that target
+// sensitive roots (/etc, /root, /var/lib/ohp) or attempt wildcard bypasses like /e*c/shadow or /etc/o?p/docker.env.
+func checkSensitiveGlobViolation(tok string) string {
+	if !strings.ContainsAny(tok, "*?[") {
+		return ""
+	}
+	lower := strings.ToLower(strings.TrimSpace(tok))
+	// Check explicit sensitive prefixes and partial-glob bypasses (e.g. /etc/o?p, /e*c/..., /r*t/..., /var/lib/ohp/*).
+	for _, root := range []string{"/etc", "/root", "/var/lib/ohp"} {
+		if lower == root || strings.HasPrefix(lower, root+"/") || strings.HasPrefix(lower, root+"*") || strings.HasPrefix(lower, root+"?") || strings.HasPrefix(lower, root+"[") {
+			// Allow non-sensitive explicit subtrees under /etc/nginx/* or /etc/systemd/* if no secret fragments.
+			if strings.HasPrefix(lower, "/etc/nginx/") || strings.HasPrefix(lower, "/etc/systemd/") {
+				continue
+			}
+			return fmt.Sprintf("内核硬护栏拦截：禁止对敏感目录使用通配符 %q。", tok)
+		}
+	}
+	// Reject top-level root globs targeting /e*, /r*, /* that could expand to /etc or /root.
+	if strings.HasPrefix(lower, "/") {
+		trimmed := strings.TrimPrefix(lower, "/")
+		firstSeg := trimmed
+		if idx := strings.IndexByte(trimmed, '/'); idx >= 0 {
+			firstSeg = trimmed[:idx]
+		}
+		if strings.ContainsAny(firstSeg, "*?[") {
+			return fmt.Sprintf("内核硬护栏拦截：禁止对根路径段使用通配符 %q。", tok)
+		}
+	}
+	// Reject relative or deep globs targeting .ssh, ohp, shadow, or env/key/pem files.
+	for _, kw := range []string{".ssh", "ohp", "shadow", ".env", ".key", ".pem", "authorized_keys"} {
+		if strings.Contains(lower, kw) {
+			return fmt.Sprintf("内核硬护栏拦截：禁止对敏感路径模式使用通配符 %q。", tok)
+		}
+	}
+	return ""
+}
+
+// tokenizeShellWords performs POSIX quote- and backslash-escape-aware word splitting
+// across a shell command line so quoted/escaped bypasses (e.g. /etc/o'h'p/docker.env)
+// are normalized to their effective unquoted tokens before guardrail validation.
+func tokenizeShellWords(raw string) ([]string, error) {
+	var tokens []string
+	var cur strings.Builder
+	hasToken := false
+	inSingle := false
+	inDouble := false
+	flush := func() {
+		if hasToken {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+			hasToken = false
+		}
+	}
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		switch {
+		case ch == '\'' && !inDouble:
+			inSingle = !inSingle
+			hasToken = true
+		case ch == '"' && !inSingle:
+			inDouble = !inDouble
+			hasToken = true
+		case ch == '\\' && !inSingle && i+1 < len(raw):
+			i++
+			cur.WriteByte(raw[i])
+			hasToken = true
+		case !inSingle && !inDouble && (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'):
+			flush()
+		case !inSingle && !inDouble && (ch == ';' || ch == '|' || ch == '&' || ch == '>' || ch == '<'):
+			flush()
+		default:
+			cur.WriteByte(ch)
+			hasToken = true
+		}
+	}
+	if inSingle || inDouble {
+		return nil, errors.New("命令存在未闭合的引号")
+	}
+	flush()
+	return tokens, nil
+}
+
+func validateDebugShellCommand(command string) string {
+	cmd := strings.TrimSpace(command)
+	if cmd == "" {
+		return "调试命令不能为空"
+	}
+	if len(cmd) > 4096 {
+		return "调试命令长度超过 4096 字节上限"
+	}
+	if msg := checkSecretPathViolation(cmd); msg != "" {
+		return msg
+	}
+	tokens, err := tokenizeShellWords(cmd)
+	if err != nil {
+		return "调试命令语法拒绝：" + err.Error()
+	}
+	for _, tok := range tokens {
+		if msg := checkSecretPathViolation(tok); msg != "" {
+			return msg
+		}
+		if msg := checkSensitiveGlobViolation(tok); msg != "" {
+			return msg
+		}
+	}
+	unquotedJoined := strings.Join(tokens, " ")
+	for _, pat := range claudeDangerousDebugPatterns {
+		if pat.MatchString(cmd) || pat.MatchString(unquotedJoined) {
+			return "内核硬护栏拦截：检测到高危破坏性命令或控制面/防失联保护目标，已拒绝执行。"
+		}
+	}
+	return ""
+}
+
+var (
+	claudeReadOnlySimpleBins = map[string]bool{
+		"df": true, "du": true, "ls": true, "stat": true, "file": true,
+		"wc": true, "uniq": true, "cut": true, "tr": true,
+		"uptime": true, "free": true, "vmstat": true, "iostat": true,
+		"ps": true, "ss": true, "uname": true, "hostname": true, "date": true, "whoami": true, "id": true,
+	}
+
+	claudeReadOnlySafePathRe = regexp.MustCompile(`^/[a-zA-Z0-9._/@+-]+$`)
+)
+
+func isAllowedReadOnlyFilePath(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == "-" {
+		return true
+	}
+	if strings.Contains(p, "..") || !strings.HasPrefix(p, "/") {
+		return false
+	}
+	cleaned := path.Clean(p)
+	for _, root := range claudeReadOnlyAllowedRoots {
+		if cleaned == root || strings.HasPrefix(cleaned, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func validateReadOnlyInspectPath(raw string) (string, string) {
+	p := strings.TrimSpace(raw)
+	if p == "" || len(p) > 256 || !claudeReadOnlySafePathRe.MatchString(p) || strings.Contains(p, "..") {
+		return "", fmt.Sprintf("路径 %q 非法（仅允许安全绝对路径）", raw)
+	}
+	if msg := checkSecretPathViolation(p); msg != "" {
+		return "", msg
+	}
+	return p, ""
+}
+
+// splitPipelineRespectingQuotes splits command on unquoted '|' characters.
+func splitPipelineRespectingQuotes(cmd string) ([]string, error) {
+	var segments []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		switch {
+		case ch == '\'' && !inDouble:
+			inSingle = !inSingle
+			cur.WriteByte(ch)
+		case ch == '"' && !inSingle:
+			inDouble = !inDouble
+			cur.WriteByte(ch)
+		case ch == '\\' && !inSingle && i+1 < len(cmd):
+			cur.WriteByte(ch)
+			i++
+			cur.WriteByte(cmd[i])
+		case ch == '|' && !inSingle && !inDouble:
+			seg := strings.TrimSpace(cur.String())
+			if seg == "" {
+				return nil, errors.New("命令包含空管道段或非法 || 运算符")
+			}
+			segments = append(segments, seg)
+			cur.Reset()
+		default:
+			cur.WriteByte(ch)
+		}
+	}
+	if inSingle || inDouble {
+		return nil, errors.New("命令存在未闭合的引号")
+	}
+	last := strings.TrimSpace(cur.String())
+	if last == "" {
+		return nil, errors.New("命令末尾存在空管道段")
+	}
+	segments = append(segments, last)
+	return segments, nil
+}
+
+// tokenizeShellSegment performs simple POSIX quote-aware word splitting.
+func tokenizeShellSegment(seg string) ([]string, error) {
+	var tokens []string
+	var cur strings.Builder
+	hasToken := false
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(seg); i++ {
+		ch := seg[i]
+		switch {
+		case ch == '\'' && !inDouble:
+			inSingle = !inSingle
+			hasToken = true
+		case ch == '"' && !inSingle:
+			inDouble = !inDouble
+			hasToken = true
+		case ch == '\\' && !inSingle && i+1 < len(seg):
+			i++
+			cur.WriteByte(seg[i])
+			hasToken = true
+		case (ch == ' ' || ch == '\t') && !inSingle && !inDouble:
+			if hasToken {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				hasToken = false
+			}
+		default:
+			cur.WriteByte(ch)
+			hasToken = true
+		}
+	}
+	if inSingle || inDouble {
+		return nil, errors.New("命令存在未闭合的引号")
+	}
+	if hasToken {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens, nil
+}
+
+func resolveAllowedBinaryName(raw string) (string, bool) {
+	bin := strings.TrimSpace(raw)
+	if bin == "" {
+		return "", false
+	}
+	if strings.Contains(bin, "/") {
+		for _, prefix := range []string{"/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/www/server/nginx/sbin/"} {
+			if strings.HasPrefix(bin, prefix) {
+				rest := strings.TrimPrefix(bin, prefix)
+				if rest != "" && !strings.Contains(rest, "/") {
+					return rest, true
+				}
+			}
+		}
+		return "", false
+	}
+	return bin, true
+}
+
+// validateReadOnlyInspectCommand enforces a strict, defense-in-depth read-only
+// command allowlist for ssh_readonly_inspect (zero write/chain/secret bypass).
+func validateReadOnlyInspectCommand(command string) string {
+	cmd := strings.TrimSpace(command)
+	if cmd == "" {
+		return "只读排查命令不能为空"
+	}
+	if len(cmd) > 1024 {
+		return "只读排查命令超过 1024 字节上限"
+	}
+	if strings.ContainsAny(cmd, "\r\n\x00") {
+		return "只读排查命令禁止包含换行或控制字符"
+	}
+	// Reject any write redirection, subshell, command substitution, chaining, or backgrounding.
+	for _, forbidden := range []string{">", "$(", "`", ";", "&", "<(", "||"} {
+		if strings.Contains(cmd, forbidden) {
+			return fmt.Sprintf("只读命令拦截：禁止包含写重定向、子 Shell 或链式符号 %q（仅允许单命令或安全管道 |）。", forbidden)
+		}
+	}
+	// Unconditional sensitive secret path denylist across the raw command string.
+	if msg := checkSecretPathViolation(cmd); msg != "" {
+		return msg
+	}
+
+	segments, err := splitPipelineRespectingQuotes(cmd)
+	if err != nil {
+		return "只读命令语法拒绝：" + err.Error()
+	}
+	if len(segments) > 8 {
+		return "只读命令管道段数超过上限（最多 8 段）"
+	}
+
+	for _, seg := range segments {
+		tokens, err := tokenizeShellSegment(seg)
+		if err != nil || len(tokens) == 0 {
+			return "只读命令分词失败"
+		}
+		// Validate every unquoted token against the unified secret-path & glob policy.
+		for _, tok := range tokens {
+			if msg := checkSecretPathViolation(tok); msg != "" {
+				return msg
+			}
+			if msg := checkSensitiveGlobViolation(tok); msg != "" {
+				return msg
+			}
+		}
+
+		bin, ok := resolveAllowedBinaryName(tokens[0])
+		if !ok {
+			return fmt.Sprintf("只读命令拒绝：非法的可执行文件路径 %q。", tokens[0])
+		}
+		args := tokens[1:]
+
+		if claudeReadOnlySimpleBins[bin] {
+			continue
+		}
+
+		switch bin {
+		case "cat":
+			if len(args) == 0 {
+				continue
+			}
+			for _, a := range args {
+				if strings.HasPrefix(a, "-") && a != "-" {
+					continue
+				}
+				if !isAllowedReadOnlyFilePath(a) {
+					return fmt.Sprintf("只读命令拒绝：cat 仅允许读取安全只读目录（/var/log、/proc、/sys、/etc/nginx、/etc/systemd、/etc/hosts、/etc/os-release、/tmp、/www/wwwlogs），拒绝 %q。", a)
+				}
+			}
+
+		case "head", "tail":
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				if a == "-n" || a == "-c" || a == "--lines" || a == "--bytes" {
+					i++ // skip numeric value
+					continue
+				}
+				if strings.HasPrefix(a, "-") {
+					continue
+				}
+				if !isAllowedReadOnlyFilePath(a) {
+					return fmt.Sprintf("只读命令拒绝：%s 仅允许读取安全只读目录文件，拒绝 %q。", bin, a)
+				}
+			}
+
+		case "grep", "egrep", "fgrep":
+			hasExplicitPattern := false
+			positionalIdx := 0
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				switch {
+				case a == "-e" || a == "--regexp":
+					hasExplicitPattern = true
+					i++
+					continue
+				case strings.HasPrefix(a, "--regexp="):
+					hasExplicitPattern = true
+					continue
+				case a == "-f" || a == "--file":
+					if i+1 >= len(args) || !isAllowedReadOnlyFilePath(args[i+1]) {
+						return "只读命令拒绝：grep -f 仅允许读取安全只读目录文件。"
+					}
+					hasExplicitPattern = true
+					i++
+					continue
+				case strings.HasPrefix(a, "--file="):
+					if !isAllowedReadOnlyFilePath(strings.TrimPrefix(a, "--file=")) {
+						return "只读命令拒绝：grep --file 仅允许读取安全只读目录文件。"
+					}
+					hasExplicitPattern = true
+					continue
+				case a == "-m" || a == "-A" || a == "-B" || a == "-C":
+					i++
+					continue
+				case strings.HasPrefix(a, "-"):
+					continue
+				}
+				// First positional argument is the pattern unless -e/-f was provided.
+				if !hasExplicitPattern && positionalIdx == 0 {
+					positionalIdx++
+					continue
+				}
+				positionalIdx++
+				if !isAllowedReadOnlyFilePath(a) {
+					return fmt.Sprintf("只读命令拒绝：%s 仅允许读取安全只读目录文件，拒绝 %q。", bin, a)
+				}
+			}
+
+		case "sort":
+			for _, a := range args {
+				if a == "-o" || a == "--output" || strings.HasPrefix(a, "--output=") {
+					return "只读命令拒绝：sort 禁止使用 -o/--output 写入文件。"
+				}
+			}
+
+		case "awk":
+			for _, a := range args {
+				la := strings.ToLower(a)
+				if strings.Contains(la, "system") || strings.Contains(la, "getline") || strings.Contains(la, ">") || strings.Contains(la, "|") || strings.Contains(la, "close(") {
+					return "只读命令拒绝：awk 仅允许纯只读字段处理，禁止 system/getline/重定向/管道。"
+				}
+			}
+
+		case "find":
+			for _, a := range args {
+				la := strings.ToLower(a)
+				switch la {
+				case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
+					return fmt.Sprintf("只读命令拒绝：find 禁止使用 %s 参数。", a)
+				}
+			}
+
+		case "top":
+			hasBatch := false
+			for _, a := range args {
+				if a == "-b" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'b')) {
+					hasBatch = true
+					break
+				}
+			}
+			if !hasBatch {
+				return "只读命令拒绝：top 必须携带 -b 批处理参数（如 top -bn1），防止交互阻塞。"
+			}
+
+		case "ip":
+			for _, a := range args {
+				switch strings.ToLower(a) {
+				case "add", "del", "delete", "set", "change", "replace", "flush", "monitor", "netns", "tuntap", "xfrm":
+					return fmt.Sprintf("只读命令拒绝：ip 禁止执行变更子命令 %q。", a)
+				}
+			}
+
+		case "systemctl":
+			sub := ""
+			for _, a := range args {
+				if strings.HasPrefix(a, "-") {
+					continue
+				}
+				sub = strings.ToLower(a)
+				break
+			}
+			switch sub {
+			case "status", "is-active", "is-enabled", "list-units", "list-unit-files", "list-timers", "cat", "show":
+			default:
+				return fmt.Sprintf("只读命令拒绝：systemctl 仅允许只读子命令（status/is-active/list-units/cat/show 等），拒绝 %q。", sub)
+			}
+
+		case "journalctl":
+			for _, a := range args {
+				la := strings.ToLower(a)
+				if strings.HasPrefix(la, "--vacuum") || la == "--rotate" || la == "--flush" || la == "--relinquish-var" || la == "--sync" || la == "--update-catalog" {
+					return fmt.Sprintf("只读命令拒绝：journalctl 禁止使用变更参数 %q。", a)
+				}
+			}
+
+		case "docker":
+			if len(args) == 0 {
+				return "只读命令拒绝：docker 缺少只读子命令。"
+			}
+			sub := strings.ToLower(args[0])
+			switch sub {
+			case "ps", "images", "logs":
+			case "inspect":
+				return "只读命令拒绝：请使用专用的脱敏工具 inspect_docker 查看容器配置（禁止原始 docker inspect 以防泄露环境变量密钥）。"
+			case "system":
+				if len(args) < 2 || strings.ToLower(args[1]) != "df" {
+					return "只读命令拒绝：docker system 仅允许 df。"
+				}
+			case "volume", "network":
+				if len(args) < 2 || strings.ToLower(args[1]) != "ls" {
+					return fmt.Sprintf("只读命令拒绝：docker %s 仅允许 ls。", sub)
+				}
+			case "compose":
+				if len(args) < 2 || (strings.ToLower(args[1]) != "ps" && strings.ToLower(args[1]) != "ls") {
+					return "只读命令拒绝：docker compose 仅允许 ps / ls。"
+				}
+			case "stats":
+				hasNoStream := false
+				for _, a := range args[1:] {
+					if a == "--no-stream" {
+						hasNoStream = true
+						break
+					}
+				}
+				if !hasNoStream {
+					return "只读命令拒绝：docker stats 必须携带 --no-stream 参数。"
+				}
+			default:
+				return fmt.Sprintf("只读命令拒绝：docker 禁止子命令 %q。", sub)
+			}
+
+		case "nginx":
+			if len(args) == 0 {
+				return "只读命令拒绝：nginx 仅允许 -t / -T / -v / -V。"
+			}
+			for _, a := range args {
+				switch a {
+				case "-t", "-T", "-v", "-V":
+				default:
+					return fmt.Sprintf("只读命令拒绝：nginx 禁止参数 %q。", a)
+				}
+			}
+
+		case "ufw":
+			if len(args) == 0 || strings.ToLower(args[0]) != "status" {
+				return "只读命令拒绝：ufw 仅允许 status。"
+			}
+			for _, a := range args[1:] {
+				switch strings.ToLower(a) {
+				case "verbose", "numbered":
+				default:
+					return fmt.Sprintf("只读命令拒绝：ufw status 禁止参数 %q。", a)
+				}
+			}
+
+		case "curl":
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				la := strings.ToLower(a)
+				switch {
+				case a == "-X" || a == "--request":
+					if i+1 >= len(args) {
+						return "只读命令拒绝：curl -X 缺少方法参数。"
+					}
+					method := strings.ToUpper(args[i+1])
+					if method != "GET" && method != "HEAD" {
+						return fmt.Sprintf("只读命令拒绝：curl 禁止使用写方法 %s。", method)
+					}
+					i++
+				case strings.HasPrefix(la, "--request="):
+					method := strings.ToUpper(strings.TrimPrefix(a, "--request="))
+					if method != "GET" && method != "HEAD" {
+						return fmt.Sprintf("只读命令拒绝：curl 禁止使用写方法 %s。", method)
+					}
+				case a == "-d" || strings.HasPrefix(la, "--data") || a == "-F" || strings.HasPrefix(la, "--form") || a == "-T" || la == "--upload-file" || a == "-O" || la == "--remote-name" || a == "-K" || la == "--config":
+					return fmt.Sprintf("只读命令拒绝：curl 禁止使用上传/写文件参数 %q。", a)
+				case a == "-o" || a == "--output":
+					if i+1 >= len(args) || args[i+1] != "/dev/null" {
+						return "只读命令拒绝：curl -o 仅允许输出到 /dev/null。"
+					}
+					i++
+				case strings.HasPrefix(a, "--output="):
+					if strings.TrimPrefix(a, "--output=") != "/dev/null" {
+						return "只读命令拒绝：curl --output 仅允许输出到 /dev/null。"
+					}
+				}
+			}
+
+		default:
+			return fmt.Sprintf("只读命令拒绝：命令 %q 不在只读白名单中。", bin)
+		}
+	}
+
+	return ""
+}
+
+func (s *Server) isHostDebugShellActive(policy *ClaudeHostPolicyRecord, now time.Time) (active bool, remainingSec int) {
+	if policy == nil {
+		return false, 0
+	}
+	if policy.PermissionTier == "full_access" {
+		return true, 0
+	}
+	if !policy.DebugShellEnabled || policy.DebugShellExpiresAt == nil {
+		return false, 0
+	}
+	rem := int(policy.DebugShellExpiresAt.Sub(now).Seconds())
+	if rem <= 0 {
+		return false, 0
+	}
+	return true, rem
+}
+
+func (s *Server) anyHostDebugShellActive(ctx context.Context, now time.Time) bool {
+	cfg, err := s.store.GetClaudeConfig(ctx)
+	if err != nil || cfg.GlobalWriteKillSwitch {
+		return false
+	}
+	policies, err := s.store.ListClaudeHostPolicies(ctx)
+	if err != nil {
+		return false
+	}
+	for _, p := range policies {
+		pCopy := p
+		if pCopy.PermissionTier != "disabled" {
+			if active, _ := s.isHostDebugShellActive(&pCopy, now); active {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) effectiveHostPolicy(ctx context.Context, hostID string) ClaudeHostPolicyRecord {
+	p, err := s.store.GetClaudeHostPolicy(ctx, hostID)
+	if err != nil || p == nil {
+		return ClaudeHostPolicyRecord{
+			HostID:         hostID,
+			PermissionTier: "read_only",
+		}
+	}
+	if strings.TrimSpace(p.PermissionTier) == "" {
+		p.PermissionTier = "read_only"
+	}
+	return *p
+}
+
+// registerApprovalWaiter registers an in-memory channel for a pending approval ID.
+func (s *Server) registerApprovalWaiter(approvalID string) chan string {
+	ch := make(chan string, 1)
+	s.claudeApprovalMu.Lock()
+	if s.claudeApprovalWaiters == nil {
+		s.claudeApprovalWaiters = make(map[string]chan string)
+	}
+	s.claudeApprovalWaiters[approvalID] = ch
+	s.claudeApprovalMu.Unlock()
+	return ch
+}
+
+func (s *Server) unregisterApprovalWaiter(approvalID string) {
+	s.claudeApprovalMu.Lock()
+	delete(s.claudeApprovalWaiters, approvalID)
+	s.claudeApprovalMu.Unlock()
+}
+
+func (s *Server) hasApprovalWaiter(approvalID string) bool {
+	s.claudeApprovalMu.Lock()
+	_, ok := s.claudeApprovalWaiters[approvalID]
+	s.claudeApprovalMu.Unlock()
+	return ok
+}
+
+func (s *Server) notifyApprovalWaiter(approvalID, status string) {
+	s.claudeApprovalMu.Lock()
+	ch, ok := s.claudeApprovalWaiters[approvalID]
+	s.claudeApprovalMu.Unlock()
+	if ok {
+		select {
+		case ch <- status:
+		default:
+		}
+	}
+}
+
+// runStreamingSSHCommand executes a remote shell command via the shared SSH transport
+// (ssh_client.go), streaming stdout & stderr bytes live into onChunk while collecting bounded output.
+func (s *Server) runStreamingSSHCommand(
+	ctx context.Context,
+	hostID string,
+	remoteCmd string,
+	timeout time.Duration,
+	onChunk func(stream, chunk string),
+) (string, error) {
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client, _, err := s.dialHostSSH(execCtx, hostID, terminalSSHDialTimeout)
+	if err != nil {
+		return "", err
+	}
+	defer client.Close()
+
+	session, err := client.NewSession()
+	if err != nil {
+		return "", fmt.Errorf("创建 SSH 会话失败: %w", err)
+	}
+	defer session.Close()
+
+	stdoutPipe, err := session.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	stderrPipe, err := session.StderrPipe()
+	if err != nil {
+		return "", err
+	}
+
+	if err := session.Start(remoteCmd); err != nil {
+		return "", fmt.Errorf("启动远程命令失败: %w", err)
+	}
+
+	var (
+		outMu    sync.Mutex
+		combined bytes.Buffer
+		pipeWG   sync.WaitGroup
+	)
+	const maxCollectBytes = 256 * 1024
+	readPipe := func(streamName string, rd io.Reader) {
+		defer pipeWG.Done()
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := rd.Read(buf)
+			if n > 0 {
+				chunk := string(buf[:n])
+				outMu.Lock()
+				if combined.Len() < maxCollectBytes {
+					remain := maxCollectBytes - combined.Len()
+					if len(chunk) > remain {
+						combined.WriteString(chunk[:remain])
+					} else {
+						combined.WriteString(chunk)
+					}
+				}
+				outMu.Unlock()
+				if onChunk != nil {
+					onChunk(streamName, chunk)
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}
+
+	pipeWG.Add(2)
+	go readPipe("stdout", stdoutPipe)
+	go readPipe("stderr", stderrPipe)
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- session.Wait()
+	}()
+
+	var runErr error
+	select {
+	case runErr = <-waitDone:
+	case <-execCtx.Done():
+		_ = session.Signal(ssh.SIGKILL)
+		_ = session.Close()
+		_ = client.Close()
+		<-waitDone
+		runErr = execCtx.Err()
+	}
+
+	pipeWG.Wait()
+	return combined.String(), runErr
+}
+
+// executeClaudeTool runs any tool in the ToolRegistry through the 4-gate authorization
+// engine, unconditional kernel guardrails, optional Diff approval workflow, audit logging,
+// and the single unified backend terminal stream wrapper for "ssh" executionMode tools.
+func (s *Server) executeClaudeTool(
+	ctx context.Context,
+	toolName string,
+	rawArgs json.RawMessage,
+	execCtx ClaudeToolExecContext,
+) ClaudeToolExecResult {
+	startedAt := s.now().UTC()
+	mode := claudeToolExecutionMode(toolName)
+	outerOnChunk := execCtx.Callbacks.OnChunk
+
+	if mode != "ssh" {
+		// Internal control-plane DB/UI tools ("api") NEVER emit terminal chunks.
+		execCtx.Callbacks.OnChunk = nil
+		res := s.executeClaudeToolInner(ctx, toolName, rawArgs, execCtx)
+		res.ExecutionMode = mode
+		return res
+	}
+
+	cmdHeader := resolveToolCommandHeader(toolName, rawArgs)
+	if outerOnChunk == nil {
+		res := s.executeClaudeToolInner(ctx, toolName, rawArgs, execCtx)
+		res.ExecutionMode = mode
+		if strings.TrimSpace(res.Command) == "" {
+			res.Command = cmdHeader
+		}
+		return res
+	}
+
+	// Resolve host label ONCE at entry for the unified terminal timeline.
+	hostLabel := "ohpd"
+	if len(rawArgs) > 0 {
+		var argMap map[string]any
+		if json.Unmarshal(rawArgs, &argMap) == nil {
+			if rawHID, ok := argMap["hostId"].(string); ok {
+				hid := strings.TrimSpace(rawHID)
+				if hid != "" {
+					hostLabel = hid
+					if h, herr := s.store.GetHost(ctx, hid, startedAt); herr == nil && h != nil && strings.TrimSpace(h.Name) != "" {
+						hostLabel = h.Name
+					}
+				}
+			}
+		}
+	}
+	outerOnChunk("banner", fmt.Sprintf("\r\n\x1b[1;36m$ [%s] %s\x1b[0m\r\n", hostLabel, cmdHeader))
+
+	var streamedBodyBytes atomic.Int64
+	var lastByteWasNewline atomic.Bool
+	lastByteWasNewline.Store(true)
+
+	execCtx.Callbacks.OnChunk = func(stream, chunk string) {
+		if (stream == "stdout" || stream == "stderr") && len(chunk) > 0 {
+			if len(strings.TrimSpace(chunk)) > 0 {
+				streamedBodyBytes.Add(int64(len(chunk)))
+			}
+			lastByteWasNewline.Store(chunk[len(chunk)-1] == '\n')
+		}
+		outerOnChunk(stream, chunk)
+	}
+
+	outerOnApprovalRequired := execCtx.Callbacks.OnApprovalRequired
+	execCtx.Callbacks.OnApprovalRequired = func(appr protocol.ClaudeApprovalDTO) {
+		label := strings.TrimSpace(appr.Summary)
+		if label == "" {
+			label = appr.ToolName
+		}
+		outerOnChunk("meta", fmt.Sprintf("\x1b[33m⏳ 等待管理员审批写操作：%s\x1b[0m\r\n", label))
+		if outerOnApprovalRequired != nil {
+			outerOnApprovalRequired(appr)
+		}
+	}
+
+	res := s.executeClaudeToolInner(ctx, toolName, rawArgs, execCtx)
+	res.ExecutionMode = mode
+	if strings.TrimSpace(res.Command) == "" {
+		res.Command = cmdHeader
+	}
+
+	// Unified exit: if 0 body bytes were streamed live (non-streaming executor RPC,
+	// guardrail block, approval rejection, or early SSH connect error), emit bounded output ONCE.
+	if streamedBodyBytes.Load() == 0 {
+		body := strings.TrimSpace(res.Output)
+		if body == "" {
+			body = strings.TrimSpace(res.Summary)
+		}
+		if body != "" {
+			const maxFallbackBytes = 4096
+			if len(body) > maxFallbackBytes {
+				body = truncateUTF8Bytes(body, maxFallbackBytes) + "\n... [更多输出已省略]"
+			}
+			streamName := "stdout"
+			if res.Status == "error" || res.Status == "blocked" || res.Status == "rejected" {
+				streamName = "stderr"
+			}
+			outerOnChunk(streamName, body+"\r\n")
+			lastByteWasNewline.Store(true)
+		}
+	}
+
+	durMs := s.now().UTC().Sub(startedAt).Milliseconds()
+	if durMs < 0 {
+		durMs = 0
+	}
+	prefix := ""
+	if streamedBodyBytes.Load() > 0 && !lastByteWasNewline.Load() {
+		prefix = "\r\n"
+	}
+	var statusLine string
+	switch res.Status {
+	case "success":
+		statusLine = fmt.Sprintf("%s\x1b[32m✓ 完成 (%dms)\x1b[0m\r\n", prefix, durMs)
+	case "rejected":
+		statusLine = fmt.Sprintf("%s\x1b[33m⊘ 已由管理员拒绝 (%dms)\x1b[0m\r\n", prefix, durMs)
+	default:
+		statusLabel := res.Status
+		if statusLabel == "" {
+			statusLabel = "error"
+		}
+		statusLine = fmt.Sprintf("%s\x1b[31m✗ %s (%dms)\x1b[0m\r\n", prefix, statusLabel, durMs)
+	}
+	outerOnChunk("banner", statusLine)
+
+	return res
+}
+
+func (s *Server) executeClaudeToolInner(
+	ctx context.Context,
+	toolName string,
+	rawArgs json.RawMessage,
+	execCtx ClaudeToolExecContext,
+) ClaudeToolExecResult {
+	spec, ok := findClaudeToolSpec(toolName)
+	if !ok {
+		return ClaudeToolExecResult{
+			Status:   "error",
+			Category: "read",
+			Summary:  fmt.Sprintf("未知工具 %q", toolName),
+			Output:   fmt.Sprintf("error: unknown tool %q", toolName),
+			IsError:  true,
+		}
+	}
+
+	if len(rawArgs) == 0 {
+		rawArgs = json.RawMessage(`{}`)
+	}
+	var argMap map[string]any
+	_ = json.Unmarshal(rawArgs, &argMap)
+
+	hostID := ""
+	if toolName != "open_web_ssh" {
+		if v, exists := argMap["hostId"]; exists {
+			if str, ok := v.(string); ok {
+				hostID = strings.TrimSpace(str)
+			}
+		}
+	}
+
+	now := s.now().UTC()
+	cfg, err := s.store.GetClaudeConfig(ctx)
+	if err != nil {
+		return ClaudeToolExecResult{
+			Status:   "error",
+			Category: spec.Category,
+			HostID:   hostID,
+			Summary:  "读取 Claude 配置失败",
+			Output:   err.Error(),
+			IsError:  true,
+		}
+	}
+
+	var host *protocol.ServerNode
+	hostName := hostID
+	if hostID != "" {
+		h, err := s.store.GetHost(ctx, hostID, now)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return ClaudeToolExecResult{
+					Status:   "error",
+					Category: spec.Category,
+					HostID:   hostID,
+					Summary:  fmt.Sprintf("宿主机 %s 不存在", hostID),
+					Output:   fmt.Sprintf("host %q not found", hostID),
+					IsError:  true,
+				}
+			}
+			return ClaudeToolExecResult{
+				Status:   "error",
+				Category: spec.Category,
+				HostID:   hostID,
+				Summary:  "加载宿主机失败",
+				Output:   err.Error(),
+				IsError:  true,
+			}
+		}
+		host = h
+		hostName = h.Name
+	}
+
+	recordAudit := func(action string, result protocol.AuditResult, detail string, viaConfirm bool) string {
+		aid := NewID("aud")
+		auditHostID := hostID
+		if auditHostID == "" {
+			auditHostID = "global"
+		}
+		targetLabel := hostName
+		if targetLabel == "" {
+			targetLabel = toolName
+		} else {
+			targetLabel = fmt.Sprintf("%s (%s)", hostName, toolName)
+		}
+		auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = s.store.AppendAuditLog(auditCtx, AuditLogInput{
+			ID:              aid,
+			CreatedAt:       s.now().UTC(),
+			Actor:           claudeActorName,
+			HostID:          auditHostID,
+			TargetType:      "host",
+			TargetLabel:     targetLabel,
+			Action:          action,
+			Result:          result,
+			Detail:          truncateString(detail, 500),
+			ViaConfirmation: viaConfirm,
+		})
+		return aid
+	}
+
+	// =========================================================================
+	// 4-GATE AUTHORIZATION + HARD KERNEL GUARDRAILS
+	// =========================================================================
+
+	// Gate 1: Global Write Kill Switch blocks ALL write & debug tools unconditionally.
+	if (spec.Category == "write" || spec.Category == "debug") && cfg.GlobalWriteKillSwitch {
+		msg := "全局 AI 写权限急停开关已开启，已拦截所有写操作与临时调试命令。"
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("拦截 %s：%s", toolName, msg), false)
+		return ClaudeToolExecResult{
+			Status:   "blocked",
+			Category: spec.Category,
+			HostID:   hostID,
+			HostName: hostName,
+			Summary:  fmt.Sprintf("%s（全局急停已拦截）", toolName),
+			Output:   msg,
+			AuditID:  aid,
+			IsError:  true,
+		}
+	}
+
+	// Gate 2 & Gate 3: Per-host policy + Disconnected Iron Rule #3.
+	var policy ClaudeHostPolicyRecord
+	if hostID != "" {
+		policy = s.effectiveHostPolicy(ctx, hostID)
+		if policy.PermissionTier == "disabled" {
+			msg := fmt.Sprintf("宿主机「%s」已禁用 AI 访问（permission_tier=disabled），已拦截工具 %s。", hostName, toolName)
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false)
+			return ClaudeToolExecResult{
+				Status:   "blocked",
+				Category: spec.Category,
+				HostID:   hostID,
+				HostName: hostName,
+				Summary:  fmt.Sprintf("%s（主机已禁用 AI）", toolName),
+				Output:   msg,
+				AuditID:  aid,
+				IsError:  true,
+			}
+		}
+
+		// Gate 3: Disconnected host blocks ALL live SSH tools (read/write/debug — Iron Rule #3).
+		if spec.ExecutionMode == "ssh" && host != nil && host.ProbeStatus == protocol.ProbeStatusDisconnected {
+			msg := fmt.Sprintf("宿主机「%s」当前处于断联状态（disconnected），内核已拦截实时主机/SSH 工具 %s。", hostName, toolName)
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false)
+			return ClaudeToolExecResult{
+				Status:   "blocked",
+				Category: spec.Category,
+				HostID:   hostID,
+				HostName: hostName,
+				Summary:  fmt.Sprintf("%s（主机断联拦截）", toolName),
+				Output:   msg,
+				AuditID:  aid,
+				IsError:  true,
+			}
+		}
+
+		// Gate 2b: Permission tier for write tools.
+		if spec.Category == "write" && policy.PermissionTier == "read_only" {
+			msg := fmt.Sprintf("宿主机「%s」当前 AI 授权级别为只读（read_only），禁止执行写工具 %s。请在主机设置中调整为 confirm_write 或 full_access。", hostName, toolName)
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false)
+			return ClaudeToolExecResult{
+				Status:   "blocked",
+				Category: spec.Category,
+				HostID:   hostID,
+				HostName: hostName,
+				Summary:  fmt.Sprintf("%s（只读策略拦截）", toolName),
+				Output:   msg,
+				AuditID:  aid,
+				IsError:  true,
+			}
+		}
+
+		// Gate 2c: Plan 2 ssh_debug_exec requires active unexpired debug shell TTL!
+		if spec.Category == "debug" {
+			active, _ := s.isHostDebugShellActive(&policy, now)
+			if !active {
+				msg := fmt.Sprintf("宿主机「%s」未开启方案 2 临时自由调试通道或授权已过期，已拦截 ssh_debug_exec。", hostName)
+				aid := recordAudit("claude_debug_exec", protocol.AuditResultBlocked, msg, false)
+				return ClaudeToolExecResult{
+					Status:   "blocked",
+					Category: spec.Category,
+					HostID:   hostID,
+					HostName: hostName,
+					Summary:  "ssh_debug_exec（调试通道未开启或已过期）",
+					Output:   msg,
+					AuditID:  aid,
+					IsError:  true,
+				}
+			}
+		}
+	}
+
+	// =========================================================================
+	// EXECUTE BY TOOL
+	// =========================================================================
+	switch toolName {
+	case "list_hosts":
+		hosts, err := s.store.ListHosts(ctx, now)
+		if err != nil {
+			return claudeToolErr(spec.Category, "", "", "获取宿主机列表失败", err)
+		}
+		policies, _ := s.store.ListClaudeHostPolicies(ctx)
+		type hostView struct {
+			ID               string   `json:"id"`
+			Name             string   `json:"name"`
+			Region           string   `json:"region"`
+			IP               string   `json:"ip"`
+			OS               string   `json:"os"`
+			ProbeStatus      string   `json:"probeStatus"`
+			CPUPct           *float64 `json:"cpuPct"`
+			MemUsedGB        *float64 `json:"memUsedGb"`
+			MemTotalGB       *float64 `json:"memTotalGb"`
+			DiskMaxPct       *float64 `json:"diskMaxPct"`
+			ActiveAnomalies  int      `json:"activeAnomalies"`
+			PermissionTier   string   `json:"permissionTier"`
+			DebugShellActive bool     `json:"debugShellActive"`
+		}
+		items := make([]hostView, 0, len(hosts))
+		for _, h := range hosts {
+			p := policies[h.ID]
+			tier := p.PermissionTier
+			if tier == "" {
+				tier = "read_only"
+			}
+			dbgActive, _ := s.isHostDebugShellActive(&p, now)
+			items = append(items, hostView{
+				ID:               h.ID,
+				Name:             h.Name,
+				Region:           h.Region,
+				IP:               h.IP,
+				OS:               h.OS,
+				ProbeStatus:      string(h.ProbeStatus),
+				CPUPct:           h.Metrics.CPUPct,
+				MemUsedGB:        h.Metrics.MemUsedGB,
+				MemTotalGB:       h.Metrics.MemTotalGB,
+				DiskMaxPct:       h.Metrics.DiskMaxPct,
+				ActiveAnomalies:  len(h.Anomalies),
+				PermissionTier:   tier,
+				DebugShellActive: dbgActive,
+			})
+		}
+		return claudeToolJSON(spec.Category, "", "", fmt.Sprintf("列出 %d 台宿主机", len(items)), items)
+
+	case "get_host_detail":
+		detail, err := s.store.GetHostDetail(ctx, hostID, now, 12)
+		if err != nil {
+			return claudeToolErr(spec.Category, hostID, hostName, "读取宿主机详情失败", err)
+		}
+		// Compact, high-signal summary (~3-5KB) so LLM sees every anomaly, disk,
+		// non-running container, failed systemd unit, nginx site & public port without truncation!
+		runningCtrNames := make([]string, 0, 15)
+		abnormalCtrs := make([]map[string]any, 0)
+		runningCtrCount := 0
+		for _, c := range detail.DockerContainers {
+			st := strings.ToLower(strings.TrimSpace(c.State))
+			hl := strings.ToLower(strings.TrimSpace(c.Health))
+			if st == "running" && hl != "unhealthy" {
+				runningCtrCount++
+				if len(runningCtrNames) < 15 {
+					runningCtrNames = append(runningCtrNames, c.Name)
+				}
+			} else {
+				abnormalCtrs = append(abnormalCtrs, map[string]any{
+					"name":     c.Name,
+					"image":    c.Image,
+					"state":    c.State,
+					"health":   c.Health,
+					"restarts": c.Restarts,
+				})
+			}
+		}
+
+		activeUnits := 0
+		failedOrInactiveUnits := make([]map[string]any, 0)
+		for _, u := range detail.SystemdUnits {
+			st := strings.ToLower(strings.TrimSpace(u.ActiveState))
+			sub := strings.ToLower(strings.TrimSpace(u.SubState))
+			if st == "active" && sub != "failed" {
+				activeUnits++
+			} else {
+				failedOrInactiveUnits = append(failedOrInactiveUnits, map[string]any{
+					"name":        u.Name,
+					"activeState": u.ActiveState,
+					"subState":    u.SubState,
+					"enabled":     u.Enabled,
+				})
+			}
+		}
+
+		nginxSummary := make([]map[string]any, 0, len(detail.NginxSites))
+		for _, n := range detail.NginxSites {
+			nginxSummary = append(nginxSummary, map[string]any{
+				"name":          n.Name,
+				"serverNames":   n.ServerNames,
+				"status":        n.Status,
+				"tlsDaysLeft":   n.TLSDaysLeft,
+				"httpCheckCode": n.HTTPCheckCode,
+			})
+		}
+
+		publicPorts := make([]map[string]any, 0, 25)
+		for _, lp := range detail.ListeningPorts {
+			if lp.Exposure != "loopback" && len(publicPorts) < 25 {
+				publicPorts = append(publicPorts, map[string]any{
+					"proto":          lp.Proto,
+					"bindAddr":       lp.BindAddr,
+					"port":           lp.Port,
+					"processName":    lp.ProcessName,
+					"containerName":  lp.ContainerName,
+					"firewallAction": lp.FirewallAction,
+				})
+			}
+		}
+
+		compact := map[string]any{
+			"host":              detail.Host,
+			"disks":             detail.Disks,
+			"collectorStatuses": detail.CollectorStatuses,
+			"docker": map[string]any{
+				"total":             len(detail.DockerContainers),
+				"running":           runningCtrCount,
+				"abnormal":          abnormalCtrs,
+				"runningSampleTop15": runningCtrNames,
+			},
+			"systemd": map[string]any{
+				"total":            len(detail.SystemdUnits),
+				"active":           activeUnits,
+				"failedOrInactive": failedOrInactiveUnits,
+			},
+			"nginxSites": nginxSummary,
+			"network": map[string]any{
+				"totalListeningPorts": len(detail.ListeningPorts),
+				"publicPorts":         publicPorts,
+				"firewallRulesCount":  len(detail.FirewallRules),
+			},
+			"sshPolicy": detail.SSHPolicy,
+			"drillDownHint": "可使用 list_host_processes / read_docker_logs / inspect_host_disk_usage / get_live_network 获取明细",
+		}
+		return claudeToolJSON(spec.Category, hostID, hostName, fmt.Sprintf("读取宿主机「%s」紧凑详情摘要", hostName), compact)
+
+	case "list_services":
+		payload, err := s.store.ListServices(ctx)
+		if err != nil {
+			return claudeToolErr(spec.Category, "", "", "获取业务服务列表失败", err)
+		}
+		compactProjects := make([]map[string]any, 0, len(payload.Projects))
+		for _, p := range payload.Projects {
+			compactProjects = append(compactProjects, map[string]any{
+				"id":          p.ID,
+				"name":        p.Name,
+				"code":        p.Code,
+				"environment": p.Environment,
+			})
+		}
+		compactServices := make([]map[string]any, 0, len(payload.Services))
+		for _, svc := range payload.Services {
+			insts := make([]map[string]any, 0, len(svc.Instances))
+			for _, inst := range svc.Instances {
+				item := map[string]any{
+					"id":             inst.ID,
+					"hostId":         inst.HostID,
+					"runtimeType":    inst.RuntimeType,
+					"targetObjectId": inst.TargetObjectID,
+					"status":         inst.Status,
+					"port":           inst.Port,
+				}
+				if inst.ManagedBy != "" {
+					item["managedBy"] = inst.ManagedBy
+				}
+				if inst.ProcessName != "" {
+					item["processName"] = inst.ProcessName
+				}
+				insts = append(insts, item)
+			}
+			svcEntry := map[string]any{
+				"id":                  svc.ID,
+				"projectId":           svc.ProjectID,
+				"name":                svc.Name,
+				"tier":                svc.Tier,
+				"runtimeRollupStatus": svc.RuntimeRollupStatus,
+				"instances":           insts,
+			}
+			if svc.EntryCheck.URL != "" {
+				svcEntry["entryUrl"] = svc.EntryCheck.URL
+				svcEntry["entryStatus"] = svc.EntryCheck.Status
+			}
+			compactServices = append(compactServices, svcEntry)
+		}
+		return claudeToolJSON(spec.Category, "", "", fmt.Sprintf("列出 %d 个项目、%d 个业务服务", len(payload.Projects), len(payload.Services)), map[string]any{
+			"projects": compactProjects,
+			"services": compactServices,
+		})
+
+	case "list_domains":
+		payload, err := s.store.ListDomains(ctx, now)
+		if err != nil {
+			return claudeToolErr(spec.Category, "", "", "获取域名资产失败", err)
+		}
+		return claudeToolJSON(spec.Category, "", "", fmt.Sprintf("列出 %d 个域名、%d 个端点", len(payload.Domains), len(payload.Endpoints)), payload)
+
+	case "read_docker_logs":
+		var a struct {
+			HostID    string `json:"hostId"`
+			Container string `json:"container"`
+			Tail      int    `json:"tail"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		if a.Tail <= 0 {
+			a.Tail = 100
+		}
+		if a.Tail > 500 {
+			a.Tail = 500
+		}
+		res, err := s.executor.ReadDockerLogs(ctx, hostID, strings.TrimSpace(a.Container), a.Tail)
+		if err != nil {
+			return claudeToolErr(spec.Category, hostID, hostName, fmt.Sprintf("读取容器 %s 日志失败", a.Container), err)
+		}
+		joinedLogs := strings.Join(res.Lines, "\n")
+		cmdHeader := fmt.Sprintf("docker logs --tail %d %s", a.Tail, a.Container)
+		out, trunc := truncateHeadTail(joinedLogs, claudeMaxToolOutputBytes)
+		return ClaudeToolExecResult{
+			Status:    "success",
+			Category:  spec.Category,
+			HostID:    hostID,
+			HostName:  hostName,
+			Summary:   fmt.Sprintf("读取容器 %s 最近 %d 行日志", a.Container, a.Tail),
+			Command:   cmdHeader,
+			Output:    out,
+			Truncated: trunc,
+		}
+
+	case "inspect_docker":
+		var a struct {
+			HostID    string `json:"hostId"`
+			Container string `json:"container"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		res, err := s.executor.InspectDockerContainer(ctx, hostID, strings.TrimSpace(a.Container))
+		if err != nil {
+			return claudeToolErr(spec.Category, hostID, hostName, fmt.Sprintf("检查容器 %s 失败", a.Container), err)
+		}
+		return claudeToolJSON(spec.Category, hostID, hostName, fmt.Sprintf("检查容器 %s 配置摘要", a.Container), res)
+
+	case "read_compose_file":
+		var a struct {
+			HostID  string `json:"hostId"`
+			Project string `json:"project"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		if msg := checkSecretPathViolation(a.Project); msg != "" {
+			return claudeToolBlocked(spec.Category, hostID, hostName, "read_compose_file", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+		res, err := s.executor.ReadComposeFile(ctx, hostID, strings.TrimSpace(a.Project))
+		if err != nil {
+			return claudeToolErr(spec.Category, hostID, hostName, fmt.Sprintf("读取 Compose 项目 %s 失败", a.Project), err)
+		}
+		if msg := checkSecretPathViolation(res.Path); msg != "" {
+			return claudeToolBlocked(spec.Category, hostID, hostName, "read_compose_file", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+		return claudeToolPrettyJSON(spec.Category, hostID, hostName, fmt.Sprintf("读取 Compose 文件 %s", res.Path), res)
+
+	case "read_systemd_unit":
+		var a struct {
+			HostID string `json:"hostId"`
+			Unit   string `json:"unit"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		if msg := checkSecretPathViolation(a.Unit); msg != "" {
+			return claudeToolBlocked(spec.Category, hostID, hostName, "read_systemd_unit", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+		res, err := s.executor.ReadSystemdUnitFile(ctx, hostID, strings.TrimSpace(a.Unit))
+		if err != nil {
+			return claudeToolErr(spec.Category, hostID, hostName, fmt.Sprintf("读取 systemd 单元 %s 失败", a.Unit), err)
+		}
+		return claudeToolPrettyJSON(spec.Category, hostID, hostName, fmt.Sprintf("读取 systemd 单元 %s", res.Unit), res)
+
+	case "read_journalctl":
+		var a struct {
+			HostID string `json:"hostId"`
+			Unit   string `json:"unit"`
+			Lines  int    `json:"lines"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		unit := strings.TrimSpace(a.Unit)
+		if err := ValidateSystemdUnitName(unit); err != nil {
+			return claudeToolErr(spec.Category, hostID, hostName, "非法的 systemd 单元名", err)
+		}
+		lines := a.Lines
+		if lines <= 0 {
+			lines = 80
+		}
+		if lines > 300 {
+			lines = 300
+		}
+		cmd := fmt.Sprintf("journalctl -u %s -n %d --no-pager", ShellQuote(unit), lines)
+		out, err := s.runStreamingSSHCommand(ctx, hostID, cmd, 20*time.Second, execCtx.Callbacks.OnChunk)
+		if err != nil && strings.TrimSpace(out) == "" {
+			return claudeToolErr(spec.Category, hostID, hostName, fmt.Sprintf("读取 %s journalctl 日志失败", unit), err)
+		}
+		trimmed, trunc := truncateHeadTail(out, claudeMaxToolOutputBytes)
+		return ClaudeToolExecResult{
+			Status:    "success",
+			Category:  spec.Category,
+			HostID:    hostID,
+			HostName:  hostName,
+			Summary:   fmt.Sprintf("读取 %s 最近 %d 行 journalctl 日志", unit, lines),
+			Command:   cmd,
+			Output:    trimmed,
+			Truncated: trunc,
+		}
+
+	case "list_host_processes":
+		res, err := s.executor.ListHostProcesses(ctx, hostID)
+		if err != nil {
+			return claudeToolErr(spec.Category, hostID, hostName, "获取实时进程列表失败", err)
+		}
+		// Return top 60 processes to stay token-efficient.
+		if len(res.Processes) > 60 {
+			res.Processes = res.Processes[:60]
+		}
+		return claudeToolJSON(spec.Category, hostID, hostName, fmt.Sprintf("获取「%s」实时进程（共 %d 个）", hostName, res.TotalCount), res)
+
+	case "get_live_network":
+		res, err := s.executor.ReadLiveNetworkState(ctx, hostID)
+		if err != nil {
+			return claudeToolErr(spec.Category, hostID, hostName, "获取实时端口与防火墙状态失败", err)
+		}
+		return claudeToolJSON(spec.Category, hostID, hostName, fmt.Sprintf("获取「%s」监听端口（%d）与防火墙规则（%d）", hostName, len(res.ListeningPorts), len(res.FirewallRules)), res)
+
+	case "nginx_test":
+		cmd := `NGINX_BIN=$(command -v nginx 2>/dev/null || ([ -x /www/server/nginx/sbin/nginx ] && echo /www/server/nginx/sbin/nginx) || echo nginx); "$NGINX_BIN" -t 2>&1`
+		out, err := s.runStreamingSSHCommand(ctx, hostID, cmd, 15*time.Second, execCtx.Callbacks.OnChunk)
+		trimmed, trunc := truncateHeadTail(out, claudeMaxToolOutputBytes)
+		if err != nil {
+			return ClaudeToolExecResult{
+				Status:    "error",
+				Category:  spec.Category,
+				HostID:    hostID,
+				HostName:  hostName,
+				Summary:   "nginx -t 语法检测未通过",
+				Command:   "nginx -t",
+				Output:    trimmed + "\n" + err.Error(),
+				Truncated: trunc,
+				IsError:   true,
+			}
+		}
+		return ClaudeToolExecResult{
+			Status:    "success",
+			Category:  spec.Category,
+			HostID:    hostID,
+			HostName:  hostName,
+			Summary:   "nginx -t 语法检测通过",
+			Command:   "nginx -t",
+			Output:    trimmed,
+			Truncated: trunc,
+		}
+
+	case "inspect_host_disk_usage":
+		var a struct {
+			HostID string   `json:"hostId"`
+			Paths  []string `json:"paths"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		if len(a.Paths) > 6 {
+			a.Paths = a.Paths[:6]
+		}
+		extraPaths := make([]string, 0, len(a.Paths))
+		for _, rawP := range a.Paths {
+			p, reason := validateReadOnlyInspectPath(rawP)
+			if reason != "" {
+				return claudeToolBlocked(spec.Category, hostID, hostName, "inspect_host_disk_usage", reason, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, reason, false))
+			}
+			extraPaths = append(extraPaths, p)
+		}
+
+		var script strings.Builder
+		script.WriteString(`echo "=== 1. 文件系统使用率 (df -hT) ===" && df -hT -x tmpfs -x devtmpfs -x overlay -x squashfs 2>/dev/null || df -h 2>/dev/null || true; `)
+		script.WriteString(`echo ""; echo "=== 2. Docker 空间占用与悬空镜像 (docker system df) ===" && (command -v docker >/dev/null 2>&1 && (docker system df 2>/dev/null || true; echo "--- Dangling images ---"; docker images -f dangling=true --format '{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' 2>/dev/null | head -n 20 || true) || echo "(未安装 Docker)"); `)
+		script.WriteString(`echo ""; echo "=== 3. systemd 日志占用 (journalctl --disk-usage) ===" && (journalctl --disk-usage 2>/dev/null || echo "(不可用)"); `)
+		script.WriteString(`echo ""; echo "=== 4. 常见目录占用汇总 ===" && (du -sh /var/log /var/cache/apt /tmp /var/tmp /www/backup /www/wwwlogs /root /opt 2>/dev/null | sort -hr || true); `)
+		script.WriteString(`echo ""; echo "=== 5. >20MB 大文件 Top 15 ===" && (find /var/log /tmp /www/wwwlogs /www/backup /root -xdev -type f -size +20M -printf '%s\t%p\n' 2>/dev/null | sort -nr | head -n 15 | awk -F'\t' '{sz=$1; if(sz>=1073741824) printf "%.2f GB\t%s\n", sz/1073741824, $2; else printf "%.1f MB\t%s\n", sz/1048576, $2}' || true)`)
+		for _, ep := range extraPaths {
+			script.WriteString(fmt.Sprintf(`; echo ""; echo "=== 额外目录: %s ===" && (du -xhd 1 %s 2>/dev/null | sort -hr | head -n 15 || true)`, ep, ShellQuote(ep)))
+		}
+
+		rawOut, err := s.runStreamingSSHCommand(ctx, hostID, script.String(), 25*time.Second, execCtx.Callbacks.OnChunk)
+		trimmed, trunc := truncateHeadTail(rawOut, claudeMaxToolOutputBytes)
+		if err != nil && strings.TrimSpace(trimmed) == "" {
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultFailed, fmt.Sprintf("宿主机「%s」只读磁盘巡检失败：%v", hostName, err), false)
+			return ClaudeToolExecResult{
+				Status:   "error",
+				Category: spec.Category,
+				HostID:   hostID,
+				HostName: hostName,
+				Summary:  fmt.Sprintf("宿主机「%s」磁盘深度巡检失败", hostName),
+				Command:  "inspect_host_disk_usage",
+				Output:   err.Error(),
+				AuditID:  aid,
+				IsError:  true,
+			}
+		}
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultSuccess, fmt.Sprintf("已完成宿主机「%s」只读磁盘与可清理空间深度巡检（额外目录=%d）。", hostName, len(extraPaths)), false)
+		return ClaudeToolExecResult{
+			Status:    "success",
+			Category:  spec.Category,
+			HostID:    hostID,
+			HostName:  hostName,
+			Summary:   fmt.Sprintf("已完成「%s」磁盘与可清理空间深度巡检", hostName),
+			Command:   "df -hT / docker system df / journalctl --disk-usage / du / find >20M",
+			Output:    trimmed,
+			Truncated: trunc,
+			AuditID:   aid,
+		}
+
+	case "ssh_readonly_inspect":
+		var a struct {
+			HostID     string `json:"hostId"`
+			Command    string `json:"command"`
+			TimeoutSec int    `json:"timeoutSec"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		cmd := strings.TrimSpace(a.Command)
+		if reason := validateReadOnlyInspectCommand(cmd); reason != "" {
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("只读白名单拦截命令（%s）：%s", truncateString(cmd, 120), reason), false)
+			return ClaudeToolExecResult{
+				Status:   "blocked",
+				Category: spec.Category,
+				HostID:   hostID,
+				HostName: hostName,
+				Summary:  "ssh_readonly_inspect（只读白名单拦截）",
+				Command:  cmd,
+				Output:   reason,
+				AuditID:  aid,
+				IsError:  true,
+			}
+		}
+
+		timeout := 20 * time.Second
+		if a.TimeoutSec >= 5 && a.TimeoutSec <= 45 {
+			timeout = time.Duration(a.TimeoutSec) * time.Second
+		} else if a.TimeoutSec > 45 {
+			timeout = 45 * time.Second
+		}
+
+		rawOut, err := s.runStreamingSSHCommand(ctx, hostID, cmd, timeout, execCtx.Callbacks.OnChunk)
+		trimmed, trunc := truncateHeadTail(rawOut, claudeMaxToolOutputBytes)
+		if err != nil {
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultFailed, fmt.Sprintf("在「%s」执行只读命令失败：%s（%v）", hostName, truncateString(cmd, 160), err), false)
+			return ClaudeToolExecResult{
+				Status:    "error",
+				Category:  spec.Category,
+				HostID:    hostID,
+				HostName:  hostName,
+				Summary:   fmt.Sprintf("只读排查命令退出异常：%s", truncateString(cmd, 60)),
+				Command:   cmd,
+				Output:    strings.TrimSpace(trimmed + "\n" + err.Error()),
+				Truncated: trunc,
+				AuditID:   aid,
+				IsError:   true,
+			}
+		}
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultSuccess, fmt.Sprintf("在「%s」执行只读排查命令：%s", hostName, truncateString(cmd, 200)), false)
+		return ClaudeToolExecResult{
+			Status:    "success",
+			Category:  spec.Category,
+			HostID:    hostID,
+			HostName:  hostName,
+			Summary:   fmt.Sprintf("只读排查：%s", truncateString(cmd, 60)),
+			Command:   cmd,
+			Output:    trimmed,
+			Truncated: trunc,
+			AuditID:   aid,
+		}
+
+	case "open_web_ssh":
+		var a struct {
+			HostID         string   `json:"hostId"`
+			HostIDs        []string `json:"hostIds"`
+			InitialCommand string   `json:"initialCommand"`
+			Reason         string   `json:"reason"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+
+		initCmd := strings.ReplaceAll(strings.ReplaceAll(a.InitialCommand, "\r", " "), "\n", " ")
+		initCmd = strings.TrimSpace(initCmd)
+		if runes := []rune(initCmd); len(runes) > 120 {
+			initCmd = string(runes[:120])
+		}
+
+		webSSHEnabled, _ := s.store.IsPluginEnabled(ctx, webSSHPluginID)
+		_, keyErr := s.loadMasterSSHSigner()
+		keyReady := keyErr == nil
+
+		// Build deduplicated target host ID list.
+		reqIDs := make([]string, 0, len(a.HostIDs)+1)
+		seenIDs := make(map[string]struct{})
+		addID := func(id string) {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				return
+			}
+			if _, ok := seenIDs[id]; ok {
+				return
+			}
+			seenIDs[id] = struct{}{}
+			reqIDs = append(reqIDs, id)
+		}
+		addID(a.HostID)
+		for _, id := range a.HostIDs {
+			addID(id)
+		}
+
+		allHosts, _ := s.store.ListHosts(ctx, now)
+		hostByID := make(map[string]protocol.ServerNode, len(allHosts))
+		for _, h := range allHosts {
+			hostByID[h.ID] = h
+		}
+		if len(reqIDs) == 0 {
+			for _, h := range allHosts {
+				if h.ProbeStatus == protocol.ProbeStatusDisconnected {
+					continue
+				}
+				pol := s.effectiveHostPolicy(ctx, h.ID)
+				if pol.PermissionTier == "disabled" {
+					continue
+				}
+				addID(h.ID)
+			}
+		}
+
+		targets := make([]protocol.ClaudeOpenWebSshTarget, 0, len(reqIDs))
+		readyCount := 0
+		primaryHostID := ""
+		primaryHostName := ""
+		for _, hid := range reqIDs {
+			h, exists := hostByID[hid]
+			if !exists {
+				targets = append(targets, protocol.ClaudeOpenWebSshTarget{
+					HostID:      hid,
+					HostName:    hid,
+					HostStatus:  "unknown",
+					Ready:       false,
+					RoutePath:   fmt.Sprintf("/hosts/%s?tab=terminal", hid),
+					Reason:      "host_not_found",
+					ReasonLabel: formatOpenWebSSHReasonLabel("host_not_found"),
+				})
+				continue
+			}
+			if primaryHostID == "" {
+				primaryHostID = h.ID
+				primaryHostName = h.Name
+			}
+			pol := s.effectiveHostPolicy(ctx, h.ID)
+			sshHost, sshPort, sshUser, configured, _ := s.resolveHostTerminalTarget(ctx, h.ID)
+			sshTargetStr := ""
+			if configured {
+				sshTargetStr = fmt.Sprintf("%s@%s:%d", sshUser, sshHost, sshPort)
+			}
+			t := protocol.ClaudeOpenWebSshTarget{
+				HostID:     h.ID,
+				HostName:   h.Name,
+				HostStatus: string(h.ProbeStatus),
+				Ready:      true,
+				SSHTarget:  sshTargetStr,
+				RoutePath:  fmt.Sprintf("/hosts/%s?tab=terminal", h.ID),
+				Reason:     "",
+			}
+			switch {
+			case pol.PermissionTier == "disabled":
+				t.Ready = false
+				t.Reason = "ai_disabled"
+			case !webSSHEnabled:
+				t.Ready = false
+				t.Reason = "plugin_disabled"
+			case h.ProbeStatus == protocol.ProbeStatusDisconnected:
+				t.Ready = false
+				t.Reason = "host_disconnected"
+			case !configured:
+				t.Ready = false
+				t.Reason = "ssh_not_configured"
+			case !keyReady:
+				t.Ready = false
+				t.Reason = "master_key_missing"
+			default:
+				readyCount++
+			}
+			if t.Reason != "" {
+				t.ReasonLabel = formatOpenWebSSHReasonLabel(t.Reason)
+			}
+			targets = append(targets, t)
+		}
+
+		uiAction := &protocol.ClaudeToolUIAction{
+			Type:                "open_web_ssh",
+			WebSSHPluginEnabled: webSSHEnabled,
+			InitialCommand:      initCmd,
+			Targets:             targets,
+		}
+		summary := fmt.Sprintf("已生成 %d 台主机的 Web SSH 终端入口（%d 台就绪）", len(targets), readyCount)
+		if initCmd != "" {
+			summary = fmt.Sprintf("%s · 建议命令：%s", summary, initCmd)
+		}
+		if len(targets) > 1 {
+			primaryHostID = ""
+			primaryHostName = ""
+		}
+		res := claudeToolJSON(spec.Category, primaryHostID, primaryHostName, summary, uiAction)
+		res.UIAction = uiAction
+		return res
+
+	case "run_host_action":
+		var a struct {
+			HostID         string            `json:"hostId"`
+			ActionCode     string            `json:"actionCode"`
+			TargetObjectID string            `json:"targetObjectId"`
+			TargetLabel    string            `json:"targetLabel"`
+			Params         map[string]string `json:"params"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		normAction := normalizeActionCode(a.ActionCode)
+		target := strings.TrimSpace(a.TargetObjectID)
+		if target == "" {
+			target = strings.TrimSpace(a.TargetLabel)
+		}
+		// Gate 4: Hard guardrail on protected units/containers & ufw_disable!
+		if normAction == "ufw_disable" {
+			msg := "内核硬护栏拦截：禁止由 AI 停用宿主机 UFW 防火墙。"
+			return claudeToolBlocked(spec.Category, hostID, hostName, "run_host_action", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+		if msg := checkProtectedTarget(target); msg != "" {
+			return claudeToolBlocked(spec.Category, hostID, hostName, "run_host_action", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+
+		summary := fmt.Sprintf("执行 %s → %s", normAction, target)
+		diffBefore := fmt.Sprintf("宿主机: %s (%s)\n动作: %s\n目标: %s", hostName, hostID, normAction, target)
+		diffAfter := fmt.Sprintf("将立即在宿主机 %s 上执行受控动作 %s（目标: %s，参数: %s）", hostName, normAction, target, string(rawArgs))
+
+		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, diffAfter, recordAudit)
+		if blockedRes != nil {
+			return *blockedRes
+		}
+
+		req := protocol.HostActionRequest{
+			Actor:           claudeActorName,
+			TargetType:      "host",
+			TargetObjectID:  target,
+			TargetLabel:     target,
+			ActionCode:      normAction,
+			Params:          a.Params,
+			ViaConfirmation: true,
+		}
+		execRes, err := s.executor.RunHostAction(ctx, hostID, req)
+		cmdHeader := fmt.Sprintf("%s %s", normAction, target)
+		if err != nil {
+			errBody := strings.TrimSpace(execRes.Output + "\n" + err.Error())
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultFailed, fmt.Sprintf("%s 失败：%v", summary, err), approvedID != "")
+			out, trunc := truncateHeadTail(errBody, claudeMaxToolOutputBytes)
+			return ClaudeToolExecResult{
+				Status:     "error",
+				Category:   spec.Category,
+				HostID:     hostID,
+				HostName:   hostName,
+				Summary:    summary + "（执行失败）",
+				Command:    cmdHeader,
+				Output:     out,
+				Truncated:  trunc,
+				ApprovalID: approvedID,
+				DiffBefore: diffBefore,
+				DiffAfter:  diffAfter,
+				AuditID:    aid,
+				IsError:    true,
+			}
+		}
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultSuccess, fmt.Sprintf("%s 成功。", summary), approvedID != "")
+		out, trunc := truncateHeadTail(execRes.Output, claudeMaxToolOutputBytes)
+		if strings.TrimSpace(out) == "" {
+			out = "操作已成功执行。"
+		}
+		return ClaudeToolExecResult{
+			Status:     "success",
+			Category:   spec.Category,
+			HostID:     hostID,
+			HostName:   hostName,
+			Summary:    summary,
+			Command:    cmdHeader,
+			Output:     out,
+			Truncated:  trunc,
+			ApprovalID: approvedID,
+			DiffBefore: diffBefore,
+			DiffAfter:  diffAfter,
+			BackupPath: execRes.BackupPath,
+			AuditID:    aid,
+		}
+
+	case "write_compose_file":
+		var a struct {
+			HostID  string `json:"hostId"`
+			Project string `json:"project"`
+			Content string `json:"content"`
+			ApplyUp bool   `json:"applyUp"`
+			Reason  string `json:"reason"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		project := strings.TrimSpace(a.Project)
+		if msg := checkProtectedTarget(project); msg != "" {
+			return claudeToolBlocked(spec.Category, hostID, hostName, "write_compose_file", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+		if msg := checkSecretPathViolation(project); msg != "" {
+			return claudeToolBlocked(spec.Category, hostID, hostName, "write_compose_file", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+
+		// Read existing compose file to generate real Diff!
+		diffBefore := ""
+		if cur, err := s.executor.ReadComposeFile(ctx, hostID, project); err == nil {
+			if msg := checkSecretPathViolation(cur.Path); msg != "" {
+				return claudeToolBlocked(spec.Category, hostID, hostName, "write_compose_file", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+			}
+			diffBefore = cur.Content
+		}
+		summary := fmt.Sprintf("修改 Compose 编排文件 %s（applyUp=%t）", project, a.ApplyUp)
+		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, a.Content, recordAudit)
+		if blockedRes != nil {
+			return *blockedRes
+		}
+
+		wres, err := s.executor.WriteComposeFile(ctx, hostID, project, protocol.UpdateComposeFileRequest{
+			Content:         a.Content,
+			ApplyUp:         a.ApplyUp,
+			Reason:          a.Reason,
+			Actor:           claudeActorName,
+			ViaConfirmation: true,
+		})
+		cmdHeader := fmt.Sprintf("write_compose_file %s (applyUp=%t)", project, a.ApplyUp)
+		if err != nil {
+			errOut := strings.TrimSpace(wres.Output + "\n" + err.Error())
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultFailed, fmt.Sprintf("%s 失败：%v", summary, err), approvedID != "")
+			return ClaudeToolExecResult{
+				Status:     "error",
+				Category:   spec.Category,
+				HostID:     hostID,
+				HostName:   hostName,
+				Summary:    summary + "（失败）",
+				Command:    cmdHeader,
+				Output:     errOut,
+				ApprovalID: approvedID,
+				DiffBefore: diffBefore,
+				DiffAfter:  a.Content,
+				BackupPath: wres.BackupPath,
+				AuditID:    aid,
+				IsError:    true,
+			}
+		}
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultSuccess, fmt.Sprintf("已更新 Compose %s（路径=%s，备份=%s，applyUp=%t）。", project, wres.Path, wres.BackupPath, wres.Applied), approvedID != "")
+		rawMsg := fmt.Sprintf("已写入 %s（备份: %s，applyUp=%t）\n%s", wres.Path, wres.BackupPath, wres.Applied, wres.Output)
+		out, trunc := truncateHeadTail(rawMsg, claudeMaxToolOutputBytes)
+		return ClaudeToolExecResult{
+			Status:     "success",
+			Category:   spec.Category,
+			HostID:     hostID,
+			HostName:   hostName,
+			Summary:    summary,
+			Command:    cmdHeader,
+			Output:     out,
+			Truncated:  trunc,
+			ApprovalID: approvedID,
+			DiffBefore: diffBefore,
+			DiffAfter:  a.Content,
+			BackupPath: wres.BackupPath,
+			AuditID:    aid,
+		}
+
+	case "write_systemd_unit":
+		var a struct {
+			HostID       string `json:"hostId"`
+			Unit         string `json:"unit"`
+			Content      string `json:"content"`
+			DaemonReload bool   `json:"daemonReload"`
+			RestartUnit  bool   `json:"restartUnit"`
+			Reason       string `json:"reason"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		unit := strings.TrimSpace(a.Unit)
+		if msg := checkProtectedTarget(unit); msg != "" {
+			return claudeToolBlocked(spec.Category, hostID, hostName, "write_systemd_unit", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+		if msg := checkSecretPathViolation(unit); msg != "" {
+			return claudeToolBlocked(spec.Category, hostID, hostName, "write_systemd_unit", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
+		}
+
+		diffBefore := ""
+		if cur, err := s.executor.ReadSystemdUnitFile(ctx, hostID, unit); err == nil {
+			diffBefore = cur.Content
+		}
+		summary := fmt.Sprintf("修改 systemd 单元 %s（reload=%t, restart=%t）", unit, a.DaemonReload, a.RestartUnit)
+		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, a.Content, recordAudit)
+		if blockedRes != nil {
+			return *blockedRes
+		}
+
+		wres, err := s.executor.WriteSystemdUnitFile(ctx, hostID, unit, protocol.UpdateSystemdUnitFileRequest{
+			Content:         a.Content,
+			DaemonReload:    a.DaemonReload,
+			RestartUnit:     a.RestartUnit,
+			Reason:          a.Reason,
+			Actor:           claudeActorName,
+			ViaConfirmation: true,
+		})
+		cmdHeader := fmt.Sprintf("write_systemd_unit %s (reload=%t, restart=%t)", unit, a.DaemonReload, a.RestartUnit)
+		if err != nil {
+			errOut := strings.TrimSpace(wres.Output + "\n" + err.Error())
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultFailed, fmt.Sprintf("%s 失败：%v", summary, err), approvedID != "")
+			return ClaudeToolExecResult{
+				Status:     "error",
+				Category:   spec.Category,
+				HostID:     hostID,
+				HostName:   hostName,
+				Summary:    summary + "（失败）",
+				Command:    cmdHeader,
+				Output:     errOut,
+				ApprovalID: approvedID,
+				DiffBefore: diffBefore,
+				DiffAfter:  a.Content,
+				BackupPath: wres.BackupPath,
+				AuditID:    aid,
+				IsError:    true,
+			}
+		}
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultSuccess, fmt.Sprintf("已更新 systemd 单元 %s（路径=%s，备份=%s）。", unit, wres.Path, wres.BackupPath), approvedID != "")
+		rawMsg := fmt.Sprintf("已写入 %s（备份: %s，reloaded=%t，restarted=%t）\n%s", wres.Path, wres.BackupPath, wres.Reloaded, wres.Restarted, wres.Output)
+		out, trunc := truncateHeadTail(rawMsg, claudeMaxToolOutputBytes)
+		return ClaudeToolExecResult{
+			Status:     "success",
+			Category:   spec.Category,
+			HostID:     hostID,
+			HostName:   hostName,
+			Summary:    summary,
+			Command:    cmdHeader,
+			Output:     out,
+			Truncated:  trunc,
+			ApprovalID: approvedID,
+			DiffBefore: diffBefore,
+			DiffAfter:  a.Content,
+			BackupPath: wres.BackupPath,
+			AuditID:    aid,
+		}
+
+	case "ssh_debug_exec":
+		var a struct {
+			HostID     string `json:"hostId"`
+			Command    string `json:"command"`
+			TimeoutSec int    `json:"timeoutSec"`
+		}
+		_ = json.Unmarshal(rawArgs, &a)
+		cmd := strings.TrimSpace(a.Command)
+		if msg := validateDebugShellCommand(cmd); msg != "" {
+			aid := recordAudit("claude_debug_exec", protocol.AuditResultBlocked, fmt.Sprintf("拦截调试命令（%s）：%s", truncateString(cmd, 120), msg), false)
+			return ClaudeToolExecResult{
+				Status:   "blocked",
+				Category: spec.Category,
+				HostID:   hostID,
+				HostName: hostName,
+				Summary:  "ssh_debug_exec（硬护栏已拦截）",
+				Command:  cmd,
+				Output:   msg,
+				AuditID:  aid,
+				IsError:  true,
+			}
+		}
+
+		timeout := claudeDebugDefaultTimeout
+		if a.TimeoutSec >= 5 && a.TimeoutSec <= 60 {
+			timeout = time.Duration(a.TimeoutSec) * time.Second
+		} else if a.TimeoutSec > 60 {
+			timeout = claudeDebugMaxTimeout
+		}
+
+		rawOut, err := s.runStreamingSSHCommand(ctx, hostID, cmd, timeout, execCtx.Callbacks.OnChunk)
+		trimmed, trunc := truncateHeadTail(rawOut, claudeMaxToolOutputBytes)
+		if err != nil {
+			aid := recordAudit("claude_debug_exec", protocol.AuditResultFailed, fmt.Sprintf("执行调试命令失败：%s（%v）", truncateString(cmd, 160), err), false)
+			return ClaudeToolExecResult{
+				Status:    "error",
+				Category:  spec.Category,
+				HostID:    hostID,
+				HostName:  hostName,
+				Summary:   fmt.Sprintf("调试命令退出异常：%s", truncateString(cmd, 60)),
+				Command:   cmd,
+				Output:    strings.TrimSpace(trimmed + "\n" + err.Error()),
+				Truncated: trunc,
+				AuditID:   aid,
+				IsError:   true,
+			}
+		}
+		aid := recordAudit("claude_debug_exec", protocol.AuditResultSuccess, fmt.Sprintf("在「%s」执行临时调试命令：%s", hostName, truncateString(cmd, 200)), false)
+		return ClaudeToolExecResult{
+			Status:    "success",
+			Category:  spec.Category,
+			HostID:    hostID,
+			HostName:  hostName,
+			Summary:   fmt.Sprintf("执行临时调试命令：%s", truncateString(cmd, 60)),
+			Command:   cmd,
+			Output:    trimmed,
+			Truncated: trunc,
+			AuditID:   aid,
+		}
+	}
+
+	return ClaudeToolExecResult{
+		Status:   "error",
+		Category: spec.Category,
+		Summary:  "未实现的工具",
+		Output:   fmt.Sprintf("unimplemented tool %q", toolName),
+		IsError:  true,
+	}
+}
+
+// maybeAwaitWriteApproval enforces confirm_write Diff approval when permissionTier == "confirm_write".
+// Returns (approvalID, nil) when authorized to proceed, or ("", blockedOrRejectedResult) when stopped.
+func (s *Server) maybeAwaitWriteApproval(
+	ctx context.Context,
+	policy ClaudeHostPolicyRecord,
+	execCtx ClaudeToolExecContext,
+	hostID, hostName, toolName, summary, argsJSON, diffBefore, diffAfter string,
+	recordAudit func(action string, result protocol.AuditResult, detail string, viaConfirm bool) string,
+) (string, *ClaudeToolExecResult) {
+	if policy.PermissionTier == "full_access" {
+		return "", nil
+	}
+	// Permission tier is confirm_write.
+	if !execCtx.Interactive {
+		msg := fmt.Sprintf("宿主机「%s」当前授权级别为 confirm_write，无状态 MCP 调用无法跳过人工审批。请前往 OH Pilot Web 面板通过 Diff 审批卡片执行，或在主机设置中调整策略。", hostName)
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false)
+		res := ClaudeToolExecResult{
+			Status:     "blocked",
+			Category:   "write",
+			HostID:     hostID,
+			HostName:   hostName,
+			Summary:    summary + "（需要面板 Diff 审批）",
+			Output:     msg,
+			DiffBefore: diffBefore,
+			DiffAfter:  diffAfter,
+			AuditID:    aid,
+			IsError:    true,
+		}
+		return "", &res
+	}
+
+	apprID := NewID("appr")
+	appr := protocol.ClaudeApprovalDTO{
+		ID:         apprID,
+		SessionID:  execCtx.SessionID,
+		MessageID:  execCtx.MessageID,
+		ToolCallID: execCtx.ToolCallID,
+		HostID:     hostID,
+		HostName:   hostName,
+		ToolName:   toolName,
+		Summary:    summary,
+		ArgsJSON:   argsJSON,
+		DiffBefore: diffBefore,
+		DiffAfter:  diffAfter,
+		Status:     "pending",
+	}
+	savedAppr, err := s.store.CreateClaudeApproval(ctx, appr, s.now().UTC())
+	if err != nil {
+		res := ClaudeToolExecResult{
+			Status:   "error",
+			Category: "write",
+			HostID:   hostID,
+			HostName: hostName,
+			Summary:  summary + "（创建审批单失败）",
+			Output:   err.Error(),
+			IsError:  true,
+		}
+		return "", &res
+	}
+
+	waitCh := s.registerApprovalWaiter(apprID)
+	defer s.unregisterApprovalWaiter(apprID)
+
+	if execCtx.Callbacks.OnApprovalRequired != nil {
+		execCtx.Callbacks.OnApprovalRequired(*savedAppr)
+	}
+
+	timer := time.NewTimer(claudeApprovalWaitTimeout)
+	defer timer.Stop()
+
+	var finalStatus string
+	select {
+	case decision := <-waitCh:
+		finalStatus = decision
+	case <-ctx.Done():
+		finalStatus = "expired"
+		bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = s.store.DecideClaudeApproval(bgCtx, apprID, "expired", s.now().UTC())
+		cancel()
+	case <-timer.C:
+		finalStatus = "expired"
+		bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = s.store.DecideClaudeApproval(bgCtx, apprID, "expired", s.now().UTC())
+		cancel()
+	}
+
+	if execCtx.Callbacks.OnApprovalResolved != nil {
+		execCtx.Callbacks.OnApprovalResolved(apprID, finalStatus)
+	}
+
+	if finalStatus == "approved" {
+		return apprID, nil
+	}
+
+	statusOut := "rejected"
+	msg := "运维人员已拒绝此次变更审批，操作未执行。"
+	if finalStatus == "expired" {
+		statusOut = "blocked"
+		msg = "变更审批已超时或会话已中断，操作未执行。"
+	}
+	aid := recordAudit("claude_approval_decision", protocol.AuditResultBlocked, fmt.Sprintf("审批单 %s（%s）结果：%s。", apprID, summary, finalStatus), false)
+	res := ClaudeToolExecResult{
+		Status:     statusOut,
+		Category:   "write",
+		HostID:     hostID,
+		HostName:   hostName,
+		Summary:    summary,
+		Output:     msg,
+		ApprovalID: apprID,
+		DiffBefore: diffBefore,
+		DiffAfter:  diffAfter,
+		AuditID:    aid,
+		IsError:    true,
+	}
+	return "", &res
+}
+
+func claudeToolJSON(category, hostID, hostName, summary string, payload any) ClaudeToolExecResult {
+	b, _ := json.Marshal(payload)
+	out, trunc := truncateHeadTail(string(b), claudeMaxToolOutputBytes)
+	return ClaudeToolExecResult{
+		Status:    "success",
+		Category:  category,
+		HostID:    hostID,
+		HostName:  hostName,
+		Summary:   summary,
+		Output:    out,
+		Truncated: trunc,
+	}
+}
+
+func claudeToolPrettyJSON(category, hostID, hostName, summary string, payload any) ClaudeToolExecResult {
+	b, _ := json.MarshalIndent(payload, "", "  ")
+	out, trunc := truncateHeadTail(string(b), claudeMaxToolOutputBytes)
+	return ClaudeToolExecResult{
+		Status:    "success",
+		Category:  category,
+		HostID:    hostID,
+		HostName:  hostName,
+		Summary:   summary,
+		Output:    out,
+		Truncated: trunc,
+	}
+}
+
+func claudeToolErr(category, hostID, hostName, summary string, err error) ClaudeToolExecResult {
+	return ClaudeToolExecResult{
+		Status:   "error",
+		Category: category,
+		HostID:   hostID,
+		HostName: hostName,
+		Summary:  summary,
+		Output:   err.Error(),
+		IsError:  true,
+	}
+}
+
+func formatOpenWebSSHReasonLabel(reason string) string {
+	switch strings.TrimSpace(reason) {
+	case "ai_disabled":
+		return "已禁用 AI 访问"
+	case "plugin_disabled":
+		return "Web SSH 插件未启用"
+	case "host_disconnected":
+		return "主机当前断联"
+	case "ssh_not_configured":
+		return "未配置 SSH 连接"
+	case "master_key_missing":
+		return "主控端 SSH 私钥缺失"
+	case "host_not_found":
+		return "宿主机不存在"
+	default:
+		return reason
+	}
+}
+
+func claudeToolBlocked(category, hostID, hostName, toolName, msg, auditID string) ClaudeToolExecResult {
+	return ClaudeToolExecResult{
+		Status:   "blocked",
+		Category: category,
+		HostID:   hostID,
+		HostName: hostName,
+		Summary:  fmt.Sprintf("%s（硬护栏拦截）", toolName),
+		Output:   msg,
+		AuditID:  auditID,
+		IsError:  true,
+	}
+}

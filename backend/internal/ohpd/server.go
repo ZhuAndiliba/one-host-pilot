@@ -18,6 +18,11 @@ import (
 
 const maxRequestBodyBytes = 4 << 20 // 4 MiB
 
+type claudeActiveRun struct {
+	runID  string
+	cancel context.CancelFunc
+}
+
 // Server is the ohpd HTTP control-plane handler and freshness sweeper coordinator.
 type Server struct {
 	cfg                Config
@@ -31,12 +36,25 @@ type Server struct {
 	nsLookup           NSLookupFunc
 	dnsProviderFactory DNSProviderFactory
 	endpointProber     EndpointProber
-	dnsMigrateMu       sync.Mutex
-	terminalMu         sync.Mutex
-	terminalSessions   map[string]int
-	knownHostsMu       sync.Mutex
-	terminalSSHDialer  TerminalSSHDialer
-	now                func() time.Time
+	dnsMigrateMu          sync.Mutex
+	claudeMigrateMu       sync.Mutex
+	claudeApprovalMu      sync.Mutex
+	claudeApprovalWaiters map[string]chan string
+	claudeCancelMu        sync.Mutex
+	claudeSessionCancels  map[string]claudeActiveRun
+	claudeRunMu           sync.Mutex
+	claudeRunBindings     map[string]*claudeRunBinding
+	claudeRunnerHealthMu  sync.Mutex
+	claudeRunnerHealthURL string
+	claudeRunnerHealthAt  time.Time
+	claudeRunnerOnline    bool
+	claudeRunnerVersion   string
+	claudeClientFactory   ClaudeClientFactory
+	terminalMu            sync.Mutex
+	terminalSessions      map[string]int
+	knownHostsMu          sync.Mutex
+	terminalSSHDialer     TerminalSSHDialer
+	now                   func() time.Time
 	handler            http.Handler
 	probeHandler       http.Handler
 	logger             *log.Logger
@@ -81,6 +99,10 @@ func NewServer(cfg Config, store Store) *Server {
 	if strings.TrimSpace(cfg.InstallScriptPath) == "" {
 		cfg.InstallScriptPath = DefaultInstallScriptPath
 	}
+	if strings.TrimSpace(cfg.InternalMCPURL) == "" {
+		cfg.InternalMCPURL = DefaultInternalMCPURL
+	}
+	cfg.ClaudeRunnerURL = strings.TrimRight(strings.TrimSpace(cfg.ClaudeRunnerURL), "/")
 	if len(cfg.CORSAllowedOrigins) == 0 {
 		cfg.CORSAllowedOrigins = DefaultConfig().CORSAllowedOrigins
 	}
@@ -101,9 +123,12 @@ func NewServer(cfg Config, store Store) *Server {
 		loginLimiter:       newLoginRateLimiter(loginRateLimitMaxFailures, loginRateLimitWindow),
 		dnsLookup:          defaultDNSLookup,
 		nsLookup:           defaultNSLookup,
-		dnsProviderFactory: defaultDNSProviderFactory,
-		terminalSessions:   make(map[string]int),
-		now:                time.Now,
+		dnsProviderFactory:    defaultDNSProviderFactory,
+		claudeApprovalWaiters: make(map[string]chan string),
+		claudeSessionCancels:  make(map[string]claudeActiveRun),
+		claudeRunBindings:     make(map[string]*claudeRunBinding),
+		terminalSessions:      make(map[string]int),
+		now:                   time.Now,
 		logger:             log.Default(),
 	}
 	s.endpointProber = s.defaultEndpointProber
@@ -168,6 +193,26 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("PUT /api/v1/domains/{id}/records/{recordId}", s.handleUpdateDomainRecord)
 	mux.HandleFunc("DELETE /api/v1/domains/{id}/records/{recordId}", s.handleDeleteDomainRecord)
 	mux.HandleFunc("POST /api/v1/domains/endpoints/{id}/probe", s.handleProbeEndpoint)
+	// Native Claude AI Control Plane & Standard MCP Streamable HTTP (admin-auth ONLY, NEVER on probeMux!)
+	mux.HandleFunc("GET /api/v1/claude/config", s.handleGetClaudeConfig)
+	mux.HandleFunc("PUT /api/v1/claude/config", s.handlePutClaudeConfig)
+	mux.HandleFunc("POST /api/v1/claude/config/test", s.handleTestClaudeConfig)
+	mux.HandleFunc("POST /api/v1/claude/config/models", s.handleListClaudeModels)
+	mux.HandleFunc("GET /api/v1/claude/policies", s.handleListClaudeHostPolicies)
+	mux.HandleFunc("GET /api/v1/claude/hosts/{id}/policy", s.handleGetClaudeHostPolicy)
+	mux.HandleFunc("PUT /api/v1/claude/hosts/{id}/policy", s.handlePutClaudeHostPolicy)
+	mux.HandleFunc("POST /api/v1/claude/hosts/{id}/debug-shell", s.handleToggleClaudeDebugShell)
+	mux.HandleFunc("GET /api/v1/claude/sessions", s.handleListClaudeSessions)
+	mux.HandleFunc("POST /api/v1/claude/sessions", s.handleCreateClaudeSession)
+	mux.HandleFunc("GET /api/v1/claude/sessions/{id}", s.handleGetClaudeSessionDetail)
+	mux.HandleFunc("PATCH /api/v1/claude/sessions/{id}", s.handlePatchClaudeSession)
+	mux.HandleFunc("DELETE /api/v1/claude/sessions/{id}", s.handleDeleteClaudeSession)
+	mux.HandleFunc("POST /api/v1/claude/sessions/cleanup", s.handleCleanupClaudeSessions)
+	mux.HandleFunc("POST /api/v1/claude/sessions/{id}/messages", s.handleSendClaudeMessage)
+	mux.HandleFunc("POST /api/v1/claude/sessions/{id}/cancel", s.handleCancelClaudeSession)
+	mux.HandleFunc("POST /api/v1/claude/sessions/{id}/compact", s.handleCompactClaudeSession)
+	mux.HandleFunc("POST /api/v1/claude/approvals/{id}/decision", s.handleClaudeApprovalDecision)
+	mux.HandleFunc("POST /api/v1/mcp", s.handleMCP)
 
 	// Lightweight probe-only mux for optional split-port exposure (OHP_PROBE_LISTEN_ADDR).
 	probeMux := http.NewServeMux()

@@ -10,6 +10,13 @@
 html[data-skin='shadcn'][data-preset='console'] {
   color-scheme: light;
 
+  /* Unified Overlay Z-Index Scale */
+  --z-sheet: 50;
+  --z-assistant: 65;
+  --z-pip: 70;
+  --z-elevated-sheet: 75;
+  --z-modal: 80;
+
   /* Typography — Clean modern engineering sans & tabular mono */
   --ll-font-sans: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC',
     'Source Han Sans SC', 'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system,

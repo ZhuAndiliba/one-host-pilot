@@ -18,6 +18,7 @@ import {
   RotateCw,
   Search,
   Skull,
+  Sparkles,
   Terminal,
   Wrench,
 } from 'lucide-vue-next'
@@ -27,6 +28,7 @@ import type {
   HostProcessListResponse,
   ServerNode,
 } from '@/types/domain'
+import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button, Input, Sheet } from '@/components/ui'
@@ -48,7 +50,21 @@ const emit = defineEmits<{
 }>()
 
 const opsStore = useOpsStore()
+const claudeStore = useClaudeStore()
 const hasPendingConfirm = computed(() => opsStore.pendingAction.value !== null)
+
+function diagnoseProcess(proc: HostProcess) {
+  claudeStore.askWithScope(
+    {
+      type: 'host',
+      targetId: props.host.id,
+      label: props.host.name,
+      sublabel: `进程 · ${proc.name} (PID ${proc.pid})`,
+      routePath: `/hosts/${props.host.id}?tab=processes&focus=pid-${proc.pid}`,
+    },
+    `请分析主机「${props.host.name}」(${props.host.id}) 上的进程 ${proc.name} (PID ${proc.pid}，用户：${proc.user}，状态：${proc.state}，CPU：${proc.cpuPct !== null ? `${proc.cpuPct.toFixed(1)}%` : '缺测'}，内存：${formatMemoryMb(proc.rssMb)}${proc.listeningPorts.length > 0 ? `，监听端口：${proc.listeningPorts.join(', ')}` : ''})。请判断该进程归属、资源占用是否异常及建议处理方式。`,
+  )
+}
 
 type ProcessFilter = 'all' | 'listening' | 'heavy' | 'abnormal'
 type ProcessSort = 'cpu' | 'mem' | 'pid' | 'elapsed' | 'name'
@@ -662,6 +678,16 @@ const activeDrawerProcess = computed<HostProcess | null>(() => {
                 <div class="inline-flex items-center justify-end gap-1">
                   <Button
                     size="xs"
+                    variant="ghost"
+                    class="h-6 px-1.5 text-[11px] text-marker hover:bg-marker/10 hover:text-marker"
+                    :title="`让 Claude AI 分析进程 ${proc.name} (PID ${proc.pid})`"
+                    aria-label="AI 分析进程"
+                    @click="diagnoseProcess(proc)"
+                  >
+                    <Sparkles class="h-3 w-3" />
+                  </Button>
+                  <Button
+                    size="xs"
                     variant="outline"
                     class="h-6 px-2 text-[11px]"
                     title="查看进程完整命令行、目录、子进程与环境变量键名"
@@ -746,6 +772,14 @@ const activeDrawerProcess = computed<HostProcess | null>(() => {
           <!-- 受控操作栏 + 保护提示 -->
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/35 p-2.5">
             <div class="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                @click="diagnoseProcess(detailData.process)"
+              >
+                <Sparkles class="h-3 w-3 text-marker" />
+                <span>AI 分析进程</span>
+              </Button>
               <Button
                 size="xs"
                 variant="outline"

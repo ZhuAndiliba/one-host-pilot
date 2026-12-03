@@ -111,6 +111,11 @@ func runServe(args []string) error {
 	}
 
 	store := ohpd.NewPGStore(pool)
+	if fixedMsgs, expiredApprs, recErr := store.ReconcileOrphanedClaudeRuns(ctx, time.Now().UTC()); recErr != nil {
+		log.Printf("ohpd warn: reconcile orphaned claude runs failed: %v", recErr)
+	} else if fixedMsgs > 0 || expiredApprs > 0 {
+		log.Printf("ohpd reconciled orphaned claude runs on startup (messages=%d, approvals=%d)", fixedMsgs, expiredApprs)
+	}
 	srv := ohpd.NewServer(cfg, store)
 	srv.StartSweeper(ctx)
 

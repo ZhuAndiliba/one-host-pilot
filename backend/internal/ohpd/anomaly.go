@@ -27,14 +27,25 @@ type AnomalyTarget struct {
 	TargetObjectID string
 }
 
-// AnomalyEvaluation holds the active anomalies to upsert and the specific healthy
-// targets that may be marked resolved.
+// AnomalyEvaluation holds the active anomalies to upsert, the specific healthy
+// targets that may be marked resolved, and authoritative observed target lists
+// for collectors that explicitly confirmed status == "ok".
 //
-// Semantic Iron Rule: missing/null data NEVER produces a ResolvedTarget, so an
-// existing anomaly is never auto-cleared when telemetry is absent.
+// Semantic Iron Rule: missing/null data or failed/omitted collectors NEVER
+// produce a ResolvedTarget or AuthoritativeObserved entry, so existing
+// anomalies are never auto-cleared when telemetry is absent or degraded.
 type AnomalyEvaluation struct {
-	Active   []AnomalyCandidate
-	Resolved []AnomalyTarget
+	Active                []AnomalyCandidate
+	Resolved              []AnomalyTarget
+	AuthoritativeObserved map[string][]string
+}
+
+func collectorStatusOK(cs map[string]protocol.CollectorState, key string) bool {
+	if cs == nil {
+		return false
+	}
+	state, ok := cs[key]
+	return ok && strings.EqualFold(strings.TrimSpace(string(state.Status)), string(protocol.CollectorStatusOK))
 }
 
 // EffectivePayloadDigest returns report.PayloadDigest if non-empty, or computes
@@ -110,12 +121,14 @@ func EvaluateAnomalies(report protocol.ProbeReport) AnomalyEvaluation {
 	}
 
 	// 2. Systemd units -> plugin "systemd", tab "systemd", targetObjectId = unit.Name
+	observedSystemd := make([]string, 0, len(report.Inventory.SystemdUnits))
 	if report.Inventory.SystemdUnits != nil {
 		for _, unit := range report.Inventory.SystemdUnits {
 			name := strings.TrimSpace(unit.Name)
 			if name == "" {
 				continue
 			}
+			observedSystemd = append(observedSystemd, name)
 			active := strings.ToLower(strings.TrimSpace(unit.ActiveState))
 			sub := strings.ToLower(strings.TrimSpace(unit.SubState))
 			if active == "" && sub == "" {
@@ -140,8 +153,15 @@ func EvaluateAnomalies(report protocol.ProbeReport) AnomalyEvaluation {
 			}
 		}
 	}
+	if collectorStatusOK(report.Inventory.CollectorStatuses, "systemd") {
+		if eval.AuthoritativeObserved == nil {
+			eval.AuthoritativeObserved = make(map[string][]string)
+		}
+		eval.AuthoritativeObserved["systemd"] = observedSystemd
+	}
 
 	// 3. Docker containers -> plugin "docker", tab "docker", targetObjectId = container.Name
+	observedDocker := make([]string, 0, len(report.Inventory.DockerContainers))
 	if report.Inventory.DockerContainers != nil {
 		for _, ctr := range report.Inventory.DockerContainers {
 			target := strings.TrimSpace(ctr.Name)
@@ -151,6 +171,7 @@ func EvaluateAnomalies(report protocol.ProbeReport) AnomalyEvaluation {
 			if target == "" {
 				continue
 			}
+			observedDocker = append(observedDocker, target)
 			state := strings.ToLower(strings.TrimSpace(ctr.State))
 			health := strings.ToLower(strings.TrimSpace(ctr.Health))
 			if state == "" && health == "" {
@@ -196,14 +217,22 @@ func EvaluateAnomalies(report protocol.ProbeReport) AnomalyEvaluation {
 			}
 		}
 	}
+	if collectorStatusOK(report.Inventory.CollectorStatuses, "docker") {
+		if eval.AuthoritativeObserved == nil {
+			eval.AuthoritativeObserved = make(map[string][]string)
+		}
+		eval.AuthoritativeObserved["docker"] = observedDocker
+	}
 
 	// 4. Nginx sites -> plugin "nginx", tab "nginx", targetObjectId = site.Name
+	observedNginx := make([]string, 0, len(report.Inventory.NginxSites))
 	if report.Inventory.NginxSites != nil {
 		for _, site := range report.Inventory.NginxSites {
 			name := strings.TrimSpace(site.Name)
 			if name == "" {
 				continue
 			}
+			observedNginx = append(observedNginx, name)
 			status := strings.ToLower(strings.TrimSpace(site.Status))
 			httpErr := site.HTTPCheckCode != nil && *site.HTTPCheckCode >= 500
 			certCritical := site.TLSDaysLeft != nil && *site.TLSDaysLeft <= 7
@@ -262,6 +291,12 @@ func EvaluateAnomalies(report protocol.ProbeReport) AnomalyEvaluation {
 				})
 			}
 		}
+	}
+	if collectorStatusOK(report.Inventory.CollectorStatuses, "nginx") {
+		if eval.AuthoritativeObserved == nil {
+			eval.AuthoritativeObserved = make(map[string][]string)
+		}
+		eval.AuthoritativeObserved["nginx"] = observedNginx
 	}
 
 	return eval

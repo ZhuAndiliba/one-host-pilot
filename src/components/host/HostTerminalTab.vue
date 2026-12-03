@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -10,15 +10,19 @@ import {
   Eraser,
   Maximize2,
   Minimize2,
+  Play,
   Plug,
   Power,
   RefreshCw,
   RotateCcw,
   Settings2,
+  Sparkles,
   Terminal as TerminalIcon,
+  X,
 } from 'lucide-vue-next'
 import type { ServerNode, TerminalPreflightResponse } from '@/types/domain'
 import { ApiError, buildHostTerminalWsUrl, getHostTerminalPreflight } from '@/lib/api'
+import { useClaudeStore } from '@/stores/claude'
 import { InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
 
@@ -26,7 +30,19 @@ const props = defineProps<{
   host: ServerNode
 }>()
 
+const route = useRoute()
 const router = useRouter()
+const claudeStore = useClaudeStore()
+
+function sanitizeQueryCmd(raw: unknown): string {
+  const first = Array.isArray(raw) ? raw[0] : raw
+  if (typeof first !== 'string') return ''
+  return first.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120)
+}
+
+const suggestedCmd = ref<string>(sanitizeQueryCmd(route.query.cmd))
+// Only populated when user explicitly clicks the safe quick-run pill (NEVER auto-executes on page load!)
+const pendingRunCmd = ref<string | null>(null)
 
 type SessionState = 'idle' | 'connecting' | 'connected' | 'disconnected'
 
@@ -63,8 +79,10 @@ let fitAddon: FitAddon | null = null
 let ws: WebSocket | null = null
 let resizeObserver: ResizeObserver | null = null
 let resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let pendingRunTimer: ReturnType<typeof setTimeout> | null = null
 let elapsedTimer: ReturnType<typeof setInterval> | null = null
 let pingTimer: ReturnType<typeof setInterval> | null = null
+let ptyReadyForCmd = false
 let activeConnectSeq = 0
 let preflightSeq = 0
 let lastSentCols = 0
@@ -267,8 +285,27 @@ function initTerminalInstance() {
   }
 }
 
+function clearPendingRunTimer() {
+  if (pendingRunTimer) {
+    clearTimeout(pendingRunTimer)
+    pendingRunTimer = null
+  }
+}
+
+function flushPendingRunCmd() {
+  clearPendingRunTimer()
+  if (!ptyReadyForCmd || !pendingRunCmd.value || sessionState.value !== 'connected') return
+  const cmdToRun = pendingRunCmd.value
+  pendingRunCmd.value = null
+  suggestedCmd.value = ''
+  clearCmdQueryParam()
+  sendWsJson({ type: 'input', data: `${cmdToRun}\n` })
+}
+
 function closeSocketOnly(reason = 'client_disconnect', nextState?: SessionState) {
   stopTimers()
+  clearPendingRunTimer()
+  ptyReadyForCmd = false
   const current = ws
   ws = null
   if (current) {
@@ -289,6 +326,9 @@ function closeSocketOnly(reason = 'client_disconnect', nextState?: SessionState)
   }
   if (nextState) {
     sessionState.value = nextState
+    if (nextState === 'disconnected' || nextState === 'idle') {
+      pendingRunCmd.value = null
+    }
   }
 }
 
@@ -371,6 +411,7 @@ async function connectTerminal() {
   try {
     socket = new WebSocket(wsUrl)
   } catch (err) {
+    pendingRunCmd.value = null
     sessionState.value = 'disconnected'
     sessionError.value = err instanceof Error ? err.message : '无法创建 WebSocket 连接'
     return
@@ -389,6 +430,9 @@ async function connectTerminal() {
 
     if (event.data instanceof ArrayBuffer) {
       term?.write(new Uint8Array(event.data))
+      if (ptyReadyForCmd && pendingRunCmd.value) {
+        flushPendingRunCmd()
+      }
       return
     }
 
@@ -396,6 +440,9 @@ async function connectTerminal() {
       void event.data.arrayBuffer().then((buf) => {
         if (seq !== activeConnectSeq) return
         term?.write(new Uint8Array(buf))
+        if (ptyReadyForCmd && pendingRunCmd.value) {
+          flushPendingRunCmd()
+        }
       })
       return
     }
@@ -416,10 +463,18 @@ async function connectTerminal() {
         }
         sessionState.value = 'connected'
         sessionError.value = null
+        ptyReadyForCmd = true
         startTimers()
         term?.clear()
         term?.focus()
         syncResizeToServer(true)
+        if (pendingRunCmd.value) {
+          clearPendingRunTimer()
+          pendingRunTimer = setTimeout(() => {
+            pendingRunTimer = null
+            flushPendingRunCmd()
+          }, 250)
+        }
         return
       }
 
@@ -457,6 +512,8 @@ async function connectTerminal() {
   socket.onclose = (ev: CloseEvent) => {
     if (seq !== activeConnectSeq) return
     stopTimers()
+    clearPendingRunTimer()
+    ptyReadyForCmd = false
     ws = null
     if (sessionState.value === 'connected' || sessionState.value === 'connecting') {
       const reasonText = ev.reason ? ` (${ev.reason})` : ''
@@ -464,13 +521,49 @@ async function connectTerminal() {
         sessionError.value = `连接未能建立（关闭码 ${ev.code}${reasonText}），请检查 SSH 配置或主控密钥。`
       }
       term?.writeln(`\r\n\x1b[90m[连接已断开${reasonText}]\x1b[0m`)
+      pendingRunCmd.value = null
       sessionState.value = 'disconnected'
     }
   }
 }
 
+function clearCmdQueryParam() {
+  if (route.query.cmd === undefined) return
+  const nextQuery = { ...route.query }
+  delete nextQuery.cmd
+  void router.replace({ query: nextQuery })
+}
+
+function dismissSuggestedCmd() {
+  clearPendingRunTimer()
+  suggestedCmd.value = ''
+  pendingRunCmd.value = null
+  clearCmdQueryParam()
+}
+
+function runSuggestedCmd() {
+  const cmd = suggestedCmd.value.trim()
+  if (!cmd) return
+  if (sessionState.value === 'connected') {
+    sendWsJson({ type: 'input', data: `${cmd}\n` })
+    term?.focus()
+    suggestedCmd.value = ''
+    pendingRunCmd.value = null
+    clearCmdQueryParam()
+    return
+  }
+  if (sessionState.value === 'connecting') {
+    pendingRunCmd.value = cmd
+    return
+  }
+  if (!canConnect.value) return
+  pendingRunCmd.value = cmd
+  void connectTerminal()
+}
+
 function disconnectTerminal() {
   if (sessionState.value !== 'connected' && sessionState.value !== 'connecting') return
+  pendingRunCmd.value = null
   activeConnectSeq += 1
   closeSocketOnly('user_disconnect', 'disconnected')
   term?.writeln('\r\n\x1b[90m[已主动断开 SSH 会话]\x1b[0m')
@@ -509,6 +602,19 @@ function goHostSettings() {
   })
 }
 
+function openClaudeForTerminal() {
+  if (isFullscreen.value) {
+    isFullscreen.value = false
+  }
+  claudeStore.openWithScope({
+    type: 'host',
+    targetId: props.host.id,
+    label: props.host.name,
+    sublabel: 'SSH 终端',
+    routePath: `/hosts/${props.host.id}?tab=terminal`,
+  })
+}
+
 function handleWindowResize() {
   scheduleFit()
 }
@@ -521,9 +627,18 @@ onMounted(() => {
 })
 
 watch(
+  () => [props.host.id, route.query.cmd] as const,
+  ([, nextCmd]) => {
+    suggestedCmd.value = sanitizeQueryCmd(nextCmd)
+    pendingRunCmd.value = null
+  },
+)
+
+watch(
   () => props.host.id,
   async () => {
     isFullscreen.value = false
+    pendingRunCmd.value = null
     disposeTerminal()
     preflight.value = null
     preflightError.value = null
@@ -591,6 +706,40 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
+          <!-- Safe 1-click quick-run pill from route ?cmd=... (never auto-executes without explicit click) -->
+          <div
+            v-if="suggestedCmd"
+            class="inline-flex max-w-[260px] items-center overflow-hidden rounded-md border border-[var(--ll-marker-border)] bg-[var(--ll-marker-soft)] text-[11px] font-medium text-[var(--ll-marker)]"
+          >
+            <button
+              type="button"
+              class="inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 px-2 transition-colors hover:bg-[var(--ll-marker)] hover:text-[var(--ll-marker-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+              :disabled="
+                !canConnect && sessionState !== 'connected' && sessionState !== 'connecting'
+              "
+              :title="
+                sessionState === 'connected'
+                  ? `在当前 SSH 终端中运行：${suggestedCmd}`
+                  : `连接终端并在就绪后运行：${suggestedCmd}`
+              "
+              @click="runSuggestedCmd"
+            >
+              <Play class="h-3 w-3 shrink-0 fill-current" />
+              <span class="truncate font-mono-num">
+                {{ pendingRunCmd ? `等待运行 ${suggestedCmd}` : `运行 ${suggestedCmd}` }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex h-6 w-5 shrink-0 cursor-pointer items-center justify-center border-l border-[var(--ll-marker-border)]/70 transition-colors hover:bg-[var(--ll-marker)]/15"
+              title="忽略建议命令"
+              aria-label="忽略建议命令"
+              @click="dismissSuggestedCmd"
+            >
+              <X class="h-3 w-3" />
+            </button>
+          </div>
+
           <Button
             v-if="sessionState === 'connected' || sessionState === 'connecting'"
             size="xs"
@@ -650,6 +799,16 @@ onBeforeUnmount(() => {
               A+
             </button>
           </div>
+
+          <Button
+            size="xs"
+            variant="outline"
+            title="打开 Claude AI 助手协助排查当前主机"
+            @click="openClaudeForTerminal"
+          >
+            <Sparkles class="h-3 w-3 text-marker" />
+            <span>问 AI</span>
+          </Button>
 
           <Button
             size="xs"
@@ -814,6 +973,17 @@ onBeforeUnmount(() => {
               >
                 <Plug class="h-3.5 w-3.5" />
                 <span>连接终端</span>
+              </Button>
+
+              <Button
+                v-if="canConnect && suggestedCmd"
+                size="sm"
+                variant="outline"
+                class="border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 hover:text-sky-200"
+                @click="runSuggestedCmd"
+              >
+                <Play class="h-3.5 w-3.5 fill-current" />
+                <span class="max-w-[200px] truncate font-mono-num">连接并运行 {{ suggestedCmd }}</span>
               </Button>
 
               <Button

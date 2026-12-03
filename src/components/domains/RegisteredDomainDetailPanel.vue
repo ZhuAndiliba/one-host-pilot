@@ -22,7 +22,6 @@ import { InkBadge, InkCard, InkDivider } from '@/components/looseleaf'
 import { Badge, Button, Input } from '@/components/ui'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
-import { usePluginStore } from '@/stores/plugins'
 import type { DNSRecord, DNSRecordType, RegisteredDomain } from '@/types/domain'
 import {
   cleanOwnerNote,
@@ -54,7 +53,6 @@ const emit = defineEmits<{
 
 const route = useRoute()
 const opsStore = useOpsStore()
-const pluginStore = usePluginStore()
 const claudeStore = useClaudeStore()
 
 const RECORD_TYPES: readonly DNSRecordType[] = [
@@ -81,7 +79,6 @@ const FILTER_TYPE_OPTIONS = [
 type RecordFilterType = (typeof FILTER_TYPE_OPTIONS)[number]['value']
 
 const childEndpoints = computed(() => opsStore.getEndpointsByDomain(props.domain.id))
-const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
 const domainMeta = computed(() => getRegisteredDomainMeta(props.domain))
 const dnsStatus = computed(() => getDomainDnsStatus(props.domain))
 const hasExpiry = computed(() => hasKnownDomainExpiry(props.domain))
@@ -363,7 +360,7 @@ function openClaudeForDomain() {
           <span>{{ isSyncingThisDomain ? '同步中…' : '同步' }}</span>
         </Button>
 
-        <Button v-if="claudeEnabled" variant="outline" size="xs" @click="openClaudeForDomain">
+        <Button variant="outline" size="xs" @click="openClaudeForDomain">
           <MessageSquareText class="h-3.5 w-3.5 text-marker" />
           <span>排查</span>
         </Button>

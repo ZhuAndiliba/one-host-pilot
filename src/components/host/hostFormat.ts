@@ -342,6 +342,13 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   dns_record_update: '修改 DNS 记录',
   dns_record_delete: '删除 DNS 记录',
   domains_sync: '同步域名商',
+  claude_config_save: '保存 Claude AI 配置',
+  claude_policy_save: '更新主机 AI 权限策略',
+  claude_debug_shell_toggle: '切换 AI 临时调试命令',
+  claude_tool_exec: 'Claude 执行运维工具',
+  claude_debug_exec: 'Claude 执行调试命令',
+  claude_approval_decision: '审批 Claude 写入操作',
+  claude_sessions_cleanup: '清理 Claude 会话历史',
 }
 
 /** 将后端英文审计 action code 翻译为易读中文 */

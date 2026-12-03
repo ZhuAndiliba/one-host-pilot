@@ -10,9 +10,9 @@ import {
   ArrowUpRight,
   Check,
   Clock,
-  MessageSquare,
   Server,
   ShieldAlert,
+  Sparkles,
   WifiOff,
 } from 'lucide-vue-next'
 import type { HostAnomaly, ServerNode } from '@/types/domain'
@@ -53,7 +53,6 @@ const isStale = computed(
 )
 const isDisconnected = computed(() => props.host.probeStatus === 'disconnected')
 const monitoringEnabled = computed(() => pluginStore.isEnabled('monitoring'))
-const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
 
 const probeBadgeStatus = computed(() => {
   if (props.host.probeStatus === 'disconnected') return 'offline'
@@ -124,6 +123,19 @@ function openClaudeForHost() {
     sublabel: `${props.host.region} · ${props.host.ip}`,
     routePath: route.fullPath,
   })
+}
+
+function askClaudeAboutAnomaly(anomaly: HostAnomaly) {
+  claudeStore.askWithScope(
+    {
+      type: 'host',
+      targetId: props.host.id,
+      label: props.host.name,
+      sublabel: `${anomaly.targetLabel} · ${props.host.ip}`,
+      routePath: route.fullPath,
+    },
+    `请排查主机「${props.host.name}」(${props.host.id}) 上的异常：${anomaly.title}（对象：${anomaly.targetLabel}，摘要：${anomaly.brief}）。先用只读工具核查日志和状态，再给出根因与修复建议。`,
+  )
 }
 
 function handleAnomalyClick(anomaly: HostAnomaly) {
@@ -233,14 +245,13 @@ function toggleAck(anomaly: HostAnomaly) {
               </label>
 
               <Button
-                v-if="claudeEnabled"
                 size="xs"
                 variant="outline"
                 class="h-6 px-2 text-[11px]"
                 @click="openClaudeForHost"
               >
-                <MessageSquare class="h-3 w-3" />
-                <span>问 Claude</span>
+                <Sparkles class="h-3 w-3 text-marker" />
+                <span>问 AI</span>
               </Button>
             </div>
           </div>
@@ -415,6 +426,16 @@ function toggleAck(anomaly: HostAnomaly) {
           </div>
 
           <div class="flex shrink-0 items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost"
+              class="h-6 px-1.5 text-[11px] text-marker hover:bg-marker/10 hover:text-marker"
+              :title="`让 Claude AI 排查「${anom.title}」`"
+              @click="askClaudeAboutAnomaly(anom)"
+            >
+              <Sparkles class="h-3 w-3" />
+              <span>AI 排查</span>
+            </Button>
             <Button
               size="xs"
               variant="ghost"

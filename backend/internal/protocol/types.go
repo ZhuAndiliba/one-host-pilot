@@ -1316,3 +1316,273 @@ type TerminalPreflightResponse struct {
 	Reason        string `json:"reason"`
 	Message       string `json:"message"`
 }
+
+// ============================================================================
+// Native Claude AI Control Plane & MCP DTOs
+// ============================================================================
+
+type ClaudeConfigDTO struct {
+	Configured            bool     `json:"configured"`
+	RuntimeMode           string   `json:"runtimeMode"` // "claude-code" | "direct-api"
+	RunnerOnline          bool     `json:"runnerOnline"`
+	RunnerCLIVersion      string   `json:"runnerCliVersion,omitempty"`
+	BaseURL               string   `json:"baseUrl"`
+	APIKeyMasked          string   `json:"apiKeyMasked"`
+	HasAPIKey             bool     `json:"hasApiKey"`
+	AuthHeaderMode        string   `json:"authHeaderMode"` // "x-api-key" | "bearer"
+	DefaultModel          string   `json:"defaultModel"`
+	CustomModels          []string `json:"customModels"`
+	ThinkingEffort        string   `json:"thinkingEffort"` // "off" | "low" | "medium" | "high" | "max"
+	ShowThinking          bool     `json:"showThinking"`
+	MaxTokens             int      `json:"maxTokens"`
+	MaxToolSteps          int      `json:"maxToolSteps"`
+	TimeoutSec            int      `json:"timeoutSec"`
+	CustomSystemPrompt    string   `json:"customSystemPrompt"`
+	KernelSystemPrompt    string   `json:"kernelSystemPrompt"`
+	GlobalWriteKillSwitch bool     `json:"globalWriteKillSwitch"`
+	UpdatedAt             string   `json:"updatedAt,omitempty"`
+}
+
+type UpdateClaudeConfigRequest struct {
+	RuntimeMode           *string  `json:"runtimeMode,omitempty"`
+	BaseURL               *string  `json:"baseUrl,omitempty"`
+	APIKey                *string  `json:"apiKey,omitempty"`
+	ClearAPIKey           bool     `json:"clearApiKey,omitempty"`
+	AuthHeaderMode        *string  `json:"authHeaderMode,omitempty"`
+	DefaultModel          *string  `json:"defaultModel,omitempty"`
+	CustomModels          []string `json:"customModels,omitempty"`
+	CustomModelsSet       bool     `json:"-"` // internal helper
+	ThinkingEffort        *string  `json:"thinkingEffort,omitempty"`
+	ShowThinking          *bool    `json:"showThinking,omitempty"`
+	MaxTokens             *int     `json:"maxTokens,omitempty"`
+	MaxToolSteps          *int     `json:"maxToolSteps,omitempty"`
+	TimeoutSec            *int     `json:"timeoutSec,omitempty"`
+	CustomSystemPrompt    *string  `json:"customSystemPrompt,omitempty"`
+	GlobalWriteKillSwitch *bool    `json:"globalWriteKillSwitch,omitempty"`
+	Actor                 string   `json:"actor,omitempty"`
+}
+
+type TestClaudeConfigRequest struct {
+	BaseURL        string `json:"baseUrl,omitempty"`
+	APIKey         string `json:"apiKey,omitempty"`
+	AuthHeaderMode string `json:"authHeaderMode,omitempty"`
+	Model          string `json:"model,omitempty"`
+}
+
+type TestClaudeConfigResponse struct {
+	OK        bool   `json:"ok"`
+	LatencyMs int64  `json:"latencyMs"`
+	Model     string `json:"model"`
+	Message   string `json:"message"`
+}
+
+type ClaudeModelInfo struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"displayName,omitempty"`
+	OwnedBy     string `json:"ownedBy,omitempty"`
+}
+
+type ClaudeListModelsRequest struct {
+	BaseURL        string `json:"baseUrl,omitempty"`
+	APIKey         string `json:"apiKey,omitempty"`
+	AuthHeaderMode string `json:"authHeaderMode,omitempty"`
+}
+
+type ClaudeListModelsResponse struct {
+	OK      bool              `json:"ok"`
+	Models  []ClaudeModelInfo `json:"models"`
+	Message string            `json:"message,omitempty"`
+}
+
+type ClaudeHostPolicyDTO struct {
+	HostID                 string `json:"hostId"`
+	HostName               string `json:"hostName"`
+	HostStatus             string `json:"hostStatus"`
+	PermissionTier         string `json:"permissionTier"` // "disabled" | "read_only" | "confirm_write" | "auto_fix"
+	DebugShellEnabled      bool   `json:"debugShellEnabled"`
+	DebugShellActive       bool   `json:"debugShellActive"`
+	DebugShellExpiresAt    string `json:"debugShellExpiresAt,omitempty"`
+	DebugShellRemainingSec int    `json:"debugShellRemainingSec"`
+	HostNote               string `json:"hostNote"`
+	UpdatedAt              string `json:"updatedAt,omitempty"`
+}
+
+type ClaudeHostPoliciesResponse struct {
+	Items []ClaudeHostPolicyDTO `json:"items"`
+}
+
+type UpdateClaudeHostPolicyRequest struct {
+	PermissionTier string `json:"permissionTier"`
+	HostNote       string `json:"hostNote"`
+	Actor          string `json:"actor,omitempty"`
+}
+
+type ToggleClaudeDebugShellRequest struct {
+	Enabled    bool   `json:"enabled"`
+	TTLMinutes int    `json:"ttlMinutes,omitempty"` // 15 | 30 | 60
+	Actor      string `json:"actor,omitempty"`
+}
+
+type ClaudeOpenWebSshTarget struct {
+	HostID      string `json:"hostId"`
+	HostName    string `json:"hostName"`
+	HostStatus  string `json:"hostStatus"`
+	Ready       bool   `json:"ready"`
+	SSHTarget   string `json:"sshTarget,omitempty"`
+	RoutePath   string `json:"routePath,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	ReasonLabel string `json:"reasonLabel,omitempty"`
+}
+
+type ClaudeToolUIAction struct {
+	Type                string                   `json:"type"` // "open_web_ssh"
+	WebSSHPluginEnabled bool                     `json:"webSshPluginEnabled"`
+	InitialCommand      string                   `json:"initialCommand,omitempty"`
+	Targets             []ClaudeOpenWebSshTarget `json:"targets"`
+}
+
+type ClaudeToolCallRecord struct {
+	ID            string              `json:"id"`
+	ToolName      string              `json:"toolName"`
+	Category      string              `json:"category"`                // "read" | "write" | "debug"
+	ExecutionMode string              `json:"executionMode,omitempty"` // "api" | "ssh"
+	HostID        string              `json:"hostId,omitempty"`
+	HostName      string              `json:"hostName,omitempty"`
+	Summary       string              `json:"summary"`
+	Command       string              `json:"command,omitempty"`
+	ArgsJSON      string              `json:"argsJson,omitempty"`
+	Status        string              `json:"status"` // "running" | "pending_approval" | "success" | "rejected" | "blocked" | "error"
+	Output        string              `json:"output,omitempty"`
+	Truncated     bool                `json:"truncated,omitempty"`
+	DurationMs    int64               `json:"durationMs,omitempty"`
+	ApprovalID    string              `json:"approvalId,omitempty"`
+	DiffBefore    string              `json:"diffBefore,omitempty"`
+	DiffAfter     string              `json:"diffAfter,omitempty"`
+	BackupPath    string              `json:"backupPath,omitempty"`
+	AuditID       string              `json:"auditId,omitempty"`
+	TextOffset    int                 `json:"textOffset,omitempty"`
+	UIAction      *ClaudeToolUIAction `json:"uiAction,omitempty"`
+	StartedAt     string              `json:"startedAt"`
+	FinishedAt    string              `json:"finishedAt,omitempty"`
+}
+
+type ClaudeApprovalDTO struct {
+	ID         string `json:"id"`
+	SessionID  string `json:"sessionId"`
+	MessageID  string `json:"messageId"`
+	ToolCallID string `json:"toolCallId"`
+	HostID     string `json:"hostId"`
+	HostName   string `json:"hostName"`
+	ToolName   string `json:"toolName"`
+	Summary    string `json:"summary"`
+	ArgsJSON   string `json:"argsJson"`
+	DiffBefore string `json:"diffBefore,omitempty"`
+	DiffAfter  string `json:"diffAfter,omitempty"`
+	Status     string `json:"status"` // "pending" | "approved" | "rejected" | "expired"
+	CreatedAt  string `json:"createdAt"`
+	DecidedAt  string `json:"decidedAt,omitempty"`
+}
+
+type ClaudeMessageDTO struct {
+	ID             string                 `json:"id"`
+	SessionID      string                 `json:"sessionId"`
+	Role           string                 `json:"role"` // "user" | "assistant"
+	Content        string                 `json:"content"`
+	ThinkingText   string                 `json:"thinkingText,omitempty"`
+	ToolCalls      []ClaudeToolCallRecord `json:"toolCalls"`
+	Status         string                 `json:"status"` // "streaming" | "done" | "cancelled" | "error"
+	ErrorMessage   string                 `json:"errorMessage,omitempty"`
+	Model          string                 `json:"model,omitempty"`
+	ThinkingEffort string                 `json:"thinkingEffort,omitempty"`
+	InputTokens    int64                  `json:"inputTokens,omitempty"`
+	OutputTokens   int64                  `json:"outputTokens,omitempty"`
+	CreatedAt      string                 `json:"createdAt"`
+}
+
+type ClaudeSessionSummaryDTO struct {
+	ID                string `json:"id"`
+	Title             string `json:"title"`
+	ScopeType         string `json:"scopeType"` // "global" | "host" | "service" | "domain"
+	ScopeTargetID     string `json:"scopeTargetId,omitempty"`
+	ScopeLabel        string `json:"scopeLabel"`
+	ScopeSublabel     string `json:"scopeSublabel"`
+	ScopeRoutePath    string `json:"scopeRoutePath"`
+	Model             string `json:"model"`
+	ThinkingEffort    string `json:"thinkingEffort"`
+	CLISessionID      string `json:"cliSessionId,omitempty"`
+	LastContextTokens int64  `json:"lastContextTokens,omitempty"`
+	MessageCount      int    `json:"messageCount"`
+	ToolCallCount     int    `json:"toolCallCount"`
+	TotalInputTokens  int64  `json:"totalInputTokens"`
+	TotalOutputTokens int64  `json:"totalOutputTokens"`
+	CreatedAt         string `json:"createdAt"`
+	UpdatedAt         string `json:"updatedAt"`
+}
+
+type CompactClaudeSessionResponse struct {
+	OK            bool   `json:"ok"`
+	PreTokens     int64  `json:"preTokens"`
+	PostTokens    int64  `json:"postTokens"`
+	DroppedTokens int64  `json:"droppedTokens"`
+	DurationMs    int64  `json:"durationMs"`
+	Message       string `json:"message"`
+}
+
+type ClaudeSessionsResponse struct {
+	Items []ClaudeSessionSummaryDTO `json:"items"`
+}
+
+type CreateClaudeSessionRequest struct {
+	Title          string `json:"title,omitempty"`
+	ScopeType      string `json:"scopeType"`
+	ScopeTargetID  string `json:"scopeTargetId,omitempty"`
+	ScopeLabel     string `json:"scopeLabel"`
+	ScopeSublabel  string `json:"scopeSublabel,omitempty"`
+	ScopeRoutePath string `json:"scopeRoutePath,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ThinkingEffort string `json:"thinkingEffort,omitempty"`
+}
+
+type UpdateClaudeSessionRequest struct {
+	Title          *string `json:"title,omitempty"`
+	Model          *string `json:"model,omitempty"`
+	ThinkingEffort *string `json:"thinkingEffort,omitempty"`
+}
+
+type ClaudeSessionDetailDTO struct {
+	ClaudeSessionSummaryDTO
+	Messages         []ClaudeMessageDTO  `json:"messages"`
+	PendingApprovals []ClaudeApprovalDTO `json:"pendingApprovals"`
+}
+
+type CleanupClaudeSessionsRequest struct {
+	Mode            string   `json:"mode"` // "ids" | "older_than_days" | "host" | "all"
+	SessionIDs      []string `json:"sessionIds,omitempty"`
+	OlderThanDays   int      `json:"olderThanDays,omitempty"`
+	HostID          string   `json:"hostId,omitempty"`
+	ViaConfirmation bool     `json:"viaConfirmation"`
+	Actor           string   `json:"actor,omitempty"`
+}
+
+type CleanupClaudeSessionsResponse struct {
+	OK           bool `json:"ok"`
+	DeletedCount int  `json:"deletedCount"`
+}
+
+type SendClaudeMessageRequest struct {
+	Content        string `json:"content"`
+	Model          string `json:"model,omitempty"`
+	ThinkingEffort string `json:"thinkingEffort,omitempty"`
+	ContextHint    string `json:"contextHint,omitempty"`
+	Actor          string `json:"actor,omitempty"`
+}
+
+type ClaudeApprovalDecisionRequest struct {
+	Decision string `json:"decision"` // "approve" | "reject"
+	Actor    string `json:"actor,omitempty"`
+}
+
+type ClaudeApprovalDecisionResponse struct {
+	OK       bool              `json:"ok"`
+	Approval ClaudeApprovalDTO `json:"approval"`
+}

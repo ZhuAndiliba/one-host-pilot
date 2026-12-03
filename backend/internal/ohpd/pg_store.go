@@ -405,7 +405,8 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 	}
 
 	// Only resolve anomalies when the sample is NOT stale/repeated and we observed
-	// explicit non-null healthy values for those targets.
+	// explicit non-null healthy values (or an authoritative collector confirmed
+	// status == "ok" and the object was deleted from the host).
 	if !isRepeated {
 		for _, target := range params.AnomalyEval.Resolved {
 			_, err = tx.Exec(ctx, `
@@ -418,6 +419,22 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 			`, now, params.HostID, target.TargetTab, target.TargetObjectID)
 			if err != nil {
 				return IngestReportResult{}, fmt.Errorf("resolve anomaly %s/%s: %w", target.TargetTab, target.TargetObjectID, err)
+			}
+		}
+		for tab, observedIDs := range params.AnomalyEval.AuthoritativeObserved {
+			if observedIDs == nil {
+				observedIDs = []string{}
+			}
+			_, err = tx.Exec(ctx, `
+				UPDATE host_anomalies
+				SET resolved_at = $1
+				WHERE host_id = $2
+				  AND target_tab = $3
+				  AND resolved_at IS NULL
+				  AND NOT (target_object_id = ANY($4::text[]))
+			`, now, params.HostID, tab, observedIDs)
+			if err != nil {
+				return IngestReportResult{}, fmt.Errorf("resolve orphaned anomalies %s: %w", tab, err)
 			}
 		}
 	}
@@ -3073,4 +3090,650 @@ func (s *PGStore) BackfillLegacyDomainAccount(ctx context.Context, provider, acc
 		return fmt.Errorf("backfill legacy domain account %s: %w", accountID, err)
 	}
 	return nil
+}
+
+// ============================================================================
+// Native Claude AI Control Plane Persistence
+// ============================================================================
+
+func (s *PGStore) GetClaudeConfig(ctx context.Context) (*ClaudeConfigRecord, error) {
+	var (
+		rec             ClaudeConfigRecord
+		customModelsRaw []byte
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, runtime_mode, base_url, api_key_enc, auth_header_mode, default_model,
+		       custom_models_json, thinking_effort, show_thinking,
+		       max_tokens, max_tool_steps, timeout_sec,
+		       custom_system_prompt, global_write_kill_switch, legacy_migrated, updated_at
+		FROM claude_config
+		WHERE id = 'default'
+	`).Scan(
+		&rec.ID, &rec.RuntimeMode, &rec.BaseURL, &rec.APIKeyEnc, &rec.AuthHeaderMode, &rec.DefaultModel,
+		&customModelsRaw, &rec.ThinkingEffort, &rec.ShowThinking,
+		&rec.MaxTokens, &rec.MaxToolSteps, &rec.TimeoutSec,
+		&rec.CustomSystemPrompt, &rec.GlobalWriteKillSwitch, &rec.LegacyMigrated, &rec.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			def := DefaultClaudeConfigRecord()
+			return &def, nil
+		}
+		return nil, fmt.Errorf("get claude config: %w", err)
+	}
+	if strings.TrimSpace(rec.RuntimeMode) == "" {
+		rec.RuntimeMode = "claude-code"
+	}
+	rec.CustomModels = []string{}
+	if len(customModelsRaw) > 0 {
+		_ = json.Unmarshal(customModelsRaw, &rec.CustomModels)
+	}
+	return &rec, nil
+}
+
+func (s *PGStore) UpsertClaudeConfig(ctx context.Context, rec ClaudeConfigRecord, now time.Time) (*ClaudeConfigRecord, error) {
+	if rec.ID == "" {
+		rec.ID = "default"
+	}
+	if strings.TrimSpace(rec.RuntimeMode) == "" {
+		rec.RuntimeMode = "claude-code"
+	}
+	if rec.CustomModels == nil {
+		rec.CustomModels = []string{}
+	}
+	modelsBytes, err := json.Marshal(rec.CustomModels)
+	if err != nil {
+		return nil, fmt.Errorf("marshal custom_models_json: %w", err)
+	}
+	ts := now.UTC()
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO claude_config (
+			id, runtime_mode, base_url, api_key_enc, auth_header_mode, default_model,
+			custom_models_json, thinking_effort, show_thinking,
+			max_tokens, max_tool_steps, timeout_sec,
+			custom_system_prompt, global_write_kill_switch, legacy_migrated, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		ON CONFLICT (id) DO UPDATE SET
+			runtime_mode = EXCLUDED.runtime_mode,
+			base_url = EXCLUDED.base_url,
+			api_key_enc = EXCLUDED.api_key_enc,
+			auth_header_mode = EXCLUDED.auth_header_mode,
+			default_model = EXCLUDED.default_model,
+			custom_models_json = EXCLUDED.custom_models_json,
+			thinking_effort = EXCLUDED.thinking_effort,
+			show_thinking = EXCLUDED.show_thinking,
+			max_tokens = EXCLUDED.max_tokens,
+			max_tool_steps = EXCLUDED.max_tool_steps,
+			timeout_sec = EXCLUDED.timeout_sec,
+			custom_system_prompt = EXCLUDED.custom_system_prompt,
+			global_write_kill_switch = EXCLUDED.global_write_kill_switch,
+			legacy_migrated = EXCLUDED.legacy_migrated,
+			updated_at = EXCLUDED.updated_at
+	`,
+		rec.ID, rec.RuntimeMode, rec.BaseURL, rec.APIKeyEnc, rec.AuthHeaderMode, rec.DefaultModel,
+		string(modelsBytes), rec.ThinkingEffort, rec.ShowThinking,
+		rec.MaxTokens, rec.MaxToolSteps, rec.TimeoutSec,
+		rec.CustomSystemPrompt, rec.GlobalWriteKillSwitch, rec.LegacyMigrated, ts,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("upsert claude config: %w", err)
+	}
+	return s.GetClaudeConfig(ctx)
+}
+
+func (s *PGStore) ListClaudeHostPolicies(ctx context.Context) (map[string]ClaudeHostPolicyRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT host_id, permission_tier, debug_shell_enabled, debug_shell_expires_at, host_note, updated_at
+		FROM claude_host_policies
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list claude host policies: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]ClaudeHostPolicyRecord)
+	for rows.Next() {
+		var rec ClaudeHostPolicyRecord
+		if err := rows.Scan(
+			&rec.HostID, &rec.PermissionTier, &rec.DebugShellEnabled,
+			&rec.DebugShellExpiresAt, &rec.HostNote, &rec.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan claude host policy: %w", err)
+		}
+		out[rec.HostID] = rec
+	}
+	return out, rows.Err()
+}
+
+func (s *PGStore) GetClaudeHostPolicy(ctx context.Context, hostID string) (*ClaudeHostPolicyRecord, error) {
+	var rec ClaudeHostPolicyRecord
+	err := s.pool.QueryRow(ctx, `
+		SELECT host_id, permission_tier, debug_shell_enabled, debug_shell_expires_at, host_note, updated_at
+		FROM claude_host_policies
+		WHERE host_id = $1
+	`, hostID).Scan(
+		&rec.HostID, &rec.PermissionTier, &rec.DebugShellEnabled,
+		&rec.DebugShellExpiresAt, &rec.HostNote, &rec.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get claude host policy %s: %w", hostID, err)
+	}
+	return &rec, nil
+}
+
+func (s *PGStore) UpsertClaudeHostPolicy(ctx context.Context, rec ClaudeHostPolicyRecord, now time.Time) (*ClaudeHostPolicyRecord, error) {
+	ts := now.UTC()
+	var exp any
+	if rec.DebugShellExpiresAt != nil {
+		t := rec.DebugShellExpiresAt.UTC()
+		exp = t
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO claude_host_policies (
+			host_id, permission_tier, debug_shell_enabled, debug_shell_expires_at, host_note, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (host_id) DO UPDATE SET
+			permission_tier = EXCLUDED.permission_tier,
+			debug_shell_enabled = EXCLUDED.debug_shell_enabled,
+			debug_shell_expires_at = EXCLUDED.debug_shell_expires_at,
+			host_note = EXCLUDED.host_note,
+			updated_at = EXCLUDED.updated_at
+	`, rec.HostID, rec.PermissionTier, rec.DebugShellEnabled, exp, rec.HostNote, ts)
+	if err != nil {
+		return nil, fmt.Errorf("upsert claude host policy %s: %w", rec.HostID, err)
+	}
+	return s.GetClaudeHostPolicy(ctx, rec.HostID)
+}
+
+func (s *PGStore) ListClaudeSessions(ctx context.Context, filter ClaudeSessionFilter) ([]protocol.ClaudeSessionSummaryDTO, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	conds := []string{"1=1"}
+	args := []any{}
+	argIdx := 1
+
+	if st := strings.TrimSpace(filter.ScopeType); st != "" {
+		conds = append(conds, fmt.Sprintf("s.scope_type = $%d", argIdx))
+		args = append(args, st)
+		argIdx++
+	}
+	if hid := strings.TrimSpace(filter.HostID); hid != "" {
+		conds = append(conds, fmt.Sprintf("(s.scope_type = 'host' AND s.scope_target_id = $%d)", argIdx))
+		args = append(args, hid)
+		argIdx++
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		conds = append(conds, fmt.Sprintf("(s.title ILIKE $%d OR s.scope_label ILIKE $%d)", argIdx, argIdx))
+		args = append(args, "%"+q+"%")
+		argIdx++
+	}
+	args = append(args, limit)
+
+	query := fmt.Sprintf(`
+		SELECT s.id, s.title, s.scope_type, COALESCE(s.scope_target_id, ''),
+		       s.scope_label, s.scope_sublabel, s.scope_route_path,
+		       s.model, s.thinking_effort, COALESCE(s.cli_session_id, ''), s.last_context_tokens,
+		       (SELECT COUNT(*) FROM claude_messages m WHERE m.session_id = s.id) AS msg_count,
+		       s.tool_call_count, s.total_input_tokens, s.total_output_tokens,
+		       s.created_at, s.updated_at
+		FROM claude_sessions s
+		WHERE %s
+		ORDER BY s.updated_at DESC, s.id DESC
+		LIMIT $%d
+	`, strings.Join(conds, " AND "), argIdx)
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list claude sessions: %w", err)
+	}
+	defer rows.Close()
+
+	out := []protocol.ClaudeSessionSummaryDTO{}
+	for rows.Next() {
+		var (
+			item      protocol.ClaudeSessionSummaryDTO
+			createdAt time.Time
+			updatedAt time.Time
+		)
+		if err := rows.Scan(
+			&item.ID, &item.Title, &item.ScopeType, &item.ScopeTargetID,
+			&item.ScopeLabel, &item.ScopeSublabel, &item.ScopeRoutePath,
+			&item.Model, &item.ThinkingEffort, &item.CLISessionID, &item.LastContextTokens,
+			&item.MessageCount, &item.ToolCallCount, &item.TotalInputTokens, &item.TotalOutputTokens,
+			&createdAt, &updatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan claude session: %w", err)
+		}
+		item.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+		item.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *PGStore) CreateClaudeSession(ctx context.Context, sess protocol.ClaudeSessionSummaryDTO, now time.Time) (*protocol.ClaudeSessionSummaryDTO, error) {
+	ts := now.UTC()
+	var targetID any
+	if strings.TrimSpace(sess.ScopeTargetID) != "" {
+		targetID = strings.TrimSpace(sess.ScopeTargetID)
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO claude_sessions (
+			id, title, scope_type, scope_target_id, scope_label, scope_sublabel, scope_route_path,
+			model, thinking_effort, cli_session_id, last_context_tokens,
+			total_input_tokens, total_output_tokens, tool_call_count,
+			created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, 0, 0, $12, $12)
+	`,
+		sess.ID, sess.Title, sess.ScopeType, targetID, sess.ScopeLabel, sess.ScopeSublabel, sess.ScopeRoutePath,
+		sess.Model, sess.ThinkingEffort, strings.TrimSpace(sess.CLISessionID), sess.LastContextTokens, ts,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create claude session: %w", err)
+	}
+	sess.CreatedAt = ts.Format(time.RFC3339)
+	sess.UpdatedAt = ts.Format(time.RFC3339)
+	return &sess, nil
+}
+
+func (s *PGStore) GetClaudeSessionDetail(ctx context.Context, id string) (*protocol.ClaudeSessionDetailDTO, error) {
+	var (
+		sum       protocol.ClaudeSessionSummaryDTO
+		createdAt time.Time
+		updatedAt time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT s.id, s.title, s.scope_type, COALESCE(s.scope_target_id, ''),
+		       s.scope_label, s.scope_sublabel, s.scope_route_path,
+		       s.model, s.thinking_effort, COALESCE(s.cli_session_id, ''), s.last_context_tokens,
+		       (SELECT COUNT(*) FROM claude_messages m WHERE m.session_id = s.id) AS msg_count,
+		       s.tool_call_count, s.total_input_tokens, s.total_output_tokens,
+		       s.created_at, s.updated_at
+		FROM claude_sessions s
+		WHERE s.id = $1
+	`, id).Scan(
+		&sum.ID, &sum.Title, &sum.ScopeType, &sum.ScopeTargetID,
+		&sum.ScopeLabel, &sum.ScopeSublabel, &sum.ScopeRoutePath,
+		&sum.Model, &sum.ThinkingEffort, &sum.CLISessionID, &sum.LastContextTokens,
+		&sum.MessageCount, &sum.ToolCallCount, &sum.TotalInputTokens, &sum.TotalOutputTokens,
+		&createdAt, &updatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get claude session %s: %w", id, err)
+	}
+	sum.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+	sum.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+
+	msgRows, err := s.pool.Query(ctx, `
+		SELECT id, session_id, role, content, thinking_text, tool_calls_json,
+		       status, error_message, model, thinking_effort,
+		       input_tokens, output_tokens, created_at
+		FROM claude_messages
+		WHERE session_id = $1
+		ORDER BY created_at ASC, id ASC
+	`, id)
+	if err != nil {
+		return nil, fmt.Errorf("list claude messages for %s: %w", id, err)
+	}
+	defer msgRows.Close()
+
+	messages := []protocol.ClaudeMessageDTO{}
+	for msgRows.Next() {
+		var (
+			m          protocol.ClaudeMessageDTO
+			tcRaw      []byte
+			mCreatedAt time.Time
+		)
+		if err := msgRows.Scan(
+			&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ThinkingText, &tcRaw,
+			&m.Status, &m.ErrorMessage, &m.Model, &m.ThinkingEffort,
+			&m.InputTokens, &m.OutputTokens, &mCreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan claude message: %w", err)
+		}
+		m.ToolCalls = []protocol.ClaudeToolCallRecord{}
+		if len(tcRaw) > 0 {
+			_ = json.Unmarshal(tcRaw, &m.ToolCalls)
+		}
+		if m.ToolCalls == nil {
+			m.ToolCalls = []protocol.ClaudeToolCallRecord{}
+		}
+		m.CreatedAt = mCreatedAt.UTC().Format(time.RFC3339)
+		messages = append(messages, m)
+	}
+	if err := msgRows.Err(); err != nil {
+		return nil, err
+	}
+
+	apprRows, err := s.pool.Query(ctx, `
+		SELECT id, session_id, message_id, tool_call_id, host_id, host_name,
+		       tool_name, summary, args_json, diff_before, diff_after,
+		       status, created_at, decided_at
+		FROM claude_approvals
+		WHERE session_id = $1 AND status = 'pending'
+		ORDER BY created_at ASC
+	`, id)
+	if err != nil {
+		return nil, fmt.Errorf("list pending claude approvals for %s: %w", id, err)
+	}
+	defer apprRows.Close()
+
+	approvals := []protocol.ClaudeApprovalDTO{}
+	for apprRows.Next() {
+		var (
+			a          protocol.ClaudeApprovalDTO
+			argsRaw    []byte
+			aCreatedAt time.Time
+			aDecidedAt *time.Time
+		)
+		if err := apprRows.Scan(
+			&a.ID, &a.SessionID, &a.MessageID, &a.ToolCallID, &a.HostID, &a.HostName,
+			&a.ToolName, &a.Summary, &argsRaw, &a.DiffBefore, &a.DiffAfter,
+			&a.Status, &aCreatedAt, &aDecidedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan claude approval: %w", err)
+		}
+		a.ArgsJSON = string(argsRaw)
+		a.CreatedAt = aCreatedAt.UTC().Format(time.RFC3339)
+		a.DecidedAt = formatTimestamp(aDecidedAt)
+		approvals = append(approvals, a)
+	}
+	if err := apprRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return &protocol.ClaudeSessionDetailDTO{
+		ClaudeSessionSummaryDTO: sum,
+		Messages:                messages,
+		PendingApprovals:        approvals,
+	}, nil
+}
+
+func (s *PGStore) UpdateClaudeSession(ctx context.Context, id string, title, model, thinkingEffort *string, now time.Time) (*protocol.ClaudeSessionSummaryDTO, error) {
+	sets := []string{"updated_at = $2"}
+	args := []any{id, now.UTC()}
+	idx := 3
+	if title != nil {
+		sets = append(sets, fmt.Sprintf("title = $%d", idx))
+		args = append(args, strings.TrimSpace(*title))
+		idx++
+	}
+	if model != nil {
+		sets = append(sets, fmt.Sprintf("model = $%d", idx))
+		args = append(args, strings.TrimSpace(*model))
+		idx++
+	}
+	if thinkingEffort != nil {
+		sets = append(sets, fmt.Sprintf("thinking_effort = $%d", idx))
+		args = append(args, strings.TrimSpace(*thinkingEffort))
+		idx++
+	}
+	tag, err := s.pool.Exec(ctx, fmt.Sprintf(`UPDATE claude_sessions SET %s WHERE id = $1`, strings.Join(sets, ", ")), args...)
+	if err != nil {
+		return nil, fmt.Errorf("update claude session %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	detail, err := s.GetClaudeSessionDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &detail.ClaudeSessionSummaryDTO, nil
+}
+
+func (s *PGStore) UpdateClaudeSessionCLIState(ctx context.Context, id, cliSessionID string, lastContextTokens int64, now time.Time) error {
+	cid := strings.TrimSpace(cliSessionID)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE claude_sessions
+		SET cli_session_id = CASE WHEN $2 <> '' THEN $2 ELSE cli_session_id END,
+		    last_context_tokens = CASE WHEN $3 > 0 THEN $3 ELSE last_context_tokens END,
+		    updated_at = $4
+		WHERE id = $1
+	`, id, cid, lastContextTokens, now.UTC())
+	if err != nil {
+		return fmt.Errorf("update claude session cli state %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *PGStore) AddClaudeSessionUsage(ctx context.Context, id string, inputTokens, outputTokens int64, toolCallDelta int, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE claude_sessions
+		SET total_input_tokens = total_input_tokens + $2,
+		    total_output_tokens = total_output_tokens + $3,
+		    tool_call_count = tool_call_count + $4,
+		    updated_at = $5
+		WHERE id = $1
+	`, id, inputTokens, outputTokens, toolCallDelta, now.UTC())
+	if err != nil {
+		return fmt.Errorf("add claude session usage %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *PGStore) DeleteClaudeSession(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM claude_sessions WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete claude session %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PGStore) CleanupClaudeSessions(ctx context.Context, req protocol.CleanupClaudeSessionsRequest, now time.Time) ([]DeletedClaudeSession, error) {
+	// SECURITY INVARIANT: NEVER touch audit_logs! Only delete matching rows from claude_sessions
+	// (ON DELETE CASCADE cleans up claude_messages and claude_approvals).
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	switch strings.TrimSpace(req.Mode) {
+	case "ids":
+		if len(req.SessionIDs) == 0 {
+			return []DeletedClaudeSession{}, nil
+		}
+		rows, err = s.pool.Query(ctx, `DELETE FROM claude_sessions WHERE id = ANY($1::text[]) RETURNING id, COALESCE(cli_session_id, '')`, req.SessionIDs)
+	case "older_than_days":
+		days := req.OlderThanDays
+		if days < 1 {
+			days = 7
+		}
+		cutoff := now.UTC().Add(-time.Duration(days) * 24 * time.Hour)
+		rows, err = s.pool.Query(ctx, `DELETE FROM claude_sessions WHERE updated_at < $1 RETURNING id, COALESCE(cli_session_id, '')`, cutoff)
+	case "host":
+		hid := strings.TrimSpace(req.HostID)
+		if hid == "" {
+			return nil, fmt.Errorf("%w: hostId is required for host cleanup", ErrInvalidTarget)
+		}
+		rows, err = s.pool.Query(ctx, `DELETE FROM claude_sessions WHERE scope_type = 'host' AND scope_target_id = $1 RETURNING id, COALESCE(cli_session_id, '')`, hid)
+	case "all":
+		rows, err = s.pool.Query(ctx, `DELETE FROM claude_sessions RETURNING id, COALESCE(cli_session_id, '')`)
+	default:
+		return nil, fmt.Errorf("%w: unsupported cleanup mode %q", ErrInvalidTarget, req.Mode)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cleanup claude sessions (mode=%s): %w", req.Mode, err)
+	}
+	defer rows.Close()
+
+	deleted := []DeletedClaudeSession{}
+	for rows.Next() {
+		var item DeletedClaudeSession
+		if scanErr := rows.Scan(&item.ID, &item.CLISessionID); scanErr != nil {
+			return nil, fmt.Errorf("scan deleted session id: %w", scanErr)
+		}
+		deleted = append(deleted, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return deleted, nil
+}
+
+func (s *PGStore) CreateClaudeMessage(ctx context.Context, msg protocol.ClaudeMessageDTO, now time.Time) (*protocol.ClaudeMessageDTO, error) {
+	if msg.ToolCalls == nil {
+		msg.ToolCalls = []protocol.ClaudeToolCallRecord{}
+	}
+	tcBytes, err := json.Marshal(msg.ToolCalls)
+	if err != nil {
+		return nil, fmt.Errorf("marshal claude tool_calls_json: %w", err)
+	}
+	ts := now.UTC()
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO claude_messages (
+			id, session_id, role, content, thinking_text, tool_calls_json,
+			status, error_message, model, thinking_effort,
+			input_tokens, output_tokens, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13)
+	`,
+		msg.ID, msg.SessionID, msg.Role, msg.Content, msg.ThinkingText, string(tcBytes),
+		msg.Status, msg.ErrorMessage, msg.Model, msg.ThinkingEffort,
+		msg.InputTokens, msg.OutputTokens, ts,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create claude message: %w", err)
+	}
+	_, _ = s.pool.Exec(ctx, `UPDATE claude_sessions SET updated_at = $2 WHERE id = $1`, msg.SessionID, ts)
+	msg.CreatedAt = ts.Format(time.RFC3339)
+	return &msg, nil
+}
+
+func (s *PGStore) UpdateClaudeMessage(ctx context.Context, msg protocol.ClaudeMessageDTO) error {
+	if msg.ToolCalls == nil {
+		msg.ToolCalls = []protocol.ClaudeToolCallRecord{}
+	}
+	tcBytes, err := json.Marshal(msg.ToolCalls)
+	if err != nil {
+		return fmt.Errorf("marshal claude tool_calls_json: %w", err)
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE claude_messages
+		SET content = $2,
+		    thinking_text = $3,
+		    tool_calls_json = $4::jsonb,
+		    status = $5,
+		    error_message = $6,
+		    model = $7,
+		    thinking_effort = $8,
+		    input_tokens = $9,
+		    output_tokens = $10
+		WHERE id = $1
+	`,
+		msg.ID, msg.Content, msg.ThinkingText, string(tcBytes),
+		msg.Status, msg.ErrorMessage, msg.Model, msg.ThinkingEffort,
+		msg.InputTokens, msg.OutputTokens,
+	)
+	if err != nil {
+		return fmt.Errorf("update claude message %s: %w", msg.ID, err)
+	}
+	return nil
+}
+
+func (s *PGStore) CreateClaudeApproval(ctx context.Context, appr protocol.ClaudeApprovalDTO, now time.Time) (*protocol.ClaudeApprovalDTO, error) {
+	ts := now.UTC()
+	argsJSON := strings.TrimSpace(appr.ArgsJSON)
+	if argsJSON == "" || !json.Valid([]byte(argsJSON)) {
+		argsJSON = "{}"
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO claude_approvals (
+			id, session_id, message_id, tool_call_id, host_id, host_name,
+			tool_name, summary, args_json, diff_before, diff_after,
+			status, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13)
+	`,
+		appr.ID, appr.SessionID, appr.MessageID, appr.ToolCallID, appr.HostID, appr.HostName,
+		appr.ToolName, appr.Summary, argsJSON, appr.DiffBefore, appr.DiffAfter,
+		appr.Status, ts,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create claude approval: %w", err)
+	}
+	appr.ArgsJSON = argsJSON
+	appr.CreatedAt = ts.Format(time.RFC3339)
+	return &appr, nil
+}
+
+func (s *PGStore) GetClaudeApproval(ctx context.Context, id string) (*protocol.ClaudeApprovalDTO, error) {
+	var (
+		a         protocol.ClaudeApprovalDTO
+		argsRaw   []byte
+		createdAt time.Time
+		decidedAt *time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, session_id, message_id, tool_call_id, host_id, host_name,
+		       tool_name, summary, args_json, diff_before, diff_after,
+		       status, created_at, decided_at
+		FROM claude_approvals
+		WHERE id = $1
+	`, id).Scan(
+		&a.ID, &a.SessionID, &a.MessageID, &a.ToolCallID, &a.HostID, &a.HostName,
+		&a.ToolName, &a.Summary, &argsRaw, &a.DiffBefore, &a.DiffAfter,
+		&a.Status, &createdAt, &decidedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get claude approval %s: %w", id, err)
+	}
+	a.ArgsJSON = string(argsRaw)
+	a.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+	a.DecidedAt = formatTimestamp(decidedAt)
+	return &a, nil
+}
+
+func (s *PGStore) DecideClaudeApproval(ctx context.Context, id, status string, now time.Time) (*protocol.ClaudeApprovalDTO, error) {
+	ts := now.UTC()
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE claude_approvals
+		SET status = $2, decided_at = $3
+		WHERE id = $1 AND status = 'pending'
+	`, id, status, ts)
+	if err != nil {
+		return nil, fmt.Errorf("decide claude approval %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		existing, getErr := s.GetClaudeApproval(ctx, id)
+		if getErr != nil {
+			return nil, getErr
+		}
+		return existing, nil
+	}
+	return s.GetClaudeApproval(ctx, id)
+}
+
+func (s *PGStore) ReconcileOrphanedClaudeRuns(ctx context.Context, now time.Time) (int, int, error) {
+	ts := now.UTC()
+	msgTag, err := s.pool.Exec(ctx, `
+		UPDATE claude_messages
+		SET status = 'error',
+		    error_message = CASE WHEN error_message = '' THEN '控制面重启，流式会话已中断' ELSE error_message END
+		WHERE status = 'streaming'
+	`)
+	if err != nil {
+		return 0, 0, fmt.Errorf("reconcile orphaned streaming claude messages: %w", err)
+	}
+	apprTag, err := s.pool.Exec(ctx, `
+		UPDATE claude_approvals
+		SET status = 'expired',
+		    decided_at = $1
+		WHERE status = 'pending'
+	`, ts)
+	if err != nil {
+		return int(msgTag.RowsAffected()), 0, fmt.Errorf("reconcile orphaned pending claude approvals: %w", err)
+	}
+	return int(msgTag.RowsAffected()), int(apprTag.RowsAffected()), nil
 }

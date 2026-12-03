@@ -35,6 +35,7 @@ import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button, Input } from '@/components/ui'
+import ClaudeHostPolicyCard from '@/components/claude/ClaudeHostPolicyCard.vue'
 import { formatFullLocalTime, formatTimeShort } from './hostFormat'
 
 const props = defineProps<{
@@ -833,7 +834,10 @@ function goBtPanelTab() {
       </div>
     </InkCard>
 
-    <!-- 4. 宝塔面板接入（仅当 bt-panel 插件启用时展示，按主机独立配置） -->
+    <!-- 4. Claude AI 主机授权与临时调试策略 -->
+    <ClaudeHostPolicyCard :host-id="host.id" :host-name="host.name" />
+
+    <!-- 5. 宝塔面板接入（仅当 bt-panel 插件启用时展示，按主机独立配置） -->
     <InkCard
       v-if="btEnabled"
       :seed="`host-settings-bt-${host.id}`"

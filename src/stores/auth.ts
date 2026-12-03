@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { ApiError, ohpApi } from '@/lib/api'
+import { registerUnauthorizedHandler } from '@/lib/http'
 import { useOpsStore } from './ops'
 
 const checked = ref<boolean>(false)
@@ -94,6 +95,8 @@ function markUnauthorized(): void {
 function clearError(): void {
   error.value = null
 }
+
+registerUnauthorizedHandler(markUnauthorized)
 
 export function useAuthStore() {
   return {

@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   CloudDownload,
-  KeyRound,
   Lock,
   Pencil,
   PlugZap,
@@ -20,7 +19,6 @@ import type {
   DNSProviderKind,
   DNSProviderTestItem,
   PluginId,
-  PluginSettingsDTO,
   TestDNSProvidersRequest,
 } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
@@ -36,24 +34,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [open: boolean]
-  saved: [dto: PluginSettingsDTO]
 }>()
 
 const opsStore = useOpsStore()
 const hasPendingConfirm = computed(() => opsStore.pendingAction.value !== null)
-
-// Shared / Claude state
-const loading = ref(false)
-const saving = ref(false)
-const loadError = ref<string | null>(null)
-const saveError = ref<string | null>(null)
-const settings = ref<PluginSettingsDTO | null>(null)
-
-// Claude fields
-const claudeBaseUrl = ref('')
-const claudeModel = ref('')
-const claudeApiKey = ref('')
-const clearClaudeApiKey = ref(false)
 
 // Domains Multi-Account state
 const dnsAccounts = computed(() => opsStore.dnsAccounts.value)
@@ -88,9 +72,6 @@ const title = computed(() =>
 )
 
 const description = computed(() => {
-  if (props.pluginId === 'claude') {
-    return '配置排查助手的模型地址与 API Key。'
-  }
   if (props.pluginId === 'domains') {
     return '支持同时接入多个 Cloudflare 与阿里云账号，保存后自动同步域名与解析。'
   }
@@ -100,13 +81,6 @@ const description = computed(() => {
 function handleSheetOpenChange(next: boolean) {
   if (!next && hasPendingConfirm.value) return
   emit('update:open', next)
-}
-
-function resetClaudeDraftFromDto(dto: PluginSettingsDTO) {
-  claudeBaseUrl.value = dto.config.apiBaseUrl ?? ''
-  claudeModel.value = dto.config.model ?? ''
-  claudeApiKey.value = ''
-  clearClaudeApiKey.value = false
 }
 
 function closeAccountForm() {
@@ -147,21 +121,6 @@ function openEditAccountForm(acct: DNSProviderAccountDTO) {
   formTestError.value = null
 }
 
-async function loadClaudeSettings(id: PluginId) {
-  loading.value = true
-  loadError.value = null
-  saveError.value = null
-  try {
-    const dto = await opsStore.getPluginSettings(id)
-    settings.value = dto
-    resetClaudeDraftFromDto(dto)
-  } catch (err) {
-    loadError.value = err instanceof Error ? err.message : '加载配置失败'
-  } finally {
-    loading.value = false
-  }
-}
-
 async function loadDomainAccounts() {
   loadingAccounts.value = true
   accountsLoadError.value = null
@@ -186,44 +145,10 @@ watch(
     if (!isOpen || !pid) return
     if (pid === 'domains') {
       void loadDomainAccounts()
-    } else {
-      void loadClaudeSettings(pid)
     }
   },
   { immediate: true },
 )
-
-async function handleSaveClaude() {
-  if (!props.pluginId) return
-  saveError.value = null
-  saving.value = true
-  try {
-    const config: Record<string, string> = {
-      apiBaseUrl: claudeBaseUrl.value.trim(),
-      model: claudeModel.value.trim(),
-    }
-    const secrets: Record<string, string> = {}
-    const clearSecrets: string[] = []
-    if (clearClaudeApiKey.value) {
-      clearSecrets.push('apiKey')
-    } else if (claudeApiKey.value.trim()) {
-      secrets.apiKey = claudeApiKey.value.trim()
-    }
-
-    const updated = await opsStore.savePluginSettings(props.pluginId, {
-      config,
-      secrets,
-      clearSecrets,
-    })
-    settings.value = updated
-    resetClaudeDraftFromDto(updated)
-    emit('saved', updated)
-  } catch (err) {
-    saveError.value = err instanceof Error ? err.message : '保存配置失败'
-  } finally {
-    saving.value = false
-  }
-}
 
 async function handleTestFormDraft() {
   if (formTesting.value) return
@@ -411,98 +336,8 @@ function providerPillClass(provider: DNSProviderKind): string {
         <span>密钥加密存储，留空保持不变，停用插件不删配置。</span>
       </div>
 
-      <!-- ==================== Claude Settings ==================== -->
-      <template v-if="pluginId === 'claude'">
-        <div v-if="loading && !settings" class="flex items-center gap-2 py-4 text-ink-muted">
-          <RefreshCw class="h-3.5 w-3.5 animate-spin" />
-          <span>加载配置中…</span>
-        </div>
-
-        <div
-          v-else-if="loadError"
-          class="flex items-start gap-2 rounded-md border border-[var(--ll-danger-border)] bg-status-danger-bg px-3 py-2 text-status-danger"
-        >
-          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{{ loadError }}</span>
-        </div>
-
-        <form v-else class="space-y-3.5" @submit.prevent="handleSaveClaude">
-          <label class="block space-y-1">
-            <span class="font-medium text-ink">API Base URL</span>
-            <Input
-              v-model="claudeBaseUrl"
-              size="sm"
-              mono
-              placeholder="https://api.anthropic.com"
-            />
-          </label>
-
-          <label class="block space-y-1">
-            <span class="font-medium text-ink">模型名称</span>
-            <Input
-              v-model="claudeModel"
-              size="sm"
-              mono
-              placeholder="claude-sonnet-4-20250514"
-            />
-          </label>
-
-          <div class="space-y-1.5 rounded-md border border-border bg-card p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="inline-flex items-center gap-1 font-medium text-ink">
-                <KeyRound class="h-3.5 w-3.5 text-ink-muted" />
-                API Key
-              </span>
-              <Badge
-                v-if="settings?.secretsMasked?.apiKey && !clearClaudeApiKey"
-                variant="secondary"
-                size="xs"
-                mono
-              >
-                已保存 {{ settings.secretsMasked.apiKey }}
-              </Badge>
-              <Badge v-else-if="clearClaudeApiKey" variant="warn" size="xs">
-                保存后清除
-              </Badge>
-            </div>
-            <Input
-              v-model="claudeApiKey"
-              type="password"
-              size="sm"
-              mono
-              :disabled="clearClaudeApiKey"
-              :placeholder="settings?.secretsMasked?.apiKey ? '留空保持不变' : '输入 API Key'"
-            />
-            <button
-              v-if="settings?.secretsMasked?.apiKey"
-              type="button"
-              class="inline-flex cursor-pointer items-center gap-1 text-[11px] text-ink-muted hover:text-status-danger"
-              @click="clearClaudeApiKey = !clearClaudeApiKey"
-            >
-              <Trash2 class="h-3 w-3" />
-              <span>{{ clearClaudeApiKey ? '撤销清除' : '清除已保存密钥' }}</span>
-            </button>
-          </div>
-
-          <p v-if="saveError" class="text-xs text-status-danger">{{ saveError }}</p>
-
-          <div class="flex items-center justify-between gap-2 border-t border-border pt-3">
-            <span v-if="settings?.updatedAt" class="font-mono-num text-[11px] text-ink-muted">
-              更新于 {{ formatTimeShort(settings.updatedAt) }}
-            </span>
-            <span v-else class="text-[11px] text-ink-faint">未保存</span>
-
-            <Button type="submit" size="sm" :disabled="saving">
-              <RefreshCw v-if="saving" class="h-3.5 w-3.5 animate-spin" />
-              <Save v-else class="h-3.5 w-3.5" />
-              <span>{{ saving ? '保存中…' : '保存配置' }}</span>
-            </Button>
-          </div>
-        </form>
-      </template>
-
       <!-- ==================== Domains Multi-Account Manager ==================== -->
-      <template v-else-if="pluginId === 'domains'">
+      <template v-if="pluginId === 'domains'">
         <!-- Header Bar -->
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="font-mono-num text-xs font-medium text-ink-2">

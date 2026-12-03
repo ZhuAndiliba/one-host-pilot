@@ -18,6 +18,36 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	if len(files) == 0 || files[0] != "001_init.sql" {
 		t.Fatalf("expected 001_init.sql first, got %v", files)
 	}
+	found012 := false
+	found013 := false
+	found014 := false
+	found015 := false
+	for _, f := range files {
+		if f == "012_claude_full_access.sql" {
+			found012 = true
+		}
+		if f == "013_claude_legacy_migrated.sql" {
+			found013 = true
+		}
+		if f == "014_claude_four_tiers.sql" {
+			found014 = true
+		}
+		if f == "015_claude_cli_runtime.sql" {
+			found015 = true
+		}
+	}
+	if !found012 {
+		t.Fatalf("expected 012_claude_full_access.sql in migrations, got %v", files)
+	}
+	if !found013 {
+		t.Fatalf("expected 013_claude_legacy_migrated.sql in migrations, got %v", files)
+	}
+	if !found014 {
+		t.Fatalf("expected 014_claude_four_tiers.sql in migrations, got %v", files)
+	}
+	if !found015 {
+		t.Fatalf("expected 015_claude_cli_runtime.sql in migrations, got %v", files)
+	}
 
 	raw, err := fs.ReadFile(migrations.FS, "001_init.sql")
 	if err != nil {
@@ -149,5 +179,136 @@ func TestMigrateLiveDatabase(t *testing.T) {
 	if !pluginSettingsExists || !hostSSHExists || !credLabelExists {
 		t.Fatalf("expected Phase 9 tables/columns, got plugin_settings=%v host_ssh_configs=%v label=%v",
 			pluginSettingsExists, hostSSHExists, credLabelExists)
+	}
+
+	var claudeConfigExists, claudePoliciesExists, claudeApprovalsExists, claudeDefaultRowExists bool
+	err = pool.QueryRow(ctx, `
+		SELECT
+			to_regclass('public.claude_config') IS NOT NULL,
+			to_regclass('public.claude_host_policies') IS NOT NULL,
+			to_regclass('public.claude_approvals') IS NOT NULL,
+			EXISTS (SELECT 1 FROM claude_config WHERE id = 'default')
+	`).Scan(&claudeConfigExists, &claudePoliciesExists, &claudeApprovalsExists, &claudeDefaultRowExists)
+	if err != nil {
+		t.Fatalf("check Claude core schema: %v", err)
+	}
+	if !claudeConfigExists || !claudePoliciesExists || !claudeApprovalsExists || !claudeDefaultRowExists {
+		t.Fatalf("expected Claude core tables/seed, got config=%v policies=%v approvals=%v defaultRow=%v",
+			claudeConfigExists, claudePoliciesExists, claudeApprovalsExists, claudeDefaultRowExists)
+	}
+
+	// Verify 014_claude_four_tiers.sql is applied, permits 'full_access', and rejects
+	// both 'auto_fix' and invalid tiers, rolling back inside a transaction so zero synthetic rows leak.
+	var migration014Applied bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '014_claude_four_tiers.sql')
+	`).Scan(&migration014Applied); err != nil {
+		t.Fatalf("check 014_claude_four_tiers migration: %v", err)
+	}
+	if !migration014Applied {
+		t.Fatal("expected 014_claude_four_tiers.sql to be recorded in schema_migrations")
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx for four_tiers check: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	const testHostID = "test-db-full-access-check"
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO hosts (id, name, hostname, probe_status)
+		VALUES ($1, 'Test Full Access Host', $1, 'online')
+	`, testHostID); err != nil {
+		t.Fatalf("insert synthetic host: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO claude_host_policies (host_id, permission_tier)
+		VALUES ($1, 'full_access')
+	`, testHostID); err != nil {
+		t.Fatalf("expected claude_host_policies to accept 'full_access', got: %v", err)
+	}
+
+	var storedTier string
+	if err := tx.QueryRow(ctx, `
+		SELECT permission_tier FROM claude_host_policies WHERE host_id = $1
+	`, testHostID).Scan(&storedTier); err != nil {
+		t.Fatalf("query stored permission_tier: %v", err)
+	}
+	if storedTier != "full_access" {
+		t.Fatalf("expected stored permission_tier='full_access', got %q", storedTier)
+	}
+
+	for _, rejectedTier := range []string{"auto_fix", "invalid_tier"} {
+		if _, err := tx.Exec(ctx, `SAVEPOINT rejected_tier_check`); err != nil {
+			t.Fatalf("savepoint (%s): %v", rejectedTier, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE claude_host_policies SET permission_tier = $1 WHERE host_id = $2
+		`, rejectedTier, testHostID); err == nil {
+			t.Fatalf("expected claude_host_policies CHECK constraint to reject %q", rejectedTier)
+		}
+		if _, err := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT rejected_tier_check`); err != nil {
+			t.Fatalf("rollback to savepoint (%s): %v", rejectedTier, err)
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback tx: %v", err)
+	}
+
+	// Verify 013_claude_legacy_migrated.sql is applied and claude_config.legacy_migrated exists.
+	var migration013Applied, legacyMigratedColExists bool
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '013_claude_legacy_migrated.sql'),
+			EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='claude_config' AND column_name='legacy_migrated' AND data_type='boolean')
+	`).Scan(&migration013Applied, &legacyMigratedColExists)
+	if err != nil {
+		t.Fatalf("check 013_claude_legacy_migrated schema: %v", err)
+	}
+	if !migration013Applied || !legacyMigratedColExists {
+		t.Fatalf("expected 013_claude_legacy_migrated.sql applied and claude_config.legacy_migrated boolean column, got applied=%v colExists=%v",
+			migration013Applied, legacyMigratedColExists)
+	}
+
+	// Verify 015_claude_cli_runtime.sql is applied and its 3 columns exist with CHECK constraint.
+	var migration015Applied, runtimeModeCol, cliSessionIDCol, lastContextTokensCol bool
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '015_claude_cli_runtime.sql'),
+			EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='claude_config' AND column_name='runtime_mode' AND data_type='text'),
+			EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='claude_sessions' AND column_name='cli_session_id' AND data_type='text'),
+			EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='claude_sessions' AND column_name='last_context_tokens' AND data_type='bigint')
+	`).Scan(&migration015Applied, &runtimeModeCol, &cliSessionIDCol, &lastContextTokensCol)
+	if err != nil {
+		t.Fatalf("check 015_claude_cli_runtime schema: %v", err)
+	}
+	if !migration015Applied || !runtimeModeCol || !cliSessionIDCol || !lastContextTokensCol {
+		t.Fatalf("expected 015_claude_cli_runtime.sql and 3 columns, got applied=%v runtime_mode=%v cli_session_id=%v last_context_tokens=%v",
+			migration015Applied, runtimeModeCol, cliSessionIDCol, lastContextTokensCol)
+	}
+
+	tx015, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx for 015 runtime_mode check: %v", err)
+	}
+	defer func() { _ = tx015.Rollback(ctx) }()
+	if _, err := tx015.Exec(ctx, `UPDATE claude_config SET runtime_mode = 'direct-api' WHERE id = 'default'`); err != nil {
+		t.Fatalf("expected runtime_mode='direct-api' to succeed, got: %v", err)
+	}
+	if _, err := tx015.Exec(ctx, `UPDATE claude_config SET runtime_mode = 'claude-code' WHERE id = 'default'`); err != nil {
+		t.Fatalf("expected runtime_mode='claude-code' to succeed, got: %v", err)
+	}
+	if _, err := tx015.Exec(ctx, `SAVEPOINT invalid_runtime_mode`); err != nil {
+		t.Fatalf("savepoint invalid_runtime_mode: %v", err)
+	}
+	if _, err := tx015.Exec(ctx, `UPDATE claude_config SET runtime_mode = 'invalid-mode' WHERE id = 'default'`); err == nil {
+		t.Fatal("expected claude_config runtime_mode CHECK constraint to reject 'invalid-mode'")
+	}
+	if _, err := tx015.Exec(ctx, `ROLLBACK TO SAVEPOINT invalid_runtime_mode`); err != nil {
+		t.Fatalf("rollback savepoint invalid_runtime_mode: %v", err)
+	}
+	if err := tx015.Rollback(ctx); err != nil {
+		t.Fatalf("rollback tx015: %v", err)
 	}
 }

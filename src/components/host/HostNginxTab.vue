@@ -9,8 +9,10 @@ import {
   Globe,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
 } from 'lucide-vue-next'
 import type { CollectorState, NginxSite, ServerNode } from '@/types/domain'
+import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
@@ -30,7 +32,21 @@ const isCollectorDegraded = computed(
 
 const router = useRouter()
 const opsStore = useOpsStore()
+const claudeStore = useClaudeStore()
 const expandedIds = ref<Set<string>>(new Set())
+
+function diagnoseSite(site: NginxSite) {
+  claudeStore.askWithScope(
+    {
+      type: 'host',
+      targetId: props.host.id,
+      label: props.host.name,
+      sublabel: `Nginx · ${site.name}`,
+      routePath: `/hosts/${props.host.id}?tab=nginx&focus=${encodeURIComponent(site.id)}`,
+    },
+    `请排查主机「${props.host.name}」(${props.host.id}) 上的 Nginx 站点 ${site.name}（状态：${site.status}，上游/根目录：${site.rootOrUpstream || '—'}，HTTP 检查：${site.httpCheckCode ?? '未探测'}，配置路径：${site.configPath || '—'}）。请检查 Nginx 配置测试结果与上游连通情况并给出建议。`,
+  )
+}
 
 watch(
   () => props.focusId,
@@ -244,15 +260,28 @@ function serviceLabel(serviceId: string | undefined): string {
                 </td>
 
                 <td class="whitespace-nowrap py-2 pl-2 pr-3 text-right">
-                  <Badge
-                    v-if="site.httpCheckCode !== null && site.httpCheckCode !== undefined"
-                    :variant="httpVariant(site.httpCheckCode)"
-                    size="xs"
-                    mono
-                  >
-                    HTTP {{ site.httpCheckCode }}
-                  </Badge>
-                  <span v-else class="text-[11px] text-ink-faint">未探测</span>
+                  <div class="inline-flex items-center justify-end gap-1.5">
+                    <Badge
+                      v-if="site.httpCheckCode !== null && site.httpCheckCode !== undefined"
+                      :variant="httpVariant(site.httpCheckCode)"
+                      size="xs"
+                      mono
+                    >
+                      HTTP {{ site.httpCheckCode }}
+                    </Badge>
+                    <span v-else class="text-[11px] text-ink-faint">未探测</span>
+                    <Button
+                      v-if="site.status === 'error' || site.status === 'warn'"
+                      size="xs"
+                      variant="ghost"
+                      class="h-6 px-1.5 text-[11px] text-marker hover:bg-marker/10 hover:text-marker"
+                      :title="`让 Claude AI 排查站点 ${site.name}`"
+                      aria-label="AI 诊断站点"
+                      @click.stop="diagnoseSite(site)"
+                    >
+                      <Sparkles class="h-3 w-3" />
+                    </Button>
+                  </div>
                 </td>
               </tr>
 
@@ -275,6 +304,15 @@ function serviceLabel(serviceId: string | undefined): string {
                       </div>
 
                       <div class="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          class="h-6 px-2 text-[11px]"
+                          @click="diagnoseSite(site)"
+                        >
+                          <Sparkles class="h-3 w-3 text-marker" />
+                          <span>AI 诊断</span>
+                        </Button>
                         <Button
                           v-for="epId in site.linkedEndpointIds"
                           :key="epId"

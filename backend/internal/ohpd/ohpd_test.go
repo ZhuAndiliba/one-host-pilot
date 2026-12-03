@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -1352,5 +1353,164 @@ func TestBtFirewallRemarkCache_NegativeBackoffAndInFlightGuard(t *testing.T) {
 	doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/"+reg.HostID+"/detail", nil, nil)
 	if hits != hitsBeforeErrorPoll {
 		t.Fatalf("expected ZERO background Baota calls when binding LastStatus=='error', got +%d", hits-hitsBeforeErrorPoll)
+	}
+}
+
+func TestOrphanedAnomalyResolution_UpholdsAllThreeSemanticIronRules(t *testing.T) {
+	store := NewMemStore()
+	cfg := DefaultConfig()
+	cfg.StaleThreshold = 60 * time.Second
+	cfg.DisconnectThreshold = 120 * time.Second
+	srv := NewServer(cfg, store)
+
+	clock := time.Date(2026, 12, 3, 8, 30, 0, 0, time.UTC)
+	srv.SetClock(func() time.Time { return clock })
+
+	regRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/register", protocol.RegisterHostRequest{
+		ID: "host-orphan-test", Name: "Orphan Test Host", IP: "10.0.0.55",
+	}, nil)
+	var reg protocol.RegisterHostResponse
+	_ = json.Unmarshal(regRec.Body.Bytes(), &reg)
+
+	getAnomalies := func() []protocol.HostAnomaly {
+		t.Helper()
+		rec := doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/"+reg.HostID, nil, nil)
+		var node protocol.ServerNode
+		_ = json.Unmarshal(rec.Body.Bytes(), &node)
+		return node.Anomalies
+	}
+
+	// 1. Report an exited temp Docker Compose container (8f030bbcb31a_ohp-web) + a healthy container.
+	rep1 := protocol.ProbeReport{
+		HostID:        reg.HostID,
+		CredentialID:  reg.CredentialID,
+		ProbeVersion:  "0.3.2",
+		Seq:           1,
+		CollectedAt:   clock,
+		PayloadDigest: "sha256:orphan-1",
+		Inventory: &protocol.ProbeInventory{
+			DockerContainers: []protocol.ProbeDockerContainer{
+				{ID: "8f030bbcb31a", Name: "8f030bbcb31a_ohp-web", Image: "ohp-web:local", State: "exited"},
+				{ID: "alive1", Name: "ohp-web", Image: "ohp-web:local", State: "running"},
+			},
+			CollectorStatuses: map[string]protocol.CollectorState{
+				"docker": {Status: protocol.CollectorStatusOK},
+			},
+		},
+	}
+	if rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", rep1, probeHeaders(reg)); rec.Code != http.StatusOK {
+		t.Fatalf("rep1 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if anoms := getAnomalies(); len(anoms) != 1 || anoms[0].TargetObjectID != "8f030bbcb31a_ohp-web" {
+		t.Fatalf("expected 1 exited container anomaly, got %+v", anoms)
+	}
+
+	// 2. Iron Rule #1 (缺测 ≠ 恢复): container absent when docker collector status is "error", "restricted", or omitted -> MUST preserve anomaly!
+	for i, cs := range []map[string]protocol.CollectorState{
+		{"docker": {Status: protocol.CollectorStatusError, Reason: "proxy unreachable"}},
+		{"docker": {Status: protocol.CollectorStatusRestricted, Reason: "permission_denied"}},
+		nil,
+	} {
+		clock = clock.Add(15 * time.Second)
+		repDegraded := protocol.ProbeReport{
+			HostID:        reg.HostID,
+			CredentialID:  reg.CredentialID,
+			ProbeVersion:  "0.3.2",
+			Seq:           int64(2 + i),
+			CollectedAt:   clock,
+			PayloadDigest: fmt.Sprintf("sha256:orphan-degraded-%d", i),
+			Inventory: &protocol.ProbeInventory{
+				DockerContainers:  []protocol.ProbeDockerContainer{{ID: "alive1", Name: "ohp-web", State: "running"}},
+				CollectorStatuses: cs,
+			},
+		}
+		_ = doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", repDegraded, probeHeaders(reg))
+		if anoms := getAnomalies(); len(anoms) != 1 {
+			t.Fatalf("case %d: degraded/omitted docker collector MUST NOT auto-clear anomaly, got %+v", i, anoms)
+		}
+	}
+
+	// 3. Iron Rule #2 (重复旧样本 ≠ 新采样): repeated payload_digest past staleThreshold -> MUST NOT resolve!
+	clock = clock.Add(90 * time.Second)
+	repRepeated := protocol.ProbeReport{
+		HostID:        reg.HostID,
+		CredentialID:  reg.CredentialID,
+		ProbeVersion:  "0.3.2",
+		Seq:           5,
+		CollectedAt:   clock,
+		PayloadDigest: "sha256:orphan-degraded-2", // same digest as previous report -> stale / isRepeated=true!
+		Inventory: &protocol.ProbeInventory{
+			DockerContainers: []protocol.ProbeDockerContainer{{ID: "alive1", Name: "ohp-web", State: "running"}},
+			CollectorStatuses: map[string]protocol.CollectorState{
+				"docker": {Status: protocol.CollectorStatusOK},
+			},
+		},
+	}
+	repRepRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", repRepeated, probeHeaders(reg))
+	var repRepResp protocol.ProbeReportResponse
+	_ = json.Unmarshal(repRepRec.Body.Bytes(), &repRepResp)
+	if repRepResp.ProbeStatus != protocol.ProbeStatusStale {
+		t.Fatalf("expected stale probe status on repeated digest, got %s", repRepResp.ProbeStatus)
+	}
+	if anoms := getAnomalies(); len(anoms) != 1 {
+		t.Fatalf("repeated/stale sample MUST NOT resolve orphaned anomaly, got %+v", anoms)
+	}
+
+	// 4. Iron Rule #3 (断联 ≠ 故障恢复): disconnect sweep -> MUST preserve anomaly!
+	clock = clock.Add(150 * time.Second)
+	if _, err := srv.SweepNow(context.Background()); err != nil {
+		t.Fatalf("SweepNow: %v", err)
+	}
+	if anoms := getAnomalies(); len(anoms) != 1 || !anoms[0].PersistedBeforeDisconnect {
+		t.Fatalf("disconnect sweep MUST preserve anomaly with persistedBeforeDisconnect=true, got %+v", anoms)
+	}
+
+	// 5. Fresh (!isRepeated) report with collector_status.docker.status == "ok" and 8f030bbcb31a_ohp-web absent -> AUTO-RESOLVES!
+	clock = clock.Add(15 * time.Second)
+	repFresh := protocol.ProbeReport{
+		HostID:        reg.HostID,
+		CredentialID:  reg.CredentialID,
+		ProbeVersion:  "0.3.2",
+		Seq:           6,
+		CollectedAt:   clock,
+		PayloadDigest: "sha256:orphan-fresh-clean",
+		Inventory: &protocol.ProbeInventory{
+			DockerContainers: []protocol.ProbeDockerContainer{
+				{ID: "alive1", Name: "ohp-web", Image: "ohp-web:local", State: "running"},
+			},
+			CollectorStatuses: map[string]protocol.CollectorState{
+				"docker": {Status: protocol.CollectorStatusOK},
+			},
+		},
+	}
+	if rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", repFresh, probeHeaders(reg)); rec.Code != http.StatusOK {
+		t.Fatalf("repFresh failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if anoms := getAnomalies(); len(anoms) != 0 {
+		t.Fatalf("expected deleted container anomaly auto-resolved on fresh authoritative ok report, got %+v", anoms)
+	}
+
+	// 6. Empty non-nil DockerContainers slice ([]ProbeDockerContainer{}) with docker status == "ok" ALSO resolves all orphaned docker anomalies!
+	clock = clock.Add(15 * time.Second)
+	_ = doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", protocol.ProbeReport{
+		HostID: reg.HostID, CredentialID: reg.CredentialID, ProbeVersion: "0.3.2", Seq: 7, CollectedAt: clock, PayloadDigest: "sha256:orphan-exited-2",
+		Inventory: &protocol.ProbeInventory{
+			DockerContainers:  []protocol.ProbeDockerContainer{{ID: "tmp2", Name: "temp_dead_ctr", State: "dead"}},
+			CollectorStatuses: map[string]protocol.CollectorState{"docker": {Status: protocol.CollectorStatusOK}},
+		},
+	}, probeHeaders(reg))
+	if anoms := getAnomalies(); len(anoms) != 1 {
+		t.Fatalf("expected 1 dead container anomaly, got %+v", anoms)
+	}
+	clock = clock.Add(15 * time.Second)
+	_ = doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", protocol.ProbeReport{
+		HostID: reg.HostID, CredentialID: reg.CredentialID, ProbeVersion: "0.3.2", Seq: 8, CollectedAt: clock, PayloadDigest: "sha256:orphan-zero-ctrs",
+		Inventory: &protocol.ProbeInventory{
+			DockerContainers:  []protocol.ProbeDockerContainer{},
+			CollectorStatuses: map[string]protocol.CollectorState{"docker": {Status: protocol.CollectorStatusOK}},
+		},
+	}, probeHeaders(reg))
+	if anoms := getAnomalies(); len(anoms) != 0 {
+		t.Fatalf("expected 0 anomalies when authoritative ok report has empty container slice, got %+v", anoms)
 	}
 }

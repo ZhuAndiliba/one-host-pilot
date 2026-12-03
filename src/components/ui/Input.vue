@@ -38,6 +38,62 @@ const inputRef = ref<HTMLInputElement | null>(null)
 const box = ref({ width: 220, height: 32 })
 const isFocused = ref(false)
 
+/**
+ * Treat non-login `type="password"` fields (API keys, tokens, secrets) as masked secret
+ * inputs rather than browser credentials so Chrome/Edge/Safari/1Password/Bitwarden never
+ * autofill the OH Pilot admin login key into Claude, Baota, Cloudflare, or Aliyun fields.
+ * True login fields pass `autocomplete="current-password"` and keep native password behavior.
+ */
+const supportsTextSecurity =
+  typeof window !== 'undefined' &&
+  typeof CSS !== 'undefined' &&
+  typeof CSS.supports === 'function' &&
+  (CSS.supports('-webkit-text-security', 'disc') || CSS.supports('text-security', 'disc'))
+
+const isNonLoginSecret = computed(
+  () => props.type === 'password' && props.autocomplete !== 'current-password',
+)
+const useCssSecretMask = computed(() => isNonLoginSecret.value && supportsTextSecurity)
+const secretFallbackUnlocked = ref(false)
+
+const effectiveType = computed(() => (useCssSecretMask.value ? 'text' : props.type))
+const effectiveAutocomplete = computed(() => {
+  if (isNonLoginSecret.value) {
+    return useCssSecretMask.value ? 'off' : 'new-password'
+  }
+  return props.autocomplete
+})
+const effectiveReadonly = computed(() => {
+  if (props.readonly) return true
+  // Fallback for browsers without `-webkit-text-security` (e.g. Firefox): keep empty
+  // non-login password inputs readonly until explicit user focus/pointer interaction.
+  if (
+    isNonLoginSecret.value &&
+    !useCssSecretMask.value &&
+    !secretFallbackUnlocked.value &&
+    String(props.modelValue ?? '').length === 0
+  ) {
+    return true
+  }
+  return false
+})
+const shouldApplySecretMaskClass = computed(
+  () => useCssSecretMask.value && String(props.modelValue ?? '').length > 0,
+)
+
+function handleFocus() {
+  isFocused.value = true
+  if (isNonLoginSecret.value && !useCssSecretMask.value) {
+    secretFallbackUnlocked.value = true
+  }
+}
+
+function handlePointerDown() {
+  if (isNonLoginSecret.value && !useCssSecretMask.value) {
+    secretFallbackUnlocked.value = true
+  }
+}
+
 let resizeObserver: ResizeObserver | null = null
 let rafId: number | null = null
 
@@ -163,12 +219,18 @@ function onInput(event: Event) {
     ref="inputRef"
     :id="id"
     :name="name"
-    :type="type"
+    :type="effectiveType"
     :value="modelValue ?? ''"
     :placeholder="placeholder"
     :disabled="disabled"
-    :readonly="readonly"
-    :autocomplete="autocomplete"
+    :readonly="effectiveReadonly"
+    :autocomplete="effectiveAutocomplete"
+    :spellcheck="isNonLoginSecret ? false : undefined"
+    :autocorrect="isNonLoginSecret ? 'off' : undefined"
+    :autocapitalize="isNonLoginSecret ? 'off' : undefined"
+    :data-lpignore="isNonLoginSecret ? 'true' : undefined"
+    :data-1p-ignore="isNonLoginSecret ? 'true' : undefined"
+    :data-bwignore="isNonLoginSecret ? 'true' : undefined"
     :maxlength="maxlength"
     :style="inkBgStyle"
     :class="
@@ -178,11 +240,23 @@ function onInput(event: Event) {
           : 'flex w-full rounded-md border border-input bg-card text-foreground placeholder:text-muted-foreground shadow-xs transition-[border-color,box-shadow] duration-150 focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20 disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-50',
         size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]',
         mono && 'font-mono-num',
+        shouldApplySecretMaskClass && 'ohp-secret-mask',
         props.class
       )
     "
-    @focus="isFocused = true"
+    @pointerdown="handlePointerDown"
+    @focus="handleFocus"
     @blur="isFocused = false"
     @input="onInput"
   />
 </template>
+
+<style scoped>
+.ohp-secret-mask {
+  -webkit-text-security: disc;
+}
+
+.ohp-secret-mask::placeholder {
+  -webkit-text-security: none;
+}
+</style>

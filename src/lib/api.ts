@@ -1,3 +1,9 @@
+import {
+  ApiError,
+  registerUnauthorizedHandler,
+  requestJsonWithStatus,
+  type RequestJsonOptions,
+} from './http'
 import type {
   AuditLogEntry,
   AuditResult,
@@ -227,25 +233,12 @@ export interface ApiHostDetailBundle extends HostDetailBundle {
   auditLogs?: AuditLogEntry[]
 }
 
-export class ApiError extends Error {
-  readonly status: number
-  readonly body: unknown
-
-  constructor(message: string, status: number, body?: unknown) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.body = body
-  }
-}
+export { ApiError }
 
 const API_BASE = '/api/v1'
-const DEFAULT_TIMEOUT_MS = 10_000
-
-let unauthorizedHandler: (() => void) | null = null
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
-  unauthorizedHandler = fn
+  registerUnauthorizedHandler(fn)
 }
 
 function nullableNumber(value: unknown): number | null {
@@ -529,59 +522,9 @@ function normalizeBtOverview(raw: BtPanelOverview): BtPanelOverview {
 
 async function requestJson<T>(
   path: string,
-  options: RequestInit & { timeoutMs?: number; acceptStatuses?: number[] } = {},
+  options: RequestJsonOptions = {},
 ): Promise<{ status: number; data: T }> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, acceptStatuses, headers, ...init } = options
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-
-  try {
-    const res = await fetch(`${API_BASE}${path}`, {
-      ...init,
-      credentials: 'same-origin',
-      headers: {
-        Accept: 'application/json',
-        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(headers ?? {}),
-      },
-      signal: controller.signal,
-    })
-
-    const contentType = res.headers.get('content-type') ?? ''
-    let parsed: unknown = null
-    if (contentType.includes('application/json')) {
-      parsed = await res.json().catch(() => null)
-    } else {
-      const text = await res.text().catch(() => '')
-      parsed = text || null
-    }
-
-    const accepted =
-      res.ok || (Array.isArray(acceptStatuses) && acceptStatuses.includes(res.status))
-    if (!accepted) {
-      if (res.status === 401 && !path.startsWith('/auth/')) {
-        unauthorizedHandler?.()
-      }
-      const errMsg =
-        parsed && typeof parsed === 'object' && 'message' in parsed && typeof (parsed as { message?: unknown }).message === 'string' && (parsed as { message: string }).message.trim()
-          ? (parsed as { message: string }).message
-          : parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
-            ? (parsed as { error: string }).error
-            : `HTTP ${res.status} (${path})`
-      throw new ApiError(errMsg, res.status, parsed)
-    }
-
-    return { status: res.status, data: parsed as T }
-  } catch (err) {
-    if (err instanceof ApiError) throw err
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError(`请求超时（${path}）`, 0)
-    }
-    const msg = err instanceof Error ? err.message : '网络请求失败'
-    throw new ApiError(msg, 0)
-  } finally {
-    clearTimeout(timer)
-  }
+  return requestJsonWithStatus<T>(`${API_BASE}${path}`, options)
 }
 
 export const ohpApi = {

@@ -1,55 +1,101 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  AlertTriangle,
   ArrowUpRight,
-  BookOpen,
+  Ban,
+  Brain,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Columns2,
   Compass,
+  Copy,
   Globe,
   History,
   Layers,
-  Lock,
+  Loader2,
   MessageSquarePlus,
+  Minimize2,
+  PanelRight,
+  Pause,
+  Pencil,
+  RefreshCw,
+  Search,
   SendHorizontal,
   Server,
+  Settings2,
+  ShieldAlert,
   ShieldBan,
   Sparkles,
+  Terminal,
   Trash2,
+  Wrench,
   X,
+  XCircle,
 } from 'lucide-vue-next'
 import { InkBadge, InkDivider } from '@/components/looseleaf'
-import { Badge, Button, Sheet } from '@/components/ui'
-import PluginDisabledNotice from '@/components/kernel/PluginDisabledNotice.vue'
-import { useClaudeStore } from '@/stores/claude'
+import { Badge, Button } from '@/components/ui'
+import ThinkingEffortSlider from '@/components/claude/ThinkingEffortSlider.vue'
+import { computeLineDiff, type LineDiffResult } from '@/lib/lineDiff'
+import { registerOverlayEscape } from '@/lib/overlayStack'
+import { scopeFromSession, useClaudeStore, useViewportXl } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
-import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
 import type { ChatScope, ChatScopeType } from '@/types/domain'
+import {
+  CLAUDE_PERMISSION_TIERS,
+  CLAUDE_THINKING_OPTIONS,
+  type ClaudeApprovalDTO,
+  type ClaudeCleanupMode,
+  type ClaudeMessageDTO,
+  type ClaudeOpenWebSshTarget,
+  type ClaudeSessionSummaryDTO,
+  type ClaudeThinkingEffort,
+  type ClaudeToolCallRecord,
+} from '@/types/claude'
 
 const route = useRoute()
 const router = useRouter()
 const claudeStore = useClaudeStore()
 const opsStore = useOpsStore()
-const pluginStore = usePluginStore()
 const { isLooseleaf } = useThemeStore()
 
-const ARCH_NOTE_STORAGE_KEY = 'ohp_claude_arch_note_open_v1'
-const isPluginEnabled = computed(() => pluginStore.isEnabled('claude'))
 const showHistory = ref(false)
-const showArchNote = ref(
-  typeof window !== 'undefined'
-    ? window.localStorage.getItem(ARCH_NOTE_STORAGE_KEY) !== '0'
-    : true,
-)
+const historyFilter = ref<'all' | 'host'>('all')
+const historyQuery = ref('')
+const editingSessionId = ref<string | null>(null)
+const editingTitleDraft = ref('')
+
+// Inline cleanup confirmation state
+const pendingCleanup = ref<{
+  mode: ClaudeCleanupMode
+  olderThanDays?: number
+  hostId?: string
+  label: string
+} | null>(null)
+const cleaningUp = ref(false)
+
+// Chat composer state
 const draft = ref('')
 const messagesEl = ref<HTMLElement | null>(null)
+const showThinkingPopover = ref(false)
 
-function toggleArchNote(next?: boolean) {
-  showArchNote.value = typeof next === 'boolean' ? next : !showArchNote.value
-  if (typeof window !== 'undefined') {
-    window.localStorage.setItem(ARCH_NOTE_STORAGE_KEY, showArchNote.value ? '1' : '0')
-  }
-}
+// Per-message thinking collapse & per-tool output collapse state
+const thinkingExpandedMap = ref<Record<string, boolean>>({})
+const toolExpandedMap = ref<Record<string, boolean>>({})
+const copiedCodeKey = ref<string | null>(null)
+let copiedCodeTimer: ReturnType<typeof setTimeout> | null = null
+
+// Responsive check for docked side-by-side layout (xl >= 1280px, shared listener)
+const isXlViewport = useViewportXl()
+
+const isDockedLayout = computed<boolean>(
+  () => claudeStore.dockMode.value === 'docked' && isXlViewport.value,
+)
 
 const SCOPE_TYPE_LABELS: Record<ChatScopeType, string> = {
   global: '全局',
@@ -69,8 +115,8 @@ const currentPageScope = computed<ChatScope>(() => {
     return {
       type: 'host',
       targetId: hostId,
-      label: host ? host.id : hostId,
-      sublabel: host ? `${host.name} · ${host.region}` : '单机节点',
+      label: host ? host.name : hostId,
+      sublabel: host ? `${host.id} · ${host.region}` : '单机节点',
       routePath: route.fullPath,
     }
   }
@@ -143,11 +189,38 @@ const currentPageScope = computed<ChatScope>(() => {
 
 const activeSession = computed(() => claudeStore.activeSession.value)
 const activeScope = computed(() => claudeStore.activeScope.value)
+const showThinkingSetting = computed(() => claudeStore.config.value?.showThinking !== false)
+const globalKillSwitchOn = computed(() => Boolean(claudeStore.config.value?.globalWriteKillSwitch))
+const lastContextTokens = computed(() => activeSession.value?.lastContextTokens ?? 0)
+const canCompactSession = computed(
+  () =>
+    claudeStore.config.value?.runtimeMode === 'claude-code' &&
+    Boolean(activeSession.value?.cliSessionId),
+)
+const compactNotice = computed(() => claudeStore.compactNotice.value)
 
-/**
- * 严格比对当前激活会话的绑定范围与当前所处页面范围，
- * 若不同则明确提示防串台，并提供“跳转至原范围”与“以当前页新建会话”。
- */
+const currentHostIdForFilter = computed<string>(() => {
+  if (currentPageScope.value.type === 'host' && currentPageScope.value.targetId) {
+    return currentPageScope.value.targetId
+  }
+  if (activeScope.value.type === 'host' && activeScope.value.targetId) {
+    return activeScope.value.targetId
+  }
+  return ''
+})
+
+const activeHostPolicy = computed(() => {
+  if (activeScope.value.type !== 'host' || !activeScope.value.targetId) return null
+  return claudeStore.policyByHostId.value[activeScope.value.targetId] ?? null
+})
+
+const activeHostTierMeta = computed(() => {
+  if (!activeHostPolicy.value) return null
+  return (
+    CLAUDE_PERMISSION_TIERS.find((t) => t.value === activeHostPolicy.value?.permissionTier) ?? null
+  )
+})
+
 const isScopeMismatched = computed(() => {
   if (!activeSession.value) return false
   const a = activeScope.value
@@ -155,22 +228,49 @@ const isScopeMismatched = computed(() => {
   return a.type !== cur.type || (a.targetId ?? '') !== (cur.targetId ?? '')
 })
 
+const filteredSessions = computed<ClaudeSessionSummaryDTO[]>(() => {
+  const q = historyQuery.value.trim().toLowerCase()
+  const hostId = currentHostIdForFilter.value
+  return claudeStore.sortedSessions.value.filter((sess) => {
+    if (historyFilter.value === 'host' && hostId) {
+      if (sess.scopeType !== 'host' || sess.scopeTargetId !== hostId) return false
+    }
+    if (q) {
+      const hay = `${sess.title} ${sess.scopeLabel} ${sess.scopeSublabel} ${sess.scopeTargetId ?? ''}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+})
+
 const suggestedPrompts = computed(() => claudeStore.getSuggestedPrompts(activeScope.value))
+
+// Active session model & thinking effort selection (store-owned SSOT)
+const effectiveModel = claudeStore.effectiveModel
+const effectiveThinking = claudeStore.effectiveThinkingEffort
+
+const modelOptions = computed<string[]>(() => {
+  const list = [...claudeStore.availableModels.value]
+  if (effectiveModel.value && !list.includes(effectiveModel.value)) {
+    list.unshift(effectiveModel.value)
+  }
+  return list
+})
+
+function handleModelChange(nextModel: string) {
+  claudeStore.setActiveModel(nextModel)
+}
+
+function handleThinkingChange(nextEffort: ClaudeThinkingEffort) {
+  claudeStore.setActiveThinkingEffort(nextEffort)
+}
+
+/* ============================================================================
+ * Formatting & Safe Markdown + Code Block Renderer
+ * ========================================================================== */
 
 function hasScopePrefix(label: string): boolean {
   return /^(主机|服务|域名入口|注册域|入口|全局)[：:\s]/.test(label)
-}
-
-function scopeBadgeText(scope: ChatScope): string {
-  if (scope.type === 'global') return '范围：全局'
-  if (hasScopePrefix(scope.label)) {
-    return `范围：${scope.label}`
-  }
-  if (scope.type === 'domain') {
-    const prefix = scope.sublabel?.includes('注册域') ? '注册域' : '入口'
-    return `范围：${prefix} ${scope.label}`
-  }
-  return `范围：${SCOPE_TYPE_LABELS[scope.type]} ${scope.label}`
 }
 
 function shortScopeTag(scope: ChatScope): string {
@@ -202,6 +302,12 @@ function formatTimeShort(iso: string): string {
   return `${mm}-${dd} ${hh}:${min}`
 }
 
+function formatTokens(n?: number): string {
+  if (!n || n <= 0) return '0'
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(n)
+}
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -212,34 +318,234 @@ function escapeHtml(raw: string): string {
 }
 
 function formatInlineMarkdown(escaped: string): string {
-  return escaped
-    .replace(
-      /`([^`]+)`/g,
-      '<code class="font-mono-num rounded border border-border bg-secondary px-1 py-[1px] text-[11px] text-ink">$1</code>',
-    )
-    .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-semibold text-ink">$1</strong>')
+  // 1. Protect inline code spans with placeholders so `**` inside code/globs is never mangled,
+  //    while bold spans wrapping inline code (e.g. **`nginx` 配置**) still match cleanly.
+  const codeSpans: string[] = []
+  const withPlaceholders = escaped.replace(/`([^`]+)`/g, (_match, inner: string) => {
+    const idx =
+      codeSpans.push(
+        `<code class="font-mono-num rounded border border-border bg-secondary px-1 py-[1px] text-[10.5px] text-ink">${inner}</code>`,
+      ) - 1
+    return `\u0000CODE_${idx}\u0000`
+  })
+
+  // 2. Apply bold across text with inline-code placeholders in place
+  const formatted = withPlaceholders.replace(
+    /\*\*((?:(?!\*\*).)+)\*\*/g,
+    '<strong class="font-semibold text-ink">$1</strong>',
+  )
+
+  // 3. Restore protected inline code spans via replacer fn so `$` in code is never interpreted
+  return formatted.replace(
+    /\u0000CODE_(\d+)\u0000/g,
+    (_match, idxStr: string) => codeSpans[Number(idxStr)] ?? '',
+  )
 }
 
+type TableAlign = 'left' | 'center' | 'right'
+
 interface RenderBlock {
-  type: 'paragraph' | 'list' | 'quote'
+  type: 'paragraph' | 'list' | 'ordered-list' | 'quote' | 'heading' | 'code' | 'table' | 'hr'
   lines: string[]
+  headingLevel?: number
+  start?: number
+  lang?: string
+  rawCode?: string
+  headers?: string[]
+  alignments?: TableAlign[]
+  rows?: string[][]
+}
+
+function splitMarkdownTableRow(rawLine: string): string[] {
+  let line = rawLine.trim()
+  if (line.startsWith('|')) {
+    line = line.slice(1)
+  }
+  // Strip trailing unescaped pipe
+  if (line.endsWith('|') && !line.endsWith('\\|')) {
+    line = line.slice(0, -1)
+  }
+
+  const cells: string[] = []
+  let cur = ''
+  let inCode = false
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!
+    if (ch === '\\' && i + 1 < line.length && line[i + 1] === '|') {
+      cur += '|'
+      i += 1
+      continue
+    }
+    if (ch === '`') {
+      inCode = !inCode
+      cur += ch
+      continue
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  cells.push(cur.trim())
+  return cells
+}
+
+function parseTableDelimiterRow(rawLine: string): TableAlign[] | null {
+  const trimmed = rawLine.trim()
+  if (!trimmed.includes('|')) return null
+  const cells = splitMarkdownTableRow(trimmed)
+  if (cells.length === 0) return null
+  // Require >= 2 columns unless wrapped in explicit outer pipes `|---|`
+  if (cells.length === 1 && !(trimmed.startsWith('|') && trimmed.endsWith('|'))) {
+    return null
+  }
+  const alignments: TableAlign[] = []
+  for (const cell of cells) {
+    if (!/^:?-{1,}:?$/.test(cell)) return null
+    const startsColon = cell.startsWith(':')
+    const endsColon = cell.endsWith(':')
+    if (startsColon && endsColon) {
+      alignments.push('center')
+    } else if (endsColon) {
+      alignments.push('right')
+    } else {
+      alignments.push('left')
+    }
+  }
+  return alignments
+}
+
+function isTableRowCandidate(trimmed: string): boolean {
+  if (!trimmed || !trimmed.includes('|')) return false
+  if (trimmed.startsWith('```')) return false
+  if (/^#{1,4}\s+/.test(trimmed)) return false
+  if (trimmed.startsWith('> ')) return false
+  if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || /^\d+\.\s+/.test(trimmed)) return false
+  if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ''))) return false
+  return true
+}
+
+function tableAlignClass(align?: TableAlign): string {
+  if (align === 'center') return 'text-center'
+  if (align === 'right') return 'text-right font-mono-num'
+  return 'text-left'
 }
 
 function parseMessageBlocks(content: string): RenderBlock[] {
-  const rawLines = content.split('\n')
+  const rawLines = content.replace(/\r\n/g, '\n').split('\n')
   const blocks: RenderBlock[] = []
+  let inCode = false
+  let codeLang = ''
+  let codeLines: string[] = []
 
-  for (const rawLine of rawLines) {
+  const flushCode = () => {
+    blocks.push({
+      type: 'code',
+      lang: codeLang || 'text',
+      lines: [],
+      rawCode: codeLines.join('\n'),
+    })
+    inCode = false
+    codeLang = ''
+    codeLines = []
+  }
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const rawLine = rawLines[i]!
     const trimmed = rawLine.trim()
+    if (trimmed.startsWith('```')) {
+      if (inCode) {
+        flushCode()
+      } else {
+        inCode = true
+        codeLang = trimmed.slice(3).trim()
+        codeLines = []
+      }
+      continue
+    }
+
+    if (inCode) {
+      codeLines.push(rawLine)
+      continue
+    }
+
     if (!trimmed) continue
 
-    if (trimmed.startsWith('- ')) {
+    // GFM Markdown Table: header line + delimiter line + 0..N body rows
+    if (trimmed.includes('|') && i + 1 < rawLines.length) {
+      const alignments = parseTableDelimiterRow(rawLines[i + 1]!)
+      if (alignments) {
+        const rawHeaders = splitMarkdownTableRow(trimmed)
+        if (rawHeaders.length === alignments.length) {
+          const headers = rawHeaders.map((cell) => formatInlineMarkdown(escapeHtml(cell)))
+          const rows: string[][] = []
+          let j = i + 2
+          while (j < rawLines.length) {
+            const rowTrimmed = rawLines[j]!.trim()
+            if (!isTableRowCandidate(rowTrimmed)) break
+            const rawCells = splitMarkdownTableRow(rowTrimmed)
+            const normalized: string[] = []
+            for (let c = 0; c < rawHeaders.length; c += 1) {
+              normalized.push(formatInlineMarkdown(escapeHtml(rawCells[c] ?? '')))
+            }
+            rows.push(normalized)
+            j += 1
+          }
+          blocks.push({
+            type: 'table',
+            lines: [],
+            headers,
+            alignments,
+            rows,
+          })
+          i = j - 1
+          continue
+        }
+      }
+    }
+
+    // Horizontal rule (`---`, `***`, `___`)
+    if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ''))) {
+      blocks.push({ type: 'hr', lines: [] })
+      continue
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/)
+    if (headingMatch) {
+      blocks.push({
+        type: 'heading',
+        headingLevel: headingMatch[1]!.length,
+        lines: [formatInlineMarkdown(escapeHtml(headingMatch[2]!))],
+      })
+      continue
+    }
+
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
       const htmlLine = formatInlineMarkdown(escapeHtml(trimmed.slice(2)))
       const prev = blocks[blocks.length - 1]
       if (prev && prev.type === 'list') {
         prev.lines.push(htmlLine)
       } else {
         blocks.push({ type: 'list', lines: [htmlLine] })
+      }
+      continue
+    }
+
+    const orderedMatch = trimmed.match(/^(\d+)\.\s+(.+)$/)
+    if (orderedMatch) {
+      const itemNum = Number.parseInt(orderedMatch[1]!, 10)
+      const htmlLine = formatInlineMarkdown(escapeHtml(orderedMatch[2]!))
+      const prev = blocks[blocks.length - 1]
+      if (prev && prev.type === 'ordered-list') {
+        prev.lines.push(htmlLine)
+      } else {
+        blocks.push({
+          type: 'ordered-list',
+          start: Number.isFinite(itemNum) && itemNum > 0 ? itemNum : 1,
+          lines: [htmlLine],
+        })
       }
       continue
     }
@@ -261,8 +567,209 @@ function parseMessageBlocks(content: string): RenderBlock[] {
     })
   }
 
+  if (inCode && codeLines.length > 0) {
+    flushCode()
+  }
+
   return blocks
 }
+
+async function copyCodeBlock(code: string, key: string) {
+  if (!code) return
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(code)
+    }
+    copiedCodeKey.value = key
+    if (copiedCodeTimer) clearTimeout(copiedCodeTimer)
+    copiedCodeTimer = setTimeout(() => {
+      copiedCodeKey.value = null
+    }, 1800)
+  } catch {
+    // ignore clipboard restrictions
+  }
+}
+
+/* ============================================================================
+ * Interleaved Chronological Segments + Tool Calls & Diff Approvals Helpers
+ * ========================================================================== */
+
+type AssistantSegment =
+  | { kind: 'text'; key: string; content: string }
+  | { kind: 'tools'; key: string; toolCalls: ClaudeToolCallRecord[] }
+
+function buildAssistantSegments(msg: ClaudeMessageDTO): AssistantSegment[] {
+  const content = msg.content ?? ''
+  const toolCalls = msg.toolCalls ?? []
+  if (toolCalls.length === 0) {
+    return content ? [{ kind: 'text', key: `${msg.id}:txt:0`, content }] : []
+  }
+
+  const groups: Array<{ offset: number; toolCalls: ClaudeToolCallRecord[] }> = []
+  let prevOffset = 0
+  for (const tc of toolCalls) {
+    const raw =
+      typeof tc.textOffset === 'number' && Number.isFinite(tc.textOffset) ? tc.textOffset : 0
+    const clamped = Math.max(prevOffset, Math.min(content.length, Math.max(0, Math.floor(raw))))
+    prevOffset = clamped
+    const last = groups[groups.length - 1]
+    if (last && last.offset === clamped) {
+      last.toolCalls.push(tc)
+    } else {
+      groups.push({ offset: clamped, toolCalls: [tc] })
+    }
+  }
+
+  const segments: AssistantSegment[] = []
+  let cursor = 0
+  for (let i = 0; i < groups.length; i += 1) {
+    const g = groups[i]!
+    if (g.offset > cursor) {
+      const slice = content.slice(cursor, g.offset)
+      if (slice.trim().length > 0) {
+        segments.push({ kind: 'text', key: `${msg.id}:txt:${cursor}`, content: slice })
+      }
+      cursor = g.offset
+    }
+    segments.push({
+      kind: 'tools',
+      key: `${msg.id}:tools:${i}:${g.offset}`,
+      toolCalls: g.toolCalls,
+    })
+  }
+  if (cursor < content.length) {
+    const tail = content.slice(cursor)
+    if (tail.trim().length > 0) {
+      segments.push({ kind: 'text', key: `${msg.id}:txt:${cursor}`, content: tail })
+    }
+  }
+  return segments
+}
+
+function handleOpenWebSshTarget(target: ClaudeOpenWebSshTarget, initialCommand?: string) {
+  const cleanCmd = initialCommand?.trim() ?? ''
+  void router.push({
+    path: `/hosts/${encodeURIComponent(target.hostId)}`,
+    query: cleanCmd ? { tab: 'terminal', cmd: cleanCmd } : { tab: 'terminal' },
+  })
+  // Close overlay drawer on mobile/non-docked mode; keep docked split-pane open side-by-side
+  if (!isDockedLayout.value) {
+    claudeStore.closeDrawer()
+  }
+}
+
+function toolStatusClass(status: ClaudeToolCallRecord['status']): string {
+  switch (status) {
+    case 'running':
+      return 'text-[var(--ll-marker)]'
+    case 'pending_approval':
+    case 'rejected':
+      return 'text-status-warn'
+    case 'success':
+      return 'text-status-ok'
+    case 'blocked':
+    case 'error':
+      return 'text-status-danger'
+  }
+}
+
+function isThinkingExpanded(msgId: string, isStreaming: boolean, hasContent: boolean): boolean {
+  if (msgId in thinkingExpandedMap.value) {
+    return Boolean(thinkingExpandedMap.value[msgId])
+  }
+  // Auto-open while actively thinking before answer text begins
+  return isStreaming && !hasContent
+}
+
+function toggleThinking(msgId: string, currentVal: boolean) {
+  thinkingExpandedMap.value = {
+    ...thinkingExpandedMap.value,
+    [msgId]: !currentVal,
+  }
+}
+
+function isToolExpanded(toolId: string): boolean {
+  return Boolean(toolExpandedMap.value[toolId])
+}
+
+function toggleToolExpanded(toolId: string) {
+  toolExpandedMap.value = {
+    ...toolExpandedMap.value,
+    [toolId]: !toolExpandedMap.value[toolId],
+  }
+}
+
+function findApprovalForTool(toolCall: ClaudeToolCallRecord): ClaudeApprovalDTO | undefined {
+  const approvals = activeSession.value?.pendingApprovals ?? []
+  return approvals.find(
+    (a) =>
+      (toolCall.approvalId && a.id === toolCall.approvalId) ||
+      a.toolCallId === toolCall.id,
+  )
+}
+
+function getToolDiff(toolCall: ClaudeToolCallRecord, approval?: ClaudeApprovalDTO): LineDiffResult | null {
+  const before = approval?.diffBefore ?? toolCall.diffBefore
+  const after = approval?.diffAfter ?? toolCall.diffAfter
+  if (!before && !after) return null
+  return computeLineDiff(before ?? '', after ?? '')
+}
+
+function formatArgsPretty(raw?: string): string {
+  if (!raw) return ''
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
+  }
+}
+
+function toolCategoryBadge(cat: ClaudeToolCallRecord['category']): { label: string; cls: string } {
+  if (cat === 'debug') {
+    return {
+      label: '调试',
+      cls: 'border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn',
+    }
+  }
+  if (cat === 'write') {
+    return {
+      label: '写操作',
+      cls: 'border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-300',
+    }
+  }
+  return {
+    label: '只读',
+    cls: 'border-border bg-muted/60 text-ink-muted',
+  }
+}
+
+function toolStatusLabel(status: ClaudeToolCallRecord['status']): string {
+  switch (status) {
+    case 'running':
+      return '执行中'
+    case 'pending_approval':
+      return '待审批'
+    case 'success':
+      return '成功'
+    case 'rejected':
+      return '已拒绝'
+    case 'blocked':
+      return '已拦截'
+    case 'error':
+      return '失败'
+  }
+}
+
+function handleOpenToolInPip(tc: ClaudeToolCallRecord) {
+  claudeStore.openPip({
+    toolCall: tc,
+    sessionId: activeSession.value?.id,
+  })
+}
+
+/* ============================================================================
+ * Navigation, History & Composer Actions
+ * ========================================================================== */
 
 async function scrollToBottom() {
   await nextTick()
@@ -276,7 +783,9 @@ watch(
     claudeStore.isOpen.value,
     claudeStore.activeSessionId.value,
     activeSession.value?.messages.length ?? 0,
-    claudeStore.isResponding.value,
+    activeSession.value?.messages[activeSession.value.messages.length - 1]?.content.length ?? 0,
+    activeSession.value?.messages[activeSession.value.messages.length - 1]?.toolCalls.length ?? 0,
+    activeSession.value?.pendingApprovals.length ?? 0,
   ],
   () => {
     if (claudeStore.isOpen.value) {
@@ -285,34 +794,119 @@ watch(
   },
 )
 
-function handleCreateForCurrentPage() {
-  claudeStore.createSession(currentPageScope.value)
+watch(
+  () => claudeStore.isOpen.value,
+  (open) => {
+    if (open) {
+      void claudeStore.bootstrap()
+      if (!claudeStore.config.value && !claudeStore.loadingConfig.value) {
+        void claudeStore.loadConfig(true)
+      }
+    } else {
+      showThinkingPopover.value = false
+    }
+  },
+)
+
+async function handleCreateForCurrentPage() {
+  await claudeStore.createSession(currentPageScope.value, undefined, {
+    model: effectiveModel.value,
+    thinkingEffort: effectiveThinking.value,
+  })
   showHistory.value = false
 }
 
-function handleSelectSession(sessionId: string) {
-  claudeStore.selectSession(sessionId)
+async function handleSelectSession(sessionId: string) {
+  if (editingSessionId.value === sessionId) return
+  await claudeStore.selectSession(sessionId)
   showHistory.value = false
+}
+
+function startRename(sess: ClaudeSessionSummaryDTO) {
+  editingSessionId.value = sess.id
+  editingTitleDraft.value = sess.title
+}
+
+function cancelRename() {
+  editingSessionId.value = null
+  editingTitleDraft.value = ''
+}
+
+async function commitRename(sessionId: string) {
+  const nextTitle = editingTitleDraft.value.trim()
+  cancelRename()
+  if (!nextTitle) return
+  await claudeStore.renameSession(sessionId, nextTitle)
+}
+
+function requestCleanup(mode: ClaudeCleanupMode, label: string, olderThanDays?: number) {
+  pendingCleanup.value = {
+    mode,
+    olderThanDays,
+    hostId: mode === 'host' ? currentHostIdForFilter.value : undefined,
+    label,
+  }
+}
+
+async function confirmCleanup() {
+  if (!pendingCleanup.value || cleaningUp.value) return
+  cleaningUp.value = true
+  try {
+    await claudeStore.cleanupSessions({
+      mode: pendingCleanup.value.mode,
+      olderThanDays: pendingCleanup.value.olderThanDays,
+      hostId: pendingCleanup.value.hostId,
+    })
+    pendingCleanup.value = null
+  } finally {
+    cleaningUp.value = false
+  }
 }
 
 function handleJumpToOriginalScope() {
   const targetRoute = activeScope.value.routePath
   if (!targetRoute) return
-  router.push(targetRoute)
+  void router.push(targetRoute)
 }
 
-function handleCitationClick(targetRoute: string) {
-  router.push(targetRoute)
-  claudeStore.closeDrawer()
+function handleOpenConfigPage() {
+  claudeStore.openSettingsSheet()
+}
+
+async function handleRefreshModelsInDrawer() {
+  if (claudeStore.fetchingModels.value) return
+  const res = await claudeStore.fetchAvailableModels()
+  if (res.ok && res.models.length > 0) {
+    opsStore.setFeedback('success', `已拉取 ${res.models.length} 个可用模型。`)
+  } else if (!res.ok) {
+    opsStore.setFeedback('warn', res.message || '拉取模型失败，请检查 Claude 配置。')
+  }
+}
+
+const activeThinkingMeta = computed(
+  () =>
+    CLAUDE_THINKING_OPTIONS.find((opt) => opt.value === effectiveThinking.value) ??
+    CLAUDE_THINKING_OPTIONS[2]!,
+)
+
+function handleDocumentPointerDown(event: PointerEvent) {
+  if (!showThinkingPopover.value) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('[data-thinking-popover]')) return
+  showThinkingPopover.value = false
 }
 
 async function handleSend(preset?: string) {
   const text = (preset ?? draft.value).trim()
   if (!text || claudeStore.isResponding.value) return
+  showThinkingPopover.value = false
   if (!preset) {
     draft.value = ''
   }
-  await claudeStore.sendMessage(text)
+  await claudeStore.sendMessage(text, {
+    model: effectiveModel.value,
+    thinkingEffort: effectiveThinking.value,
+  })
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -321,504 +915,1366 @@ function handleKeydown(event: KeyboardEvent) {
     void handleSend()
   }
 }
+
+let unregisterDrawerEsc: (() => void) | null = null
+let unregisterThinkingEsc: (() => void) | null = null
+
+function clearDrawerEsc() {
+  if (unregisterDrawerEsc) {
+    unregisterDrawerEsc()
+    unregisterDrawerEsc = null
+  }
+}
+
+function clearThinkingEsc() {
+  if (unregisterThinkingEsc) {
+    unregisterThinkingEsc()
+    unregisterThinkingEsc = null
+  }
+}
+
+watch(
+  () => claudeStore.isOpen.value && !isDockedLayout.value,
+  (active) => {
+    clearDrawerEsc()
+    if (active) {
+      unregisterDrawerEsc = registerOverlayEscape('claude-drawer', () => {
+        if (editingSessionId.value) {
+          cancelRename()
+          return
+        }
+        claudeStore.closeDrawer()
+      })
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => claudeStore.isOpen.value && showThinkingPopover.value,
+  (active) => {
+    clearThinkingEsc()
+    if (active) {
+      unregisterThinkingEsc = registerOverlayEscape('claude-thinking-popover', () => {
+        showThinkingPopover.value = false
+      })
+    }
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerdown', handleDocumentPointerDown)
+  }
+})
+
+onBeforeUnmount(() => {
+  clearThinkingEsc()
+  clearDrawerEsc()
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerdown', handleDocumentPointerDown)
+  }
+  if (copiedCodeTimer) clearTimeout(copiedCodeTimer)
+})
 </script>
 
 <template>
-  <Sheet
-    :open="claudeStore.isOpen.value"
-    side="right"
-    size="xl"
-    body-class="flex flex-col p-0 overflow-hidden"
-    @update:open="(val) => (val ? claudeStore.openDrawer() : claudeStore.closeDrawer())"
-  >
-    <template #header>
-      <div class="space-y-1.5 pr-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <span
-            :class="
-              isLooseleaf
-                ? 'll-ink-shadow-sm inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] border-[1.5px] border-[var(--ll-border-strong)] bg-[var(--ll-marker-soft)] text-[var(--ll-marker)]'
-                : 'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-border bg-secondary text-foreground'
-            "
-            aria-hidden="true"
-          >
-            <Sparkles class="h-3 w-3" />
-          </span>
-          <h2 class="font-hand text-[16px] font-semibold leading-none text-ink">
-            Claude 排查
-          </h2>
-          <InkBadge status="accent" label="只读" size="xs" />
-        </div>
-        <p class="flex items-center gap-1 text-[11px] text-ink-muted">
-          <Lock class="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>当前上下文：{{ shortScopeTag(activeScope) }}</span>
-        </p>
-      </div>
-    </template>
-
-    <template #headerExtra>
-      <div v-if="isPluginEnabled" class="flex items-center gap-1.5">
-        <Button
-          variant="outline"
-          size="xs"
-          :class="showArchNote ? 'border-[var(--ll-marker)] text-[var(--ll-marker)]' : ''"
-          @click="toggleArchNote()"
-        >
-          <BookOpen class="h-3 w-3" />
-          <span>笔记</span>
-        </Button>
-        <Button
-          variant="outline"
-          size="xs"
-          :class="showHistory ? 'border-[var(--ll-marker)] text-[var(--ll-marker)]' : ''"
-          @click="showHistory = !showHistory"
-        >
-          <History class="h-3 w-3" />
-          <span>历史</span>
-          <span class="font-mono-num text-[10px]">({{ claudeStore.sortedSessions.value.length }})</span>
-        </Button>
-      </div>
-    </template>
-
-    <!-- Plugin disabled fallback -->
-    <div v-if="!isPluginEnabled" class="flex-1 overflow-y-auto p-4">
-      <PluginDisabledNotice
-        plugin-id="claude"
-        context-note="你可以随时重新启用插件继续查看保存在本地浏览器中的历史排查会话。"
-      />
-    </div>
-
-    <!-- Main read-only chat workspace -->
-    <template v-else>
-      <!-- Bound Scope Header Strip -->
+  <Teleport to="body">
+    <!-- Backdrop overlay only in drawer (non-docked) mode -->
+    <Transition
+      enter-active-class="transition duration-150 ease-out"
+      enter-from-class="opacity-0"
+      enter-to-class="opacity-100"
+      leave-active-class="transition duration-120 ease-in"
+      leave-from-class="opacity-100"
+      leave-to-class="opacity-0"
+    >
       <div
-        :class="
+        v-if="claudeStore.isOpen.value && !isDockedLayout"
+        data-overlay-layer="true"
+        class="fixed inset-0 z-[var(--z-assistant)] pointer-events-auto bg-black/35 backdrop-blur-[1px]"
+        aria-hidden="true"
+        @click="claudeStore.closeDrawer()"
+      />
+    </Transition>
+
+    <!-- Main Unified Panel (Right Drawer Overlay OR Right Side-by-Side Docked Split Pane) -->
+    <Transition
+      enter-active-class="transition duration-180 ease-out"
+      enter-from-class="translate-x-full"
+      enter-to-class="translate-x-0"
+      leave-active-class="transition duration-140 ease-in"
+      leave-from-class="translate-x-0"
+      leave-to-class="translate-x-full"
+    >
+      <aside
+        v-if="claudeStore.isOpen.value"
+        data-overlay-layer="true"
+        role="complementary"
+        aria-label="Claude AI 运维助手"
+        :class="[
+          'fixed inset-y-0 right-0 z-[var(--z-assistant)] pointer-events-auto flex h-dvh flex-col overflow-hidden',
+          isDockedLayout
+            ? 'w-[440px]'
+            : 'w-[500px] max-w-[95vw]',
           isLooseleaf
-            ? 'shrink-0 border-b-[1.5px] border-[var(--ll-border)] bg-paper-2/65 px-4 py-2.5'
-            : 'shrink-0 border-b border-border bg-muted/40 px-4 py-2.5'
-        "
+            ? 'border-l-[1.5px] border-[var(--ll-border-strong)] bg-paper text-ink shadow-[-4px_0_0_rgba(28,25,21,0.16)]'
+            : 'border-l border-border bg-card text-foreground shadow-2xl',
+        ]"
       >
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+        <!-- Top Header Bar -->
+        <header
+          :class="
+            isLooseleaf
+              ? 'flex shrink-0 items-center justify-between gap-2 border-b-[1.5px] border-[var(--ll-border)] bg-paper-2/85 px-3 py-2'
+              : 'flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-2'
+          "
+        >
+          <div class="flex min-w-0 items-center gap-2">
             <span
               :class="
                 isLooseleaf
-                  ? 'll-marker-highlight ll-ink-shadow-sm inline-flex max-w-full items-center gap-1.5 rounded-[5px] border-[1.5px] border-[var(--ll-border-strong)] px-2 py-0.5 text-xs font-semibold text-ink'
-                  : 'inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 text-xs font-medium text-foreground shadow-xs'
+                  ? 'll-ink-shadow-sm inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--ll-border-strong)] bg-[var(--ll-marker-soft)] text-[var(--ll-marker)]'
+                  : 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border bg-secondary text-[var(--ll-marker)]'
               "
             >
-              <component
-                :is="scopeIcon(activeScope.type)"
-                class="h-3.5 w-3.5 shrink-0 text-ink"
-                aria-hidden="true"
-              />
-              <span class="truncate">{{ scopeBadgeText(activeScope) }}</span>
+              <Sparkles class="h-3.5 w-3.5" />
             </span>
-            <span
-              v-if="activeScope.sublabel"
-              class="truncate text-[11px] text-ink-muted"
-            >
-              {{ activeScope.sublabel }}
-            </span>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <h2 class="font-hand text-[14.5px] font-semibold leading-none text-ink">
+                  Claude AI
+                </h2>
+                <span
+                  v-if="claudeStore.isResponding.value"
+                  class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300"
+                >
+                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                  <span>运行中</span>
+                </span>
+                <Badge
+                  v-else-if="claudeStore.pendingApprovalsCount.value > 0"
+                  variant="warn"
+                  size="xs"
+                >
+                  待审批 {{ claudeStore.pendingApprovalsCount.value }}
+                </Badge>
+              </div>
+              <p class="mt-0.5 truncate text-[10.5px] text-ink-muted">
+                {{ shortScopeTag(activeScope) }}
+              </p>
+            </div>
           </div>
 
-          <Button
-            variant="outline"
-            size="xs"
-            @click="handleCreateForCurrentPage"
-          >
-            <MessageSquarePlus class="h-3 w-3" />
-            以当前页新建会话
-          </Button>
-        </div>
-
-        <div
-          v-if="isScopeMismatched"
-          class="mt-2 flex flex-col gap-2 rounded-md border border-dashed border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-2 text-[11px] text-status-warn sm:flex-row sm:items-center sm:justify-between"
-        >
-          <span class="min-w-0">
-            会话上下文为 <code class="font-mono-num rounded border border-border bg-card/85 px-1 text-ink">{{ shortScopeTag(activeScope) }}</code>，当前页为「{{ shortScopeTag(currentPageScope) }}」
-          </span>
-          <div class="flex shrink-0 items-center gap-1.5">
+          <!-- Header Action Controls -->
+          <div class="flex shrink-0 items-center gap-1">
             <Button
-              v-if="activeScope.routePath"
-              variant="outline"
-              size="xs"
-              class="bg-surface"
-              @click="handleJumpToOriginalScope"
-            >
-              <ArrowUpRight class="h-3 w-3" />
-              回到原页
-            </Button>
-            <Button
-              variant="default"
-              size="xs"
+              variant="ghost"
+              size="icon-sm"
+              class="h-7 w-7"
+              title="以当前页面范围新建会话"
+              aria-label="新建会话"
               @click="handleCreateForCurrentPage"
             >
-              新建当前页会话
+              <MessageSquarePlus class="h-3.5 w-3.5" />
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="xs"
+              class="h-7 px-1.5"
+              :class="showHistory ? 'bg-accent text-accent-foreground' : ''"
+              title="查看历史会话与清理"
+              @click="showHistory = !showHistory"
+            >
+              <History class="h-3.5 w-3.5" />
+              <span class="font-mono-num text-[10.5px]">{{ claudeStore.sortedSessions.value.length }}</span>
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="h-7 w-7"
+              :class="claudeStore.pipOpen.value ? 'bg-accent text-[var(--ll-marker)]' : ''"
+              title="打开/关闭悬浮实时终端窗"
+              aria-label="悬浮实时终端"
+              @click="claudeStore.togglePip()"
+            >
+              <Terminal class="h-3.5 w-3.5" />
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="hidden h-7 w-7 xl:inline-flex"
+              :class="claudeStore.dockMode.value === 'docked' ? 'bg-accent text-[var(--ll-marker)]' : ''"
+              :title="
+                claudeStore.dockMode.value === 'docked'
+                  ? '当前为右侧停靠分栏，点击切换浮层抽屉'
+                  : '当前为浮层抽屉，点击停靠到右侧并排操作'
+              "
+              aria-label="切换停靠或浮层模式"
+              @click="claudeStore.toggleDockMode()"
+            >
+              <PanelRight v-if="claudeStore.dockMode.value === 'docked'" class="h-3.5 w-3.5" />
+              <Columns2 v-else class="h-3.5 w-3.5" />
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="h-7 w-7"
+              title="打开 Claude AI 运维中枢配置"
+              aria-label="打开 Claude 配置"
+              @click="handleOpenConfigPage"
+            >
+              <Settings2 class="h-3.5 w-3.5" />
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              class="h-7 w-7"
+              title="关闭 (Esc)"
+              aria-label="关闭 Claude 面板"
+              @click="claudeStore.closeDrawer()"
+            >
+              <X class="h-3.5 w-3.5" />
             </Button>
           </div>
-        </div>
-      </div>
+        </header>
 
-      <!-- Collapsible Architecture Note -->
-      <div
-        v-if="showArchNote"
-        :class="
-          isLooseleaf
-            ? 'shrink-0 border-b-[1.5px] border-[var(--ll-border)] bg-paper/95 px-4 py-2.5'
-            : 'shrink-0 border-b border-border bg-muted/25 px-4 py-2.5'
-        "
-      >
-        <div class="mb-1.5 flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5">
-            <BookOpen class="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-            <span class="font-hand text-xs font-semibold text-ink">
-              接入笔记 · 最佳组合建议
+        <!-- Bound Context Scope Strip -->
+        <div
+          :class="
+            isLooseleaf
+              ? 'shrink-0 border-b-[1.5px] border-[var(--ll-border)] bg-paper-2/55 px-3 py-2'
+              : 'shrink-0 border-b border-border bg-muted/35 px-3 py-2'
+          "
+        >
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span
+                class="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11.5px] font-medium text-ink shadow-xs"
+              >
+                <component :is="scopeIcon(activeScope.type)" class="h-3 w-3 shrink-0 text-[var(--ll-marker)]" />
+                <span class="truncate">{{ shortScopeTag(activeScope) }}</span>
+              </span>
+
+              <InkBadge
+                v-if="activeHostTierMeta"
+                :status="activeHostTierMeta.badgeStatus"
+                :label="activeHostTierMeta.shortLabel"
+                size="xs"
+              />
+              <span
+                v-if="activeHostPolicy?.permissionTier === 'full_access'"
+                class="inline-flex items-center rounded border border-violet-500/45 bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300"
+              >
+                全授权常开
+              </span>
+              <Badge
+                v-else-if="activeHostPolicy?.debugShellActive"
+                variant="warn"
+                size="xs"
+              >
+                临时调试已开
+              </Badge>
+
+              <span
+                v-if="lastContextTokens > 0"
+                class="inline-flex items-center rounded border border-border bg-card px-1.5 py-0.5 font-mono-num text-[10px] font-medium text-ink-muted"
+                :title="`当前会话上下文占用约 ${lastContextTokens.toLocaleString()} tokens`"
+              >
+                {{ formatTokens(lastContextTokens) }} ctx
+              </span>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                v-if="canCompactSession"
+                type="button"
+                :disabled="claudeStore.isResponding.value || claudeStore.compactingSession.value"
+                title="调用 Claude Code 原生 /compact 压缩当前会话上下文，节省 tokens 并保留关键事实"
+                class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:border-[var(--ll-marker)] hover:bg-[var(--ll-marker-soft)]/50 hover:text-[var(--ll-marker)] disabled:cursor-not-allowed disabled:opacity-50"
+                @click="claudeStore.compactActiveSession()"
+              >
+                <Loader2
+                  v-if="claudeStore.compactingSession.value"
+                  class="h-3 w-3 shrink-0 animate-spin"
+                />
+                <Minimize2 v-else class="h-3 w-3 shrink-0" />
+                <span class="whitespace-nowrap">
+                  {{ claudeStore.compactingSession.value ? '压缩中…' : '压缩' }}
+                </span>
+              </button>
+
+              <button
+                v-if="isScopeMismatched"
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--ll-marker-border)] bg-[var(--ll-marker-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ll-marker)] transition-opacity hover:opacity-90"
+                @click="handleCreateForCurrentPage"
+              >
+                <MessageSquarePlus class="h-3 w-3" />
+                <span>切到当前页</span>
+              </button>
+
+              <!-- 1-Click Global AI Write Kill Switch Pill -->
+              <button
+                type="button"
+                :aria-pressed="globalKillSwitchOn"
+                :disabled="claudeStore.togglingKillSwitch.value"
+                :title="
+                  globalKillSwitchOn
+                    ? '全局 AI 写权限已急停，点击恢复按主机授权运行'
+                    : '一键关闭全局 AI 写权限与临时调试，仅保留只读排查'
+                "
+                class="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55"
+                :class="
+                  globalKillSwitchOn
+                    ? 'border-rose-500/80 bg-rose-600 text-white shadow-xs hover:bg-rose-700 dark:border-rose-400/70 dark:bg-rose-600 dark:hover:bg-rose-500'
+                    : 'border-border bg-card text-ink-muted hover:border-amber-500/60 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300'
+                "
+                @click="claudeStore.toggleGlobalWriteKillSwitch()"
+              >
+                <Loader2
+                  v-if="claudeStore.togglingKillSwitch.value"
+                  class="h-3 w-3 shrink-0 animate-spin"
+                />
+                <ShieldBan v-else-if="globalKillSwitchOn" class="h-3 w-3 shrink-0" />
+                <ShieldAlert v-else class="h-3 w-3 shrink-0" />
+                <span class="whitespace-nowrap">
+                  {{ globalKillSwitchOn ? '已急停 · 点击恢复' : '急停写权限' }}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Anti-cross-talk mismatch notice -->
+          <div
+            v-if="isScopeMismatched"
+            class="mt-1.5 flex items-center justify-between gap-2 rounded border border-dashed border-[var(--ll-warn-border)] bg-status-warn-bg px-2 py-1 text-[11px] text-status-warn"
+          >
+            <span class="min-w-0 truncate">
+              当前浏览「{{ shortScopeTag(currentPageScope) }}」，本会话锁定原上下文
+            </span>
+            <button
+              v-if="activeScope.routePath"
+              type="button"
+              class="inline-flex shrink-0 cursor-pointer items-center gap-0.5 font-medium underline underline-offset-2"
+              @click="handleJumpToOriginalScope"
+            >
+              <span>回原页</span>
+              <ArrowUpRight class="h-3 w-3" />
+            </button>
+          </div>
+
+          <!-- Slim Crimson Kill Switch Active Banner -->
+          <div
+            v-if="globalKillSwitchOn"
+            role="status"
+            class="mt-1.5 flex items-center gap-1.5 rounded border border-rose-500/50 bg-rose-500/12 px-2 py-1 text-[11px] font-medium text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-200"
+          >
+            <ShieldBan class="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span class="leading-snug">
+              全局 AI 写权限已急停：当前仅允许只读排查，所有写操作与临时调试均会被拦截
             </span>
           </div>
-          <button
-            type="button"
-            class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-ink-muted transition-colors hover:bg-accent hover:text-ink"
-            title="收起笔记"
-            aria-label="收起笔记"
-            @click="toggleArchNote(false)"
-          >
-            <X class="h-3 w-3" />
-          </button>
-        </div>
 
-        <div
-          :class="
-            isLooseleaf
-              ? 'space-y-1.5 rounded-[5px] border border-dashed border-[var(--ll-border)] bg-surface px-2.5 py-2 text-[11px] leading-relaxed text-ink-2'
-              : 'space-y-1.5 rounded-md border border-border bg-card px-2.5 py-2 text-[11px] leading-relaxed text-ink-2'
-          "
-        >
-          <p class="font-medium text-ink">
-            方案 1 为主 + 方案 2 做按需开关（都跑在 Docker Compose 控制面里）：
-          </p>
-          <ul class="list-disc space-y-1 pl-4">
-            <li>
-              日常 90% 的调试和修复（查日志、查状态、重启/更新 Docker、改 systemd/Nginx/Compose）全部走
-              <code class="font-mono-num rounded border border-border bg-secondary px-1 py-[1px] text-[10px] text-ink">ohpd MCP</code>
-              工具层——既给足权限自动跑，又有自动备份、回滚和完整审计；
-            </li>
-            <li>
-              遇到特别刁钻的问题，再由你在面板里临时给某台机器开启受控调试命令权限（记入审计），查完随时关闸。
-            </li>
-          </ul>
-          <p class="text-ink-muted">
-            这样既实现了「高集成 + 真权限调试」，又不会因为给 AI 开权限就把服务器交出去裸奔。
-          </p>
-        </div>
-      </div>
-
-      <!-- Collapsible Session History Drawer -->
-      <div
-        v-if="showHistory"
-        :class="
-          isLooseleaf
-            ? 'shrink-0 border-b-[1.5px] border-[var(--ll-border)] bg-paper/92 px-4 py-2.5'
-            : 'shrink-0 border-b border-border bg-muted/25 px-4 py-2.5'
-        "
-      >
-        <div class="mb-2 flex items-center justify-between gap-2">
-          <span class="font-hand text-xs font-semibold text-ink">
-            历史会话
-          </span>
-          <span class="font-mono-num text-[10px] text-ink-muted">
-            {{ claudeStore.sortedSessions.value.length }} 条
-          </span>
-        </div>
-
-        <div class="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
+          <!-- Subtle Dismissible Context Compaction Banner -->
           <div
-            v-for="sess in claudeStore.sortedSessions.value"
-            :key="sess.id"
-            role="button"
-            tabindex="0"
-            class="group flex cursor-pointer items-center justify-between gap-2 border px-2.5 py-1.5 text-left transition-all"
-            :class="
-              isLooseleaf
-                ? [
-                    'rounded-[5px]',
-                    sess.id === claudeStore.activeSessionId.value
-                      ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] text-ink'
-                      : 'border-ink-border-subtle bg-surface hover:border-[var(--ll-border)] hover:bg-surface-hover',
-                  ]
-                : [
-                    'rounded-md',
-                    sess.id === claudeStore.activeSessionId.value
-                      ? 'border-ring/50 bg-accent text-accent-foreground shadow-xs'
-                      : 'border-border bg-card hover:bg-accent/50',
-                  ]
-            "
-            @click="handleSelectSession(sess.id)"
-            @keydown.enter="handleSelectSession(sess.id)"
+            v-if="compactNotice"
+            role="status"
+            class="mt-1.5 flex items-center justify-between gap-2 rounded border border-[var(--ll-ok-border)] bg-status-ok-bg px-2 py-1 text-[11px] font-medium text-status-ok"
           >
-            <div class="min-w-0 flex-1 space-y-0.5">
-              <div class="flex items-center gap-1.5">
-                <component
-                  :is="scopeIcon(sess.scope.type)"
-                  class="h-3 w-3 shrink-0 text-ink-muted"
-                  aria-hidden="true"
-                />
-                <span class="truncate text-xs font-medium text-ink">
-                  {{ sess.title }}
-                </span>
-              </div>
-              <div class="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted">
-                <Badge variant="outline" size="xs" mono class="h-4 px-1 text-[10px]">
-                  {{ shortScopeTag(sess.scope) }}
-                </Badge>
-                <span class="font-mono-num">{{ sess.messages.length }} 条消息</span>
-                <span>·</span>
-                <span class="font-mono-num">{{ formatTimeShort(sess.updatedAt) }}</span>
-              </div>
-            </div>
-
+            <span class="inline-flex min-w-0 items-center gap-1.5">
+              <CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
+              <span class="truncate">{{ compactNotice }}</span>
+            </span>
             <button
               type="button"
-              class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-ink-faint opacity-70 transition-colors hover:bg-status-danger-bg hover:text-status-danger group-hover:opacity-100"
-              title="删除该会话"
-              aria-label="删除该会话"
-              @click.stop="claudeStore.deleteSession(sess.id)"
+              class="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded opacity-75 transition-opacity hover:opacity-100"
+              aria-label="关闭压缩提示"
+              @click="claudeStore.dismissCompactNotice()"
             >
-              <Trash2 class="h-3 w-3" />
+              <X class="h-3 w-3" />
             </button>
           </div>
         </div>
-      </div>
 
-      <!-- Message Thread -->
-      <div
-        ref="messagesEl"
-        class="ll-paper-canvas min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
-      >
-        <!-- Empty state -->
+        <!-- Collapsible Session History + Search + Batch Cleanup Drawer -->
         <div
-          v-if="!activeSession || activeSession.messages.length === 0"
+          v-if="showHistory"
           :class="
             isLooseleaf
-              ? 'll-ink-shadow space-y-3 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-border)] bg-surface p-3.5'
-              : 'space-y-3 rounded-lg border border-dashed border-border bg-card p-3.5 shadow-xs'
+              ? 'shrink-0 space-y-2 border-b-[1.5px] border-[var(--ll-border)] bg-paper/95 px-3 py-2.5'
+              : 'shrink-0 space-y-2 border-b border-border bg-muted/25 px-3 py-2.5'
           "
         >
-          <div class="space-y-1">
-            <p class="font-hand text-[14px] font-semibold text-ink">
-              已就绪：针对「{{ shortScopeTag(activeScope) }}」进行只读上下文排查
-            </p>
-            <p class="text-[11px] leading-relaxed text-ink-muted">
-              我可读取当前范围关联的探针指标、去重磁盘挂载、容器/systemd 日志与域名链路并给出直达定位链接；如要求执行重启、删文件或改防火墙，将自动触发只读拦截。
-            </p>
-          </div>
-          <InkDivider seed="claude-empty-div" label="推荐排查提问" />
-          <div class="flex flex-col gap-1.5">
-            <button
-              v-for="prompt in suggestedPrompts"
-              :key="prompt"
-              type="button"
-              :class="
-                isLooseleaf
-                  ? 'll-ink-shadow-sm ll-ink-press flex cursor-pointer items-center justify-between gap-2 rounded-[5px] border border-[var(--ll-border)] bg-paper/80 px-2.5 py-2 text-left text-xs text-ink-2 hover:border-[var(--ll-marker-border)] hover:bg-surface-hover hover:text-ink'
-                  : 'flex cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-left text-xs text-ink-2 transition-colors hover:bg-accent hover:text-foreground'
-              "
-              @click="handleSend(prompt)"
-            >
-              <span>{{ prompt }}</span>
-              <ArrowUpRight class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-            </button>
-          </div>
-        </div>
-
-        <!-- Messages -->
-        <template v-else>
-          <article
-            v-for="msg in activeSession.messages"
-            :key="msg.id"
-            class="flex flex-col gap-1"
-            :class="msg.role === 'user' ? 'items-end' : 'items-start'"
-          >
-            <div class="flex items-center gap-1.5 px-0.5 text-[10px] text-ink-muted">
-              <span class="font-hand text-[11px] font-semibold text-ink-2">
-                {{ msg.role === 'user' ? '我' : 'Claude 只读助手' }}
-              </span>
-              <span class="font-mono-num">{{ formatTimeShort(msg.createdAt) }}</span>
-            </div>
-
-            <!-- User bubble -->
-            <div
-              v-if="msg.role === 'user'"
-              :class="
-                isLooseleaf
-                  ? 'll-ink-shadow-sm max-w-[88%] rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2 px-3 py-2 text-xs leading-relaxed text-ink'
-                  : 'max-w-[88%] rounded-lg bg-primary px-3 py-2 text-xs leading-relaxed text-primary-foreground shadow-xs'
-              "
-            >
-              {{ msg.content }}
-            </div>
-
-            <!-- Assistant note -->
-            <div
-              v-else
-              :class="[
-                isLooseleaf
-                  ? 'll-surface-paper ll-ink-shadow w-full rounded-[var(--ll-radius)] border-[1.5px] px-3 py-2.5 text-xs leading-relaxed text-ink-2'
-                  : 'w-full rounded-lg border bg-card px-3 py-2.5 text-xs leading-relaxed text-ink-2 shadow-xs',
-                msg.readOnlyGuardTriggered
-                  ? isLooseleaf
-                    ? 'border-[var(--ll-danger-border)] border-l-[4px] border-l-[var(--ll-danger-bar)]'
-                    : 'border-[var(--ll-danger-border)] border-l-[3px] border-l-[var(--ll-danger-bar)]'
-                  : isLooseleaf
-                    ? 'border-[var(--ll-border)] border-l-[3.5px] border-l-[var(--ll-marker)]'
-                    : 'border-border',
-              ]"
-            >
-              <!-- Read-only guard alert box -->
-              <div
-                v-if="msg.readOnlyGuardTriggered"
+          <!-- Filter & Search Row -->
+          <div class="flex items-center gap-1.5">
+            <div class="inline-flex shrink-0 rounded-md border border-border bg-card p-0.5 text-[11px]">
+              <button
+                type="button"
+                class="cursor-pointer rounded px-2 py-0.5 font-medium transition-colors"
                 :class="
-                  isLooseleaf
-                    ? 'll-ink-shadow-sm mb-2.5 flex items-center gap-1.5 rounded-[5px] border-[1.5px] border-dashed border-[var(--ll-danger-border)] bg-status-danger-bg px-2.5 py-1.5 text-[11px] font-semibold text-status-danger'
-                    : 'mb-2.5 flex items-center gap-1.5 rounded-md border border-dashed border-[var(--ll-danger-border)] bg-status-danger-bg px-2.5 py-1.5 text-[11px] font-medium text-status-danger'
+                  historyFilter === 'all'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-ink-muted hover:text-ink'
                 "
+                @click="historyFilter = 'all'"
               >
-                <ShieldBan class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>只读安全护栏已拦截 · 未执行任何写操作或命令（已记入审计日志）</span>
-              </div>
+                全部
+              </button>
+              <button
+                type="button"
+                :disabled="!currentHostIdForFilter"
+                class="cursor-pointer rounded px-2 py-0.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+                :class="
+                  historyFilter === 'host'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-ink-muted hover:text-ink'
+                "
+                @click="historyFilter = 'host'"
+              >
+                当前主机
+              </button>
+            </div>
 
-              <!-- Structured body -->
-              <div class="space-y-1.5">
-                <template
-                  v-for="(block, idx) in parseMessageBlocks(msg.content)"
-                  :key="idx"
+            <div class="relative min-w-0 flex-1">
+              <Search class="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-ink-faint" />
+              <input
+                v-model="historyQuery"
+                type="text"
+                placeholder="搜索会话标题或主机…"
+                class="h-7 w-full rounded-md border border-input bg-card pr-2 pl-6 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <!-- Session List -->
+          <div class="max-h-52 space-y-1 overflow-y-auto pr-0.5">
+            <div
+              v-if="claudeStore.loadingSessions.value && filteredSessions.length === 0"
+              class="py-3 text-center text-xs text-ink-muted"
+            >
+              正在加载历史会话…
+            </div>
+            <div
+              v-else-if="filteredSessions.length === 0"
+              class="py-3 text-center text-xs text-ink-muted"
+            >
+              没有匹配的会话记录。
+            </div>
+
+            <div
+              v-for="sess in filteredSessions"
+              :key="sess.id"
+              role="button"
+              tabindex="0"
+              class="group flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-left transition-colors"
+              :class="
+                sess.id === claudeStore.activeSessionId.value
+                  ? 'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)]/50 text-ink'
+                  : 'border-border bg-card hover:bg-accent/50'
+              "
+              @click="handleSelectSession(sess.id)"
+              @keydown.enter="handleSelectSession(sess.id)"
+            >
+              <div class="min-w-0 flex-1 space-y-0.5">
+                <!-- Inline Rename Input -->
+                <div
+                  v-if="editingSessionId === sess.id"
+                  class="flex items-center gap-1"
+                  @click.stop
                 >
-                  <ul
-                    v-if="block.type === 'list'"
-                    class="list-disc space-y-1 pl-4"
-                  >
-                    <li
-                      v-for="(line, lIdx) in block.lines"
-                      :key="lIdx"
-                      v-html="line"
-                    />
-                  </ul>
-
-                  <blockquote
-                    v-else-if="block.type === 'quote'"
-                    class="font-mono-num space-y-0.5 rounded-md border border-border border-l-2 border-l-[var(--ll-border-strong)] bg-muted/60 px-2.5 py-1.5 text-[11px] text-ink-2"
-                  >
-                    <div
-                      v-for="(line, lIdx) in block.lines"
-                      :key="lIdx"
-                      class="break-all"
-                      v-html="line"
-                    />
-                  </blockquote>
-
-                  <p
-                    v-else
-                    v-for="(line, lIdx) in block.lines"
-                    :key="lIdx"
-                    v-html="line"
+                  <input
+                    v-model="editingTitleDraft"
+                    type="text"
+                    class="h-6 min-w-0 flex-1 rounded border border-ring bg-background px-1.5 text-xs text-foreground focus:outline-none"
+                    @keydown.enter.prevent="commitRename(sess.id)"
+                    @keydown.esc.prevent="cancelRename"
                   />
-                </template>
+                  <button
+                    type="button"
+                    class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded bg-primary text-primary-foreground"
+                    title="保存标题"
+                    @click="commitRename(sess.id)"
+                  >
+                    <Check class="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-border text-ink-muted"
+                    title="取消"
+                    @click="cancelRename"
+                  >
+                    <X class="h-3 w-3" />
+                  </button>
+                </div>
+
+                <!-- Normal Session Title -->
+                <div v-else class="flex items-center gap-1.5">
+                  <component
+                    :is="scopeIcon(sess.scopeType)"
+                    class="h-3 w-3 shrink-0 text-ink-muted"
+                  />
+                  <span class="truncate text-xs font-medium text-ink">{{ sess.title }}</span>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted">
+                  <Badge variant="outline" size="xs" mono class="h-4 px-1 text-[10px]">
+                    {{ shortScopeTag(scopeFromSession(sess)) }}
+                  </Badge>
+                  <span class="font-mono-num">{{ sess.messageCount }} 消息</span>
+                  <span v-if="sess.toolCallCount > 0" class="font-mono-num">
+                    · {{ sess.toolCallCount }} 工具
+                  </span>
+                  <span>·</span>
+                  <span class="font-mono-num">{{ formatTimeShort(sess.updatedAt) }}</span>
+                </div>
               </div>
 
-              <!-- Clickable Citations -->
-              <div
-                v-if="msg.citations && msg.citations.length > 0"
-                class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-border pt-2"
-              >
-                <span class="font-hand text-[11px] text-ink-muted">直达引用：</span>
+              <div v-if="editingSessionId !== sess.id" class="flex shrink-0 items-center gap-0.5">
                 <button
-                  v-for="cite in msg.citations"
-                  :key="cite.route"
                   type="button"
-                  :class="
-                    isLooseleaf
-                      ? 'll-ink-shadow-sm ll-ink-press inline-flex cursor-pointer items-center gap-1 rounded-[4px] border border-[var(--ll-marker-border)] bg-[var(--ll-marker-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--ll-marker)] hover:bg-[var(--ll-marker)] hover:text-[var(--ll-marker-fg)]'
-                      : 'inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-primary hover:text-primary-foreground'
-                  "
-                  @click="handleCitationClick(cite.route)"
+                  class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-ink-faint opacity-70 hover:bg-accent hover:text-ink group-hover:opacity-100"
+                  title="重命名会话"
+                  aria-label="重命名会话"
+                  @click.stop="startRename(sess)"
                 >
-                  <span>{{ cite.label }}</span>
-                  <ArrowUpRight class="h-3 w-3 shrink-0" />
+                  <Pencil class="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-ink-faint opacity-70 hover:bg-status-danger-bg hover:text-status-danger group-hover:opacity-100"
+                  title="删除该会话"
+                  aria-label="删除该会话"
+                  @click.stop="claudeStore.deleteSession(sess.id)"
+                >
+                  <Trash2 class="h-3 w-3" />
                 </button>
               </div>
             </div>
-          </article>
-
-          <!-- Responding indicator -->
-          <div
-            v-if="claudeStore.isResponding.value"
-            :class="
-              isLooseleaf
-                ? 'll-ink-shadow-sm flex items-center gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-border)] bg-surface px-3 py-2 text-xs text-ink-muted'
-                : 'flex items-center gap-2 rounded-lg border border-dashed border-border bg-card px-3 py-2 text-xs text-muted-foreground'
-            "
-          >
-            <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--ll-marker)]" />
-            <span>正在主控 ohpd 侧汇总只读探针与链路上下文…</span>
           </div>
-        </template>
-      </div>
 
-      <!-- Quick Suggestions + Composer Footer -->
-      <div
-        :class="
-          isLooseleaf
-            ? 'shrink-0 space-y-2 border-t-[1.5px] border-[var(--ll-border)] bg-paper-2/80 px-4 py-2.5'
-            : 'shrink-0 space-y-2 border-t border-border bg-muted/35 px-4 py-2.5'
-        "
-      >
-        <!-- Quick prompt pills when session already has messages -->
-        <div
-          v-if="activeSession && activeSession.messages.length > 0"
-          class="flex flex-wrap items-center gap-1.5"
-        >
-          <button
-            v-for="prompt in suggestedPrompts"
-            :key="prompt"
-            type="button"
-            :class="
-              isLooseleaf
-                ? 'll-ink-shadow-sm ll-ink-press cursor-pointer rounded-[4px] border border-[var(--ll-border)] bg-surface px-2 py-1 text-left text-[11px] leading-snug text-ink-2 hover:border-[var(--ll-marker-border)] hover:text-ink'
-                : 'cursor-pointer rounded-md border border-border bg-card px-2 py-1 text-left text-[11px] leading-snug text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
-            "
-            :disabled="claudeStore.isResponding.value"
-            @click="handleSend(prompt)"
-          >
-            {{ prompt }}
-          </button>
+          <!-- Batch Cleanup Controls + Inline Confirmation -->
+          <div class="space-y-1.5 border-t border-border/70 pt-2">
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <span class="text-[10.5px] text-ink-muted">历史清理（保留系统审计日志）：</span>
+              <div class="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded border border-border bg-card px-1.5 py-0.5 text-[10.5px] text-ink-2 hover:border-status-warn hover:text-status-warn"
+                  @click="requestCleanup('older_than_days', '清理 7 天前的所有历史会话', 7)"
+                >
+                  清理 7 天前
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded border border-border bg-card px-1.5 py-0.5 text-[10.5px] text-ink-2 hover:border-status-warn hover:text-status-warn"
+                  @click="requestCleanup('older_than_days', '清理 30 天前的所有历史会话', 30)"
+                >
+                  清理 30 天前
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded border border-[var(--ll-danger-border)] bg-status-danger-bg/60 px-1.5 py-0.5 text-[10.5px] text-status-danger hover:bg-status-danger-bg"
+                  @click="requestCleanup('all', '清空全部对话历史记录')"
+                >
+                  清空全部
+                </button>
+              </div>
+            </div>
+
+            <!-- Inline Confirmation Strip -->
+            <div
+              v-if="pendingCleanup"
+              class="rounded-md border border-[var(--ll-warn-border)] bg-status-warn-bg p-2 text-[11px] text-ink"
+            >
+              <p class="font-medium text-status-warn">
+                确认{{ pendingCleanup.label }}？
+              </p>
+              <p class="mt-0.5 text-[10.5px] text-ink-muted">
+                仅删除 AI 对话记录与工具快照，系统运维审计日志（audit_logs）将完整保留，不受任何影响。
+              </p>
+              <div class="mt-2 flex items-center justify-end gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  :disabled="cleaningUp"
+                  @click="pendingCleanup = null"
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="xs"
+                  :disabled="cleaningUp"
+                  @click="confirmCleanup"
+                >
+                  <Loader2 v-if="cleaningUp" class="h-3 w-3 animate-spin" />
+                  <span>确认清理</span>
+                </Button>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <form class="flex items-end gap-2" @submit.prevent="handleSend()">
-          <textarea
-            v-model="draft"
-            rows="2"
-            placeholder="基于当前绑定范围输入只读排查问题（Enter 发送，Shift+Enter 换行）…"
-            :class="
-              isLooseleaf
-                ? 'll-ink-shadow-sm min-h-[52px] max-h-28 flex-1 resize-none rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-faint focus:border-[var(--ll-marker)] focus:outline-none focus:ring-2 focus:ring-[var(--ll-marker-soft)]'
-                : 'min-h-[52px] max-h-28 flex-1 resize-none rounded-md border border-input bg-card px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground shadow-xs focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20'
-            "
-            @keydown="handleKeydown"
-          />
-          <Button
-            type="submit"
-            variant="default"
-            size="default"
-            class="h-[52px] px-3"
-            :disabled="!draft.trim() || claudeStore.isResponding.value"
-            :loading="claudeStore.isResponding.value"
+        <!-- Messages Stream -->
+        <div
+          ref="messagesEl"
+          class="ll-paper-canvas min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
+        >
+          <!-- Setup guidance when API Key not configured yet -->
+          <div
+            v-if="claudeStore.hasBootstrapped.value && !claudeStore.isConfigured.value && !claudeStore.loadingConfig.value"
+            class="space-y-2 rounded-lg border border-[var(--ll-warn-border)] bg-status-warn-bg/70 p-3 text-xs"
           >
-            <SendHorizontal v-if="!claudeStore.isResponding.value" class="h-3.5 w-3.5" />
-            <span>发送</span>
-          </Button>
-        </form>
-      </div>
-    </template>
-  </Sheet>
+            <div class="flex items-start gap-2">
+              <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-status-warn" />
+              <div class="min-w-0 space-y-1">
+                <p class="font-semibold text-ink">尚未配置 Claude API Key</p>
+                <p class="text-[11.5px] leading-relaxed text-ink-2">
+                  Claude AI 为平台原生核心能力。配置 Anthropic API Key（或兼容中转接口）后即可开启实时排障、受控工具执行与悬浮终端直播。
+                </p>
+              </div>
+            </div>
+            <div class="flex justify-end">
+              <Button type="button" size="xs" @click="handleOpenConfigPage">
+                <Settings2 class="h-3 w-3" />
+                <span>前往配置 Claude API</span>
+              </Button>
+            </div>
+          </div>
+
+          <!-- Loading active session spinner -->
+          <div
+            v-if="claudeStore.loadingActiveSession.value && (!activeSession || activeSession.messages.length === 0)"
+            class="flex items-center justify-center gap-2 py-8 text-xs text-ink-muted"
+          >
+            <Loader2 class="h-4 w-4 animate-spin" />
+            <span>正在加载会话记录…</span>
+          </div>
+
+          <!-- Empty State -->
+          <div
+            v-else-if="!activeSession || activeSession.messages.length === 0"
+            class="space-y-3 rounded-lg border border-dashed border-border bg-card p-3.5 shadow-xs"
+          >
+            <div class="space-y-1">
+              <p class="font-hand text-[14px] font-semibold text-ink">
+                已就绪 · {{ shortScopeTag(activeScope) }}
+              </p>
+              <p class="text-[11.5px] leading-relaxed text-ink-muted">
+                支持实时巡检探针指标、容器与 systemd 日志、Nginx/域名链路；在主机授权范围内支持写前 Diff 审批、自动备份与悬浮终端实时跟播。
+              </p>
+            </div>
+            <InkDivider seed="claude-empty-div" label="快速开始排查" />
+            <div class="flex flex-col gap-1.5">
+              <button
+                v-for="prompt in suggestedPrompts"
+                :key="prompt"
+                type="button"
+                :disabled="claudeStore.isResponding.value"
+                class="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-muted/35 px-2.5 py-2 text-left text-xs text-ink-2 transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                @click="handleSend(prompt)"
+              >
+                <span>{{ prompt }}</span>
+                <ArrowUpRight class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+              </button>
+            </div>
+          </div>
+
+          <!-- Message Thread -->
+          <template v-else>
+            <article
+              v-for="msg in activeSession.messages"
+              :key="msg.id"
+              class="flex flex-col gap-1"
+              :class="msg.role === 'user' ? 'items-end' : 'items-start'"
+            >
+              <div class="flex items-center gap-1.5 px-0.5 text-[10px] text-ink-muted">
+                <span class="font-hand text-[11px] font-semibold text-ink-2">
+                  {{ msg.role === 'user' ? '我' : 'Claude AI' }}
+                </span>
+                <span class="font-mono-num">{{ formatTimeShort(msg.createdAt) }}</span>
+                <span v-if="msg.role === 'assistant' && msg.model" class="font-mono-num text-ink-faint">
+                  · {{ msg.model }}
+                </span>
+              </div>
+
+              <!-- User Bubble -->
+              <div
+                v-if="msg.role === 'user'"
+                :class="
+                  isLooseleaf
+                    ? 'll-ink-shadow-sm max-w-[88%] whitespace-pre-wrap break-words rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2 px-3 py-2 text-xs leading-relaxed text-ink'
+                    : 'max-w-[88%] whitespace-pre-wrap break-words rounded-lg bg-primary px-3 py-2 text-xs leading-relaxed text-primary-foreground shadow-xs'
+                "
+              >
+                {{ msg.content }}
+              </div>
+
+              <!-- Assistant Card -->
+              <div
+                v-else
+                :class="
+                  isLooseleaf
+                    ? 'll-surface-paper ll-ink-shadow w-full space-y-2.5 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] px-3 py-2.5 text-xs leading-relaxed text-ink-2'
+                    : 'w-full space-y-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-xs leading-relaxed text-ink-2 shadow-xs'
+                "
+              >
+                <!-- 1. Collapsible Thinking Block -->
+                <div
+                  v-if="showThinkingSetting && msg.thinkingText"
+                  class="overflow-hidden rounded-md border border-border/80 bg-muted/35"
+                >
+                  <button
+                    type="button"
+                    class="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] font-medium text-ink-muted hover:text-ink"
+                    @click="
+                      toggleThinking(
+                        msg.id,
+                        isThinkingExpanded(msg.id, msg.status === 'streaming', Boolean(msg.content)),
+                      )
+                    "
+                  >
+                    <span class="inline-flex items-center gap-1.5">
+                      <Brain class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
+                      <span>思考过程</span>
+                      <Loader2
+                        v-if="msg.status === 'streaming' && !msg.content"
+                        class="h-3 w-3 animate-spin text-[var(--ll-marker)]"
+                      />
+                      <span v-else class="font-mono-num text-[10px] text-ink-faint">
+                        ({{ msg.thinkingText.length }} 字)
+                      </span>
+                    </span>
+                    <ChevronDown
+                      v-if="isThinkingExpanded(msg.id, msg.status === 'streaming', Boolean(msg.content))"
+                      class="h-3.5 w-3.5"
+                    />
+                    <ChevronRight v-else class="h-3.5 w-3.5" />
+                  </button>
+
+                  <div
+                    v-if="isThinkingExpanded(msg.id, msg.status === 'streaming', Boolean(msg.content))"
+                    class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words border-t border-border/70 px-2.5 py-2 text-[11px] leading-relaxed text-ink-muted"
+                  >
+                    {{ msg.thinkingText }}
+                  </div>
+                </div>
+
+                <!-- 2. Interleaved Chronological Segments (Pre-tool text -> Tool Cards -> Post-tool text) -->
+                <template
+                  v-for="seg in buildAssistantSegments(msg)"
+                  :key="seg.key"
+                >
+                  <!-- Tool Call Group Segment -->
+                  <div v-if="seg.kind === 'tools'" class="space-y-2">
+                    <div
+                      v-for="tc in seg.toolCalls"
+                      :key="tc.id"
+                      class="overflow-hidden rounded-md border bg-muted/20"
+                      :class="
+                        tc.status === 'pending_approval'
+                          ? 'border-[var(--ll-warn-border)]'
+                          : tc.status === 'error' || tc.status === 'blocked'
+                            ? 'border-[var(--ll-danger-border)]'
+                            : 'border-border'
+                      "
+                    >
+                      <!-- Tool Header: Clean 2-row layout (Line 1: Name/Category/Host + right actions; Line 2: Summary + unbroken status·ms) -->
+                      <div class="space-y-1 px-2.5 py-2">
+                        <div class="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                            @click="toggleToolExpanded(tc.id)"
+                          >
+                            <Loader2
+                              v-if="tc.status === 'running'"
+                              class="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ll-marker)]"
+                            />
+                            <Clock
+                              v-else-if="tc.status === 'pending_approval'"
+                              class="h-3.5 w-3.5 shrink-0 text-status-warn"
+                            />
+                            <CheckCircle2
+                              v-else-if="tc.status === 'success'"
+                              class="h-3.5 w-3.5 shrink-0 text-status-ok"
+                            />
+                            <Ban
+                              v-else-if="tc.status === 'rejected'"
+                              class="h-3.5 w-3.5 shrink-0 text-status-warn"
+                            />
+                            <ShieldBan
+                              v-else-if="tc.status === 'blocked'"
+                              class="h-3.5 w-3.5 shrink-0 text-status-danger"
+                            />
+                            <XCircle
+                              v-else
+                              class="h-3.5 w-3.5 shrink-0 text-status-danger"
+                            />
+
+                            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                              <span class="font-mono-num text-[11px] font-semibold text-ink break-all">
+                                {{ tc.toolName }}
+                              </span>
+                              <span
+                                class="shrink-0 rounded border px-1 py-[0.5px] text-[9.5px] font-medium leading-tight"
+                                :class="toolCategoryBadge(tc.category).cls"
+                              >
+                                {{ toolCategoryBadge(tc.category).label }}
+                              </span>
+                              <span
+                                v-if="tc.hostName || tc.hostId"
+                                class="max-w-[150px] shrink-0 truncate rounded bg-secondary px-1.5 py-[0.5px] font-mono-num text-[10px] text-ink-2"
+                                :title="tc.hostName || tc.hostId"
+                              >
+                                {{ tc.hostName || tc.hostId }}
+                              </span>
+                            </div>
+                          </button>
+
+                          <div class="flex shrink-0 items-center gap-1">
+                            <!-- Open in Live Terminal PiP (strictly driven by backend executionMode === 'ssh') -->
+                            <button
+                              v-if="tc.executionMode === 'ssh'"
+                              type="button"
+                              class="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-border bg-card px-1.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:border-[var(--ll-marker)] hover:text-[var(--ll-marker)]"
+                              title="在悬浮实时终端窗中查看/跟播输出"
+                              @click="handleOpenToolInPip(tc)"
+                            >
+                              <Terminal class="h-3 w-3 shrink-0" />
+                              <span class="whitespace-nowrap">直播终端</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              class="inline-flex h-6 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-ink-muted hover:bg-accent hover:text-ink"
+                              :aria-label="isToolExpanded(tc.id) ? '收起工具输出' : '展开工具输出'"
+                              @click="toggleToolExpanded(tc.id)"
+                            >
+                              <ChevronDown v-if="isToolExpanded(tc.id)" class="h-3.5 w-3.5" />
+                              <ChevronRight v-else class="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <!-- Row 2: Unbroken Status/Latency + Readable Summary (line-clamp-2 break-words, never mid-number truncate) -->
+                        <button
+                          type="button"
+                          class="flex w-full cursor-pointer items-baseline justify-between gap-2 pl-5 text-left"
+                          @click="toggleToolExpanded(tc.id)"
+                        >
+                          <p class="min-w-0 flex-1 line-clamp-2 break-words text-[11px] leading-snug text-ink-muted">
+                            {{ tc.summary }}
+                          </p>
+                          <span
+                            class="shrink-0 whitespace-nowrap font-mono-num text-[10px] font-medium"
+                            :class="toolStatusClass(tc.status)"
+                          >
+                            {{ toolStatusLabel(tc.status) }}<template v-if="typeof tc.durationMs === 'number'"> · {{ tc.durationMs }}ms</template>
+                          </span>
+                        </button>
+                      </div>
+
+                      <!-- Interactive 1-Click Web SSH Launch Strip (typed backend uiAction) -->
+                      <div
+                        v-if="tc.uiAction?.type === 'open_web_ssh'"
+                        class="space-y-1.5 border-t border-border/70 bg-card/85 px-2.5 py-2"
+                      >
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
+                          <span class="inline-flex items-center gap-1 text-[11px] font-medium text-ink">
+                            <Terminal class="h-3 w-3 text-[var(--ll-marker)]" />
+                            <span>交互式 Web SSH 入口</span>
+                          </span>
+                          <span
+                            v-if="tc.uiAction.initialCommand"
+                            class="inline-flex items-center gap-1 rounded border border-border bg-secondary/80 px-1.5 py-0.5 font-mono-num text-[10px] text-ink-2"
+                          >
+                            <span>建议命令:</span>
+                            <code class="font-semibold text-ink">{{ tc.uiAction.initialCommand }}</code>
+                          </span>
+                        </div>
+
+                        <p
+                          v-if="!tc.uiAction.webSshPluginEnabled"
+                          class="text-[11px] text-status-warn"
+                        >
+                          「SSH 网页终端」插件当前未启用，请在插件设置中启用后使用。
+                        </p>
+
+                        <div
+                          v-else-if="tc.uiAction.targets.length > 0"
+                          class="flex flex-wrap items-center gap-1.5"
+                        >
+                          <template
+                            v-for="target in tc.uiAction.targets"
+                            :key="target.hostId"
+                          >
+                            <button
+                              v-if="target.ready"
+                              type="button"
+                              :title="target.sshTarget ? `前往 ${target.sshTarget} 交互式终端` : `打开 ${target.hostName} SSH 终端`"
+                              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ll-marker-border)] bg-[var(--ll-marker-soft)] px-2 py-1 text-[11px] font-medium text-[var(--ll-marker)] transition-colors hover:bg-[var(--ll-marker)] hover:text-[var(--ll-marker-fg)]"
+                              @click="handleOpenWebSshTarget(target, tc.uiAction.initialCommand)"
+                            >
+                              <Terminal class="h-3 w-3 shrink-0" />
+                              <span>打开 {{ target.hostName }} SSH 终端</span>
+                              <ArrowUpRight class="h-3 w-3 shrink-0 opacity-75" />
+                            </button>
+
+                            <span
+                              v-else
+                              class="inline-flex items-center gap-1 rounded-md border border-dashed border-border bg-muted/50 px-2 py-1 text-[11px] text-ink-muted"
+                              :title="target.reasonLabel || target.reason || '暂不可用'"
+                            >
+                              <AlertTriangle class="h-3 w-3 shrink-0 text-status-warn" />
+                              <span>{{ target.hostName }}</span>
+                              <span v-if="target.reasonLabel || target.reason" class="text-[10px] opacity-80">({{ target.reasonLabel || target.reason }})</span>
+                            </span>
+                          </template>
+                        </div>
+                      </div>
+
+                      <!-- Inline Diff Approval Card (when pending_approval or matching pending approval) -->
+                      <div
+                        v-if="
+                          tc.status === 'pending_approval' ||
+                          (findApprovalForTool(tc) && findApprovalForTool(tc)?.status === 'pending')
+                        "
+                        class="border-t border-[var(--ll-warn-border)] bg-status-warn-bg/50 p-2.5"
+                      >
+                        <div class="mb-2 flex items-center justify-between gap-2">
+                          <span class="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-status-warn">
+                            <ShieldAlert class="h-3.5 w-3.5 shrink-0" />
+                            <span>写前审批 · 请确认以下变更</span>
+                          </span>
+                          <span
+                            v-if="getToolDiff(tc, findApprovalForTool(tc))"
+                            class="font-mono-num text-[10.5px]"
+                          >
+                            <span class="text-emerald-600 dark:text-emerald-400">
+                              +{{ getToolDiff(tc, findApprovalForTool(tc))!.added }}
+                            </span>
+                            <span class="mx-1 text-ink-faint">/</span>
+                            <span class="text-rose-600 dark:text-rose-400">
+                              -{{ getToolDiff(tc, findApprovalForTool(tc))!.removed }}
+                            </span>
+                          </span>
+                        </div>
+
+                        <!-- Red / Green Unified Line Diff -->
+                        <div
+                          v-if="getToolDiff(tc, findApprovalForTool(tc))"
+                          class="max-h-56 overflow-auto rounded border border-border bg-[#0d1117] font-mono-num text-[11px] leading-[1.45] text-slate-200"
+                        >
+                          <div
+                            v-for="(line, dIdx) in getToolDiff(tc, findApprovalForTool(tc))!.lines"
+                            :key="dIdx"
+                            class="flex px-2 whitespace-pre"
+                            :class="
+                              line.type === 'add'
+                                ? 'bg-emerald-500/20 text-emerald-200'
+                                : line.type === 'del'
+                                  ? 'bg-rose-500/20 text-rose-200'
+                                  : 'text-slate-400'
+                            "
+                          >
+                            <span class="w-8 shrink-0 select-none pr-2 text-right opacity-55">
+                              {{ line.oldLine ?? '' }}
+                            </span>
+                            <span class="w-8 shrink-0 select-none pr-2 text-right opacity-55">
+                              {{ line.newLine ?? '' }}
+                            </span>
+                            <span class="w-4 shrink-0 select-none font-bold">
+                              {{ line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ' }}
+                            </span>
+                            <span class="flex-1">{{ line.text }}</span>
+                          </div>
+                        </div>
+
+                        <!-- Structured Action Payload fallback when no file diff -->
+                        <pre
+                          v-else-if="findApprovalForTool(tc)?.argsJson || tc.argsJson"
+                          class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-card p-2 font-mono-num text-[11px] text-ink"
+                        >{{ formatArgsPretty(findApprovalForTool(tc)?.argsJson || tc.argsJson) }}</pre>
+
+                        <div
+                          v-if="findApprovalForTool(tc)?.id || tc.approvalId"
+                          class="mt-2.5 flex items-center justify-end gap-2"
+                        >
+                          <Button
+                            type="button"
+                            variant="destructive-outline"
+                            size="xs"
+                            :disabled="
+                              Boolean(
+                                claudeStore.decidingApprovalIds.value[
+                                  findApprovalForTool(tc)?.id || tc.approvalId || ''
+                                ],
+                              )
+                            "
+                            @click="
+                              claudeStore.decideApproval(
+                                findApprovalForTool(tc)?.id || tc.approvalId || '',
+                                'reject',
+                              )
+                            "
+                          >
+                            <Ban class="h-3 w-3" />
+                            <span>拒绝</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="default"
+                            size="xs"
+                            :disabled="
+                              Boolean(
+                                claudeStore.decidingApprovalIds.value[
+                                  findApprovalForTool(tc)?.id || tc.approvalId || ''
+                                ],
+                              )
+                            "
+                            @click="
+                              claudeStore.decideApproval(
+                                findApprovalForTool(tc)?.id || tc.approvalId || '',
+                                'approve',
+                              )
+                            "
+                          >
+                            <Loader2
+                              v-if="
+                                claudeStore.decidingApprovalIds.value[
+                                  findApprovalForTool(tc)?.id || tc.approvalId || ''
+                                ]
+                              "
+                              class="h-3 w-3 animate-spin"
+                            />
+                            <Check v-else class="h-3 w-3" />
+                            <span>批准执行</span>
+                          </Button>
+                        </div>
+                      </div>
+
+                      <!-- Collapsible Output & Backup Details -->
+                      <div
+                        v-if="isToolExpanded(tc.id)"
+                        class="space-y-1.5 border-t border-border/70 bg-card/70 p-2"
+                      >
+                        <div v-if="tc.backupPath" class="flex items-center gap-1.5 text-[10.5px] text-status-ok">
+                          <Wrench class="h-3 w-3 shrink-0" />
+                          <span class="font-mono-num truncate">自动备份：{{ tc.backupPath }}</span>
+                        </div>
+
+                        <pre
+                          v-if="tc.output"
+                          class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded border border-border/80 bg-[#0d1117] p-2 font-mono-num text-[11px] leading-snug text-slate-200"
+                        >{{ tc.output }}</pre>
+                        <p v-else class="text-[11px] text-ink-faint">（暂无文本输出）</p>
+
+                        <p v-if="tc.truncated" class="text-[10.5px] text-status-warn">
+                          输出较长已自动截断保存；完整实时流可在悬浮终端或审计详情查看。
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Markdown Text Segment -->
+                  <div v-else class="space-y-1.5">
+                    <template
+                      v-for="(block, idx) in parseMessageBlocks(seg.content)"
+                      :key="`${seg.key}:${idx}`"
+                    >
+                      <h4
+                        v-if="block.type === 'heading'"
+                        :class="[
+                          'pt-1 font-semibold text-ink',
+                          (block.headingLevel ?? 3) <= 2 ? 'text-[13px]' : 'text-[12px]',
+                        ]"
+                        v-html="block.lines[0]"
+                      />
+
+                      <hr
+                        v-else-if="block.type === 'hr'"
+                        class="my-1.5 border-border/70"
+                      />
+
+                      <div
+                        v-else-if="block.type === 'table'"
+                        :class="
+                          isLooseleaf
+                            ? 'my-2 overflow-x-auto rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface'
+                            : 'my-2 overflow-x-auto rounded-md border border-border bg-card'
+                        "
+                      >
+                        <table class="w-full border-collapse text-left text-[11px] leading-snug">
+                          <thead>
+                            <tr
+                              :class="
+                                isLooseleaf
+                                  ? 'border-b-[1.5px] border-[var(--ll-border)] bg-paper-2/80 text-ink'
+                                  : 'border-b border-border bg-muted/60 text-ink'
+                              "
+                            >
+                              <th
+                                v-for="(cell, cIdx) in block.headers ?? []"
+                                :key="cIdx"
+                                class="whitespace-nowrap px-2.5 py-1.5 font-semibold"
+                                :class="tableAlignClass(block.alignments?.[cIdx])"
+                                v-html="cell"
+                              />
+                            </tr>
+                          </thead>
+                          <tbody class="divide-y divide-border/70">
+                            <tr
+                              v-for="(row, rIdx) in block.rows ?? []"
+                              :key="rIdx"
+                              class="transition-colors odd:bg-transparent even:bg-muted/20 hover:bg-accent/40"
+                            >
+                              <td
+                                v-for="(cell, cIdx) in row"
+                                :key="cIdx"
+                                class="px-2.5 py-1.5 align-top text-ink-2"
+                                :class="tableAlignClass(block.alignments?.[cIdx])"
+                                v-html="cell"
+                              />
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div
+                        v-else-if="block.type === 'code'"
+                        class="overflow-hidden rounded-md border border-slate-700/80 bg-[#0d1117] text-slate-200"
+                      >
+                        <div class="flex items-center justify-between border-b border-slate-800 bg-[#161b22] px-2.5 py-1 text-[10px] text-slate-400">
+                          <span class="font-mono-num">{{ block.lang }}</span>
+                          <button
+                            type="button"
+                            class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] hover:bg-slate-800 hover:text-white"
+                            @click="copyCodeBlock(block.rawCode ?? '', `${seg.key}:${idx}`)"
+                          >
+                            <Check v-if="copiedCodeKey === `${seg.key}:${idx}`" class="h-3 w-3 text-emerald-400" />
+                            <Copy v-else class="h-3 w-3" />
+                            <span>{{ copiedCodeKey === `${seg.key}:${idx}` ? '已复制' : '复制' }}</span>
+                          </button>
+                        </div>
+                        <pre class="max-h-72 overflow-x-auto p-2.5 font-mono-num text-[11px] leading-relaxed"><code>{{ block.rawCode }}</code></pre>
+                      </div>
+
+                      <ul v-else-if="block.type === 'list'" class="list-disc space-y-1 pl-4">
+                        <li v-for="(line, lIdx) in block.lines" :key="lIdx" v-html="line" />
+                      </ul>
+
+                      <ol
+                        v-else-if="block.type === 'ordered-list'"
+                        :start="block.start ?? 1"
+                        class="list-decimal space-y-1 pl-5"
+                      >
+                        <li v-for="(line, lIdx) in block.lines" :key="lIdx" v-html="line" />
+                      </ol>
+
+                      <blockquote
+                        v-else-if="block.type === 'quote'"
+                        class="font-mono-num space-y-0.5 rounded-md border border-border border-l-2 border-l-[var(--ll-border-strong)] bg-muted/60 px-2.5 py-1.5 text-[11px] text-ink-2"
+                      >
+                        <div
+                          v-for="(line, lIdx) in block.lines"
+                          :key="lIdx"
+                          class="break-all"
+                          v-html="line"
+                        />
+                      </blockquote>
+
+                      <p
+                        v-else
+                        v-for="(line, lIdx) in block.lines"
+                        :key="lIdx"
+                        class="break-words"
+                        v-html="line"
+                      />
+                    </template>
+                  </div>
+                </template>
+
+                <!-- Streaming placeholder before first token -->
+                <div
+                  v-if="msg.status === 'streaming' && !msg.content && msg.toolCalls.length === 0 && !msg.thinkingText"
+                  class="flex items-center gap-2 text-[11.5px] text-ink-muted"
+                >
+                  <Loader2 class="h-3.5 w-3.5 animate-spin text-[var(--ll-marker)]" />
+                  <span>正在连接 Claude 控制面并分析上下文…</span>
+                </div>
+
+                <!-- Error / Cancelled Banner -->
+                <div
+                  v-if="msg.status === 'error' || msg.status === 'cancelled'"
+                  class="flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px]"
+                  :class="
+                    msg.status === 'cancelled'
+                      ? 'border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn'
+                      : 'border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
+                  "
+                >
+                  <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span class="min-w-0 break-words">
+                    {{ msg.errorMessage || (msg.status === 'cancelled' ? '已中断本次执行' : '执行出现错误') }}
+                  </span>
+                </div>
+
+                <!-- Token stats footer -->
+                <div
+                  v-if="msg.status === 'done' && (msg.inputTokens || msg.outputTokens)"
+                  class="flex items-center justify-end gap-2 border-t border-border/50 pt-1.5 font-mono-num text-[10px] text-ink-faint"
+                >
+                  <span>输入 {{ formatTokens(msg.inputTokens) }}</span>
+                  <span>·</span>
+                  <span>输出 {{ formatTokens(msg.outputTokens) }}</span>
+                </div>
+              </div>
+            </article>
+          </template>
+        </div>
+
+        <!-- Bottom Composer + Per-Session Model & Thinking Quick Selectors -->
+        <div
+          :class="
+            isLooseleaf
+              ? 'shrink-0 space-y-2 border-t-[1.5px] border-[var(--ll-border)] bg-paper-2/85 px-3 py-2.5'
+              : 'shrink-0 space-y-2 border-t border-border bg-muted/30 px-3 py-2.5'
+          "
+        >
+          <form class="flex items-end gap-2" @submit.prevent="handleSend()">
+            <textarea
+              v-model="draft"
+              rows="2"
+              placeholder="输入运维排查或修复指令（Enter 发送，Shift+Enter 换行）…"
+              :disabled="claudeStore.isResponding.value"
+              :class="
+                isLooseleaf
+                  ? 'll-ink-shadow-sm min-h-[52px] max-h-32 flex-1 resize-none rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-faint focus:border-[var(--ll-marker)] focus:outline-none disabled:opacity-60'
+                  : 'min-h-[52px] max-h-32 flex-1 resize-none rounded-md border border-input bg-card px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground shadow-xs focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20 disabled:opacity-60'
+              "
+              @keydown="handleKeydown"
+            />
+
+            <!-- Interrupt button while streaming -->
+            <Button
+              v-if="claudeStore.isResponding.value"
+              type="button"
+              variant="destructive"
+              size="default"
+              class="h-[52px] shrink-0 px-3"
+              title="立即中断当前 AI 执行与工具调用"
+              @click="claudeStore.cancelStreaming()"
+            >
+              <Pause class="h-3.5 w-3.5" />
+              <span>中断</span>
+            </Button>
+
+            <!-- Send button -->
+            <Button
+              v-else
+              type="submit"
+              variant="default"
+              size="default"
+              class="h-[52px] shrink-0 px-3"
+              :disabled="!draft.trim()"
+            >
+              <SendHorizontal class="h-3.5 w-3.5" />
+              <span>发送</span>
+            </Button>
+          </form>
+
+          <!-- Composer Footer: Model + Live Refresh + Starry Thinking Effort Popover -->
+          <div data-thinking-popover class="relative flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+              <div class="inline-flex min-w-0 items-center gap-1">
+                <select
+                  :value="effectiveModel"
+                  :disabled="claudeStore.isResponding.value"
+                  aria-label="选择会话模型"
+                  class="h-6 max-w-[175px] cursor-pointer truncate rounded border border-border bg-card px-1.5 font-mono-num text-[11px] text-ink focus:border-ring focus:outline-none disabled:opacity-50"
+                  @change="handleModelChange(($event.target as HTMLSelectElement).value)"
+                >
+                  <option v-for="m in modelOptions" :key="m" :value="m">
+                    {{ m }}
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  :disabled="claudeStore.fetchingModels.value || claudeStore.isResponding.value"
+                  class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border border-border bg-card text-ink-muted transition-colors hover:border-[var(--ll-marker)] hover:text-[var(--ll-marker)] disabled:cursor-not-allowed disabled:opacity-45"
+                  title="在线拉取接口最新可用模型列表"
+                  aria-label="拉取最新模型"
+                  @click="handleRefreshModelsInDrawer"
+                >
+                  <RefreshCw
+                    class="h-3 w-3"
+                    :class="claudeStore.fetchingModels.value ? 'animate-spin text-[var(--ll-marker)]' : ''"
+                  />
+                </button>
+              </div>
+
+              <!-- Starry Thinking Effort Popover Trigger -->
+              <button
+                type="button"
+                :disabled="claudeStore.isResponding.value"
+                :aria-expanded="showThinkingPopover"
+                :title="`${activeThinkingMeta.label}思考：${activeThinkingMeta.hint}`"
+                class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-50"
+                :class="
+                  effectiveThinking === 'max'
+                    ? 'border-fuchsia-400/60 bg-gradient-to-r from-blue-500/15 via-violet-500/18 to-fuchsia-500/18 text-violet-700 hover:border-fuchsia-400 dark:text-violet-200'
+                    : effectiveThinking === 'high'
+                      ? 'border-violet-400/60 bg-violet-500/12 text-violet-700 hover:border-violet-400 dark:text-violet-300'
+                      : effectiveThinking === 'medium' || effectiveThinking === 'low'
+                        ? 'border-blue-400/50 bg-blue-500/10 text-blue-700 hover:border-blue-400 dark:text-blue-300'
+                        : 'border-border bg-card text-ink-muted hover:text-ink'
+                "
+                @click="showThinkingPopover = !showThinkingPopover"
+              >
+                <Sparkles class="h-3 w-3 shrink-0" />
+                <span>思考 · {{ activeThinkingMeta.label }}</span>
+              </button>
+            </div>
+
+            <span class="hidden text-[10px] text-ink-faint sm:inline">
+              Ctrl/⌘+J 开关
+            </span>
+
+            <!-- Full-width Anchored Starry Effort Popover Card (never clips inside 440px docked pane) -->
+            <Transition
+              enter-active-class="transition duration-140 ease-out"
+              enter-from-class="translate-y-1.5 scale-95 opacity-0"
+              enter-to-class="translate-y-0 scale-100 opacity-100"
+              leave-active-class="transition duration-100 ease-in"
+              leave-from-class="translate-y-0 scale-100 opacity-100"
+              leave-to-class="translate-y-1 scale-95 opacity-0"
+            >
+              <div
+                v-if="showThinkingPopover"
+                class="absolute inset-x-0 bottom-full z-20 mb-2 rounded-xl shadow-2xl"
+              >
+                <ThinkingEffortSlider
+                  :model-value="effectiveThinking"
+                  :model-label="effectiveModel"
+                  compact
+                  :disabled="claudeStore.isResponding.value"
+                  @update:model-value="handleThinkingChange"
+                />
+              </div>
+            </Transition>
+          </div>
+        </div>
+      </aside>
+    </Transition>
+  </Teleport>
 </template>

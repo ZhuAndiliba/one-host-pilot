@@ -586,3 +586,52 @@ func TestWebSSHTerminal_MultiHostKeyAlgorithmPreferenceMatchesKnownHosts(t *test
 	}
 	dialAndExpectReady("hashed-ecdsa")
 }
+
+func TestPreferredHostKeyAlgorithmsSinglePass(t *testing.T) {
+	tmp := t.TempDir()
+	edKey := generateTestEd25519Key(t, tmp, "ed_host")
+
+	ecdsaPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ecdsa: %v", err)
+	}
+	ecdsaSigner, err := ssh.NewSignerFromKey(ecdsaPriv)
+	if err != nil {
+		t.Fatalf("ecdsa signer: %v", err)
+	}
+
+	knownHostsPath := filepath.Join(tmp, "known_hosts")
+	hashedNon22 := knownhosts.HashHostname("[10.20.30.40]:2222")
+	content := strings.Join([]string{
+		"# comment line",
+		"not-a-valid-known-hosts-line",
+		"@revoked 10.20.30.40 " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(edKey.signer.PublicKey()))),
+		knownhosts.Line([]string{"10.20.30.41"}, edKey.signer.PublicKey()),
+		knownhosts.Line([]string{hashedNon22}, ecdsaSigner.PublicKey()),
+	}, "\n") + "\n"
+	if err := os.WriteFile(knownHostsPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write known_hosts: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.MasterSSHKnownHosts = knownHostsPath
+	srv := NewServer(cfg, NewMemStore())
+
+	// Plain port 22 entry -> ssh-ed25519 promoted first.
+	algosPlain := srv.preferredHostKeyAlgorithms("10.20.30.41:22")
+	if len(algosPlain) == 0 || algosPlain[0] != ssh.KeyAlgoED25519 {
+		t.Fatalf("expected ssh-ed25519 first for plain port-22 host, got %v", algosPlain)
+	}
+
+	// Hashed non-22 entry -> ecdsa-sha2-nistp256 promoted first!
+	algosHashed := srv.preferredHostKeyAlgorithms("10.20.30.40:2222")
+	if len(algosHashed) == 0 || algosHashed[0] != ssh.KeyAlgoECDSA256 {
+		t.Fatalf("expected ecdsa-sha2-nistp256 first for hashed [host]:2222 entry, got %v", algosHashed)
+	}
+
+	// Revoked line is ignored -> falls back cleanly to default order.
+	algosRevoked := srv.preferredHostKeyAlgorithms("10.20.30.40:22")
+	if len(algosRevoked) == 0 || algosRevoked[0] != defaultSSHHostKeyAlgorithms[0] {
+		t.Fatalf("expected default order for revoked/unknown host, got %v", algosRevoked)
+	}
+}

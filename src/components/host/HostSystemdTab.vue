@@ -9,10 +9,12 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Square,
   Terminal,
 } from 'lucide-vue-next'
 import type { CollectorState, ServerNode, SystemdUnit } from '@/types/domain'
+import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button, Input } from '@/components/ui'
@@ -34,6 +36,20 @@ const props = defineProps<{
 
 const router = useRouter()
 const opsStore = useOpsStore()
+const claudeStore = useClaudeStore()
+
+function diagnoseUnit(unit: SystemdUnit) {
+  claudeStore.askWithScope(
+    {
+      type: 'host',
+      targetId: props.host.id,
+      label: props.host.name,
+      sublabel: `systemd · ${unit.name}`,
+      routePath: `/hosts/${props.host.id}?tab=systemd&focus=${encodeURIComponent(unit.id)}`,
+    },
+    `请排查主机「${props.host.name}」(${props.host.id}) 上的 systemd 单元 ${unit.name}（状态：${unit.activeState}/${unit.subState}，开机自启：${unit.enabled ? '是' : '否'}）。请查看其 unit 配置和最近 journalctl 日志，分析状态或潜在故障。`,
+  )
+}
 
 type StatusFilter = 'all' | 'running' | 'abnormal'
 const statusFilter = ref<StatusFilter>('all')
@@ -332,6 +348,16 @@ function linkedServiceName(serviceId: string | undefined): string {
                 <!-- 操作按钮 -->
                 <td class="whitespace-nowrap py-1.5 pl-2 pr-3 text-right" @click.stop>
                   <div class="inline-flex items-center justify-end gap-1">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      class="h-6 px-1.5 text-[11px] text-marker hover:bg-marker/10 hover:text-marker"
+                      :title="`让 Claude AI 诊断 ${unit.name}`"
+                      aria-label="AI 诊断服务"
+                      @click="diagnoseUnit(unit)"
+                    >
+                      <Sparkles class="h-3 w-3" />
+                    </Button>
                     <Button
                       size="xs"
                       variant="outline"

@@ -151,6 +151,11 @@ const BUILTIN_PLUGINS: PluginMeta[] = [
 ]
 
 const VALID_PLUGIN_IDS = new Set<string>(BUILTIN_PLUGINS.map((p) => p.id))
+/** Native core capabilities retained in backend plugin_configs for legacy compatibility, never toggleable */
+const NON_TOGGLEABLE_PLUGIN_IDS = new Set<PluginId>(['claude'])
+const TOGGLEABLE_BUILTIN_PLUGINS = BUILTIN_PLUGINS.filter(
+  (p) => !NON_TOGGLEABLE_PLUGIN_IDS.has(p.id),
+)
 
 function createDefaultMap(): Record<PluginId, boolean> {
   const map = {} as Record<PluginId, boolean>
@@ -173,11 +178,18 @@ const plugins = computed<PluginWithState[]>(() =>
   })),
 )
 
-const enabledCount = computed<number>(
-  () => BUILTIN_PLUGINS.filter((meta) => enabledMap.value[meta.id]).length,
+const toggleablePlugins = computed<PluginWithState[]>(() =>
+  TOGGLEABLE_BUILTIN_PLUGINS.map((meta) => ({
+    ...meta,
+    enabled: enabledMap.value[meta.id],
+  })),
 )
 
-const totalCount = computed<number>(() => BUILTIN_PLUGINS.length)
+const enabledCount = computed<number>(
+  () => TOGGLEABLE_BUILTIN_PLUGINS.filter((meta) => enabledMap.value[meta.id]).length,
+)
+
+const totalCount = computed<number>(() => TOGGLEABLE_BUILTIN_PLUGINS.length)
 
 function getPlugin(id: PluginId): PluginWithState | undefined {
   const meta = BUILTIN_PLUGINS.find((p) => p.id === id)
@@ -280,11 +292,16 @@ function togglePlugin(id: PluginId): boolean {
 
 async function resetPlugins(): Promise<void> {
   const ops = useOpsStore()
-  const targets = BUILTIN_PLUGINS.filter((meta) => enabledMap.value[meta.id] !== meta.defaultEnabled)
+  const targets = TOGGLEABLE_BUILTIN_PLUGINS.filter(
+    (meta) => enabledMap.value[meta.id] !== meta.defaultEnabled,
+  )
   if (targets.length === 0) return
 
   const prevSnapshot = { ...enabledMap.value }
-  const nextSnapshot = createDefaultMap()
+  const nextSnapshot = { ...enabledMap.value }
+  for (const meta of TOGGLEABLE_BUILTIN_PLUGINS) {
+    nextSnapshot[meta.id] = meta.defaultEnabled
+  }
   enabledMap.value = nextSnapshot
 
   const results = await Promise.allSettled(
@@ -328,6 +345,7 @@ function getDisabledNotice(id: PluginId): {
 export function usePluginStore() {
   return {
     plugins,
+    toggleablePlugins,
     enabledMap,
     enabledCount,
     totalCount,

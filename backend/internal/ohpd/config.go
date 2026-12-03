@@ -26,6 +26,7 @@ const (
 	DefaultLocalHostID         = "host-ubuntu-main"
 	DefaultDistDir             = "/var/lib/ohp/dist"
 	DefaultInstallScriptPath   = "/programs/one-host-pilot/deploy/install-probe.sh"
+	DefaultInternalMCPURL      = "http://ohp-api:18090/api/v1/mcp"
 )
 
 // Config holds runtime settings for ohpd.
@@ -49,6 +50,9 @@ type Config struct {
 	DefaultProbeServerURL string
 	DistDir               string
 	InstallScriptPath     string
+	ClaudeRunnerURL       string
+	ClaudeRunnerSecret    string
+	InternalMCPURL        string
 }
 
 // IsLocalHostDisabled reports whether an OHP_LOCAL_HOST_ID value explicitly
@@ -81,6 +85,7 @@ func DefaultConfig() Config {
 		LocalHostID:         DefaultLocalHostID,
 		DistDir:             DefaultDistDir,
 		InstallScriptPath:   DefaultInstallScriptPath,
+		InternalMCPURL:      DefaultInternalMCPURL,
 	}
 }
 
@@ -135,6 +140,15 @@ func LoadConfigFromEnv() (Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("OHP_INSTALL_SCRIPT_PATH")); v != "" {
 		cfg.InstallScriptPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_CLAUDE_RUNNER_URL")); v != "" {
+		cfg.ClaudeRunnerURL = strings.TrimRight(v, "/")
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_CLAUDE_RUNNER_SECRET")); v != "" {
+		cfg.ClaudeRunnerSecret = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_INTERNAL_MCP_URL")); v != "" {
+		cfg.InternalMCPURL = v
 	}
 	if v := strings.TrimSpace(os.Getenv("OHP_LISTEN_ADDR")); v != "" {
 		cfg.ListenAddr = v

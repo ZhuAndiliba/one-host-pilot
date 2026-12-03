@@ -14,7 +14,6 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
-  DialogOverlay,
   DialogPortal,
   DialogRoot,
   DialogTitle,
@@ -22,6 +21,7 @@ import {
 } from 'reka-ui'
 import { X } from 'lucide-vue-next'
 import { buildInkLinePath } from '@/lib/ink'
+import { registerOverlayEscape } from '@/lib/overlayStack'
 import { cn } from '@/lib/utils'
 import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
@@ -37,6 +37,10 @@ export interface SheetProps {
   description?: string
   showClose?: boolean
   preventClose?: boolean
+  /** Render on the elevated sheet layer (above assistant drawer & PiP) with a single unified scrim */
+  elevated?: boolean
+  /** Outside interaction selector ignored by non-elevated sheets (default: '[data-overlay-layer]') */
+  ignoreOutsideSelector?: string
   class?: HTMLAttributes['class']
   bodyClass?: HTMLAttributes['class']
 }
@@ -46,6 +50,8 @@ const props = withDefaults(defineProps<SheetProps>(), {
   size: 'md',
   showClose: true,
   preventClose: false,
+  elevated: false,
+  ignoreOutsideSelector: '[data-overlay-layer]',
 })
 
 const emit = defineEmits<{
@@ -209,10 +215,95 @@ const sideClasses = computed(() => {
     widthMap[props.size]
   )
 })
-function onDismissGuard(e: Event) {
-  if (props.preventClose) {
+const localOpen = ref<boolean>(Boolean(props.open ?? props.defaultOpen))
+watch(
+  () => props.open,
+  (next) => {
+    if (next !== undefined) {
+      localOpen.value = next
+    }
+  }
+)
+const isSheetOpen = computed(() => (props.open !== undefined ? props.open : localOpen.value))
+
+const sheetZClass = computed(() =>
+  props.elevated ? 'z-[var(--z-elevated-sheet)]' : 'z-[var(--z-sheet)]'
+)
+
+let unregisterEsc: (() => void) | null = null
+
+function clearEscRegistration() {
+  if (unregisterEsc) {
+    unregisterEsc()
+    unregisterEsc = null
+  }
+}
+
+watch(
+  isSheetOpen,
+  (openNow) => {
+    clearEscRegistration()
+    if (openNow) {
+      unregisterEsc = registerOverlayEscape(`sheet:${uid}`, () => {
+        if (!props.preventClose) {
+          handleOpenChange(false)
+        }
+      })
+    }
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  clearEscRegistration()
+})
+
+function handleOpenChange(next: boolean) {
+  localOpen.value = next
+  emit('update:open', next)
+}
+
+function isTargetMatchingSelector(
+  target: EventTarget | null | undefined,
+  selector: string,
+): boolean {
+  if (!target || !selector || typeof Element === 'undefined') return false
+  if (target instanceof Element) {
+    return Boolean(target.closest(selector))
+  }
+  if (target instanceof Node && target.parentElement) {
+    return Boolean(target.parentElement.closest(selector))
+  }
+  return false
+}
+
+function isEventInsideIgnoredLayer(e: Event): boolean {
+  if (props.elevated) return false
+  const selector = props.ignoreOutsideSelector?.trim()
+  if (!selector) return false
+  if (isTargetMatchingSelector(e.target, selector)) return true
+  const detail = (e as CustomEvent<{ originalEvent?: Event }>).detail
+  const orig = detail?.originalEvent
+  if (orig) {
+    if (isTargetMatchingSelector(orig.target, selector)) return true
+    if (typeof orig.composedPath === 'function') {
+      for (const node of orig.composedPath()) {
+        if (isTargetMatchingSelector(node, selector)) return true
+      }
+    }
+  }
+  return false
+}
+
+function onOutsideGuard(e: Event) {
+  if (props.preventClose || isEventInsideIgnoredLayer(e)) {
     e.preventDefault()
   }
+}
+
+function onEscapeKeyDown(e: KeyboardEvent) {
+  // Handled centrally in LIFO order by overlayStack.ts
+  e.preventDefault()
 }
 </script>
 
@@ -220,28 +311,42 @@ function onDismissGuard(e: Event) {
   <DialogRoot
     :open="open"
     :default-open="defaultOpen"
-    @update:open="emit('update:open', $event)"
+    :modal="false"
+    @update:open="handleOpenChange"
   >
     <DialogTrigger v-if="$slots.trigger" as-child>
       <slot name="trigger" />
     </DialogTrigger>
 
     <DialogPortal>
-      <DialogOverlay
-        class="ll-animate-fade-in fixed inset-0 z-50 bg-[var(--ll-scrim)] backdrop-blur-[1px]"
+      <div
+        v-if="isSheetOpen"
+        aria-hidden="true"
+        :data-overlay-layer="elevated ? 'true' : undefined"
+        :class="
+          cn(
+            'll-animate-fade-in fixed inset-0 bg-[var(--ll-scrim)] backdrop-blur-[1px]',
+            sheetZClass
+          )
+        "
+        @click="!preventClose && handleOpenChange(false)"
       />
       <DialogContent
         ref="contentRef"
+        :data-overlay-layer="elevated ? 'true' : undefined"
         :class="
           cn(
-            'fixed z-50 flex flex-col focus:outline-none',
+            'fixed flex flex-col focus:outline-none',
+            sheetZClass,
             isLooseleaf ? 'll-surface-paper text-ink' : 'bg-card text-card-foreground',
             sideClasses,
             props.class
           )
         "
-        @interact-outside="onDismissGuard"
-        @escape-key-down="onDismissGuard"
+        @interact-outside="onOutsideGuard"
+        @pointer-down-outside="onOutsideGuard"
+        @focus-outside="onOutsideGuard"
+        @escape-key-down="onEscapeKeyDown"
       >
         <!-- Looseleaf Mode: Hand-Drawn Double Ink Border along Sheet Opening Edge -->
         <template v-if="isLooseleaf">

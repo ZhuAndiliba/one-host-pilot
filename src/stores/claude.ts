@@ -1,13 +1,41 @@
-import { computed, ref } from 'vue'
-import type {
-  ChatCitation,
-  ChatMessage,
-  ChatScope,
-  ChatSession,
-} from '../types/domain'
-import { useOpsStore } from './ops'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ApiError } from '@/lib/http'
+import { claudeApi } from '@/lib/claudeApi'
+import { useOpsStore } from '@/stores/ops'
+import type { ChatScope } from '@/types/domain'
+import {
+  CLAUDE_DEFAULTS,
+  CLAUDE_MODEL_PRESETS,
+  type ClaudeApprovalDTO,
+  type ClaudeConfigDTO,
+  type ClaudeDockMode,
+  type ClaudeHostPolicyDTO,
+  type ClaudeListModelsRequest,
+  type ClaudeListModelsResponse,
+  type ClaudeMessageDTO,
+  type ClaudeModelInfo,
+  type ClaudePipChunk,
+  type ClaudePipMode,
+  type ClaudeSessionDetailDTO,
+  type ClaudeSessionSummaryDTO,
+  type ClaudeSessionView,
+  type ClaudeSseEvent,
+  type ClaudeThinkingEffort,
+  type ClaudeToolCallRecord,
+  type CleanupClaudeSessionsRequest,
+  type CleanupClaudeSessionsResponse,
+  type CompactClaudeSessionResponse,
+  type TestClaudeConfigRequest,
+  type TestClaudeConfigResponse,
+  type UpdateClaudeConfigRequest,
+  type UpdateClaudeHostPolicyRequest,
+} from '@/types/claude'
 
-const CLAUDE_STORAGE_KEY = 'sc_claude_sessions_v1'
+const DOCK_MODE_STORAGE_KEY = 'ohp_claude_dock_mode_v1'
+const PIP_MODE_STORAGE_KEY = 'ohp_claude_pip_mode_v1'
+const ACTIVE_SESSION_STORAGE_KEY = 'ohp_claude_active_session_v1'
+const MAX_PIP_CHUNKS = 600
+const MAX_INLINE_STREAM_OUTPUT = 16_384
 
 const DEFAULT_GLOBAL_SCOPE: ChatScope = {
   type: 'global',
@@ -16,96 +44,450 @@ const DEFAULT_GLOBAL_SCOPE: ChatScope = {
   routePath: '/',
 }
 
-const LEGACY_MOCK_PATTERN =
-  /\b(hk-prod-01|sg-app-01|jp-tyo-02|de-fra-01|us-sjc-01|cn-sh-db-01|bkp-osaka-01|ep-console-edgecraft|ep-api-nebula|svc-prod-api|svc-edge-console|svc-edge-worker|proj-nebula|proj-edgecraft|edgecraft-console|nebulaops\.cn|chat-sess-sg-console|chat-sess-global-triage|chat-sess-hk-oom)\b/i
+function readStorage(key: string): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadInitialDockMode(): ClaudeDockMode {
+  return readStorage(DOCK_MODE_STORAGE_KEY) === 'docked' ? 'docked' : 'drawer'
+}
+
+function loadInitialPipMode(): ClaudePipMode {
+  return readStorage(PIP_MODE_STORAGE_KEY) === 'quiet' ? 'quiet' : 'auto'
+}
 
 function uid(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
 }
 
 function nowIso(): string {
   return new Date().toISOString()
 }
 
-function createEmptyGlobalSession(): ChatSession {
-  const ts = nowIso()
+export function scopeFromSession(
+  s: Pick<
+    ClaudeSessionSummaryDTO,
+    'scopeType' | 'scopeTargetId' | 'scopeLabel' | 'scopeSublabel' | 'scopeRoutePath'
+  >,
+): ChatScope {
   return {
-    id: uid('chat-sess'),
-    title: '全局运维排查会话',
-    scope: { ...DEFAULT_GLOBAL_SCOPE },
-    createdAt: ts,
-    updatedAt: ts,
-    messages: [],
+    type: s.scopeType,
+    targetId: s.scopeTargetId,
+    label: s.scopeLabel || DEFAULT_GLOBAL_SCOPE.label,
+    sublabel: s.scopeSublabel || undefined,
+    routePath: s.scopeRoutePath || '/',
   }
 }
 
-function isLegacyMockSession(session: ChatSession): boolean {
-  if (LEGACY_MOCK_PATTERN.test(session.id) || LEGACY_MOCK_PATTERN.test(session.title)) {
-    return true
+function toSessionView(detail: ClaudeSessionDetailDTO): ClaudeSessionView {
+  return {
+    ...detail,
+    scope: scopeFromSession(detail),
   }
-  const scopeText = `${session.scope?.targetId ?? ''} ${session.scope?.label ?? ''} ${session.scope?.sublabel ?? ''} ${session.scope?.routePath ?? ''}`
-  if (LEGACY_MOCK_PATTERN.test(scopeText)) return true
-  if (
-    Array.isArray(session.messages) &&
-    session.messages.some((m) => LEGACY_MOCK_PATTERN.test(m.content ?? ''))
-  ) {
-    return true
-  }
-  return false
 }
 
-function loadSessions(): ChatSession[] {
-  if (typeof window === 'undefined') return [createEmptyGlobalSession()]
-  try {
-    const raw = window.localStorage.getItem(CLAUDE_STORAGE_KEY)
-    if (!raw) return [createEmptyGlobalSession()]
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return [createEmptyGlobalSession()]
-    }
-    const cleaned = (parsed as ChatSession[]).filter((s) => s && !isLegacyMockSession(s))
-    if (cleaned.length !== parsed.length) {
-      if (cleaned.length > 0) {
-        window.localStorage.setItem(CLAUDE_STORAGE_KEY, JSON.stringify(cleaned))
-      } else {
-        window.localStorage.removeItem(CLAUDE_STORAGE_KEY)
-      }
-    }
-    return cleaned.length > 0 ? cleaned : [createEmptyGlobalSession()]
-  } catch {
-    return [createEmptyGlobalSession()]
+/* ============================================================================
+ * Shared Lightweight Viewport & Countdown Utilities
+ * ========================================================================== */
+
+const viewportXl = ref<boolean>(
+  typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
+)
+let viewportXlConsumers = 0
+
+function syncViewportXl(): void {
+  if (typeof window !== 'undefined') {
+    viewportXl.value = window.innerWidth >= 1280
   }
 }
+
+export function useViewportXl() {
+  onMounted(() => {
+    syncViewportXl()
+    if (typeof window !== 'undefined' && viewportXlConsumers === 0) {
+      window.addEventListener('resize', syncViewportXl)
+    }
+    viewportXlConsumers += 1
+  })
+  onBeforeUnmount(() => {
+    viewportXlConsumers = Math.max(0, viewportXlConsumers - 1)
+    if (typeof window !== 'undefined' && viewportXlConsumers === 0) {
+      window.removeEventListener('resize', syncViewportXl)
+    }
+  })
+  return viewportXl
+}
+
+const sharedNowMs = ref<number>(Date.now())
+let secondTickerConsumers = 0
+let secondTickerId: ReturnType<typeof setInterval> | null = null
+
+export function useSecondTicker() {
+  onMounted(() => {
+    sharedNowMs.value = Date.now()
+    if (secondTickerConsumers === 0 && !secondTickerId) {
+      secondTickerId = setInterval(() => {
+        sharedNowMs.value = Date.now()
+      }, 1000)
+    }
+    secondTickerConsumers += 1
+  })
+  onBeforeUnmount(() => {
+    secondTickerConsumers = Math.max(0, secondTickerConsumers - 1)
+    if (secondTickerConsumers === 0 && secondTickerId) {
+      clearInterval(secondTickerId)
+      secondTickerId = null
+    }
+  })
+  return sharedNowMs
+}
+
+export function computeRemainingSeconds(
+  expiresAt: string | undefined,
+  fallbackSec: number,
+  nowMs: number,
+): number {
+  if (expiresAt) {
+    const exp = Date.parse(expiresAt)
+    if (!Number.isNaN(exp)) {
+      return Math.max(0, Math.floor((exp - nowMs) / 1000))
+    }
+  }
+  return Math.max(0, fallbackSec)
+}
+
+export function formatRemainingCountdown(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec))
+  const mins = Math.floor(safe / 60)
+  const secs = safe % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
+/* ============================================================================
+ * Singleton Reactive State
+ * ========================================================================== */
 
 const isOpen = ref<boolean>(false)
-const sessions = ref<ChatSession[]>(loadSessions())
-const activeSessionId = ref<string>(sessions.value[0]?.id ?? '')
+const dockMode = ref<ClaudeDockMode>(loadInitialDockMode())
+const settingsSheetOpen = ref<boolean>(false)
+
+const config = ref<ClaudeConfigDTO | null>(null)
+const loadingConfig = ref<boolean>(false)
+const configError = ref<string | null>(null)
+const togglingKillSwitch = ref<boolean>(false)
+const fetchedModels = ref<ClaudeModelInfo[]>([])
+const fetchingModels = ref<boolean>(false)
+const fetchModelsError = ref<string | null>(null)
+
+const policies = ref<ClaudeHostPolicyDTO[]>([])
+const loadingPolicies = ref<boolean>(false)
+const policyByHostId = ref<Record<string, ClaudeHostPolicyDTO>>({})
+
+const sessions = ref<ClaudeSessionSummaryDTO[]>([])
+const sessionDetails = ref<Record<string, ClaudeSessionDetailDTO>>({})
+const activeSessionId = ref<string>(readStorage(ACTIVE_SESSION_STORAGE_KEY) ?? '')
+const pendingScope = ref<ChatScope | null>(null)
+const draftModel = ref<string>('')
+const draftThinkingEffort = ref<ClaudeThinkingEffort | ''>('')
+
+const hasBootstrapped = ref<boolean>(false)
+const loadingSessions = ref<boolean>(false)
+const loadingActiveSession = ref<boolean>(false)
+const sessionError = ref<string | null>(null)
+
 const isResponding = ref<boolean>(false)
+const streamingSessionId = ref<string | null>(null)
+const decidingApprovalIds = ref<Record<string, boolean>>({})
+const compactingSession = ref<boolean>(false)
+const compactNotice = ref<string | null>(null)
 
-function persistSessions(): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(CLAUDE_STORAGE_KEY, JSON.stringify(sessions.value.slice(0, 40)))
-  } catch {
-    // ignore
-  }
-}
+// Live Terminal PiP State (「电子斗蛐蛐」悬浮实时终端)
+const pipOpen = ref<boolean>(false)
+const pipMode = ref<ClaudePipMode>(loadInitialPipMode())
+const pipMinimized = ref<boolean>(false)
+const pipActiveHostId = ref<string>('')
+const pipActiveHostName = ref<string>('')
+const pipActiveCommand = ref<string>('')
+const pipActiveToolCallId = ref<string>('')
+const pipLogSeq = ref<number>(0)
+const pipChunks = ref<ClaudePipChunk[]>([])
 
-const activeSession = computed<ChatSession | undefined>(() =>
-  sessions.value.find((s) => s.id === activeSessionId.value),
-)
+type PipChunkListener = (chunk: ClaudePipChunk) => void
+const pipListeners = new Set<PipChunkListener>()
+const pipEmittedToolIds = new Set<string>()
 
-/**
- * 严格派生自当前激活会话原本绑定的 scope，绝不随外部页面路由被动串台。
- */
-const activeScope = computed<ChatScope>(() => activeSession.value?.scope ?? DEFAULT_GLOBAL_SCOPE)
+let activeAbortController: AbortController | null = null
+let cancelRequestedForRun = false
+let pipDismissedForCurrentRun = false
+let bootstrapPromise: Promise<void> | null = null
 
-const sortedSessions = computed<ChatSession[]>(() =>
+/* ============================================================================
+ * Derived Computeds
+ * ========================================================================== */
+
+const sortedSessions = computed<ClaudeSessionSummaryDTO[]>(() =>
   [...sessions.value].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
 )
 
+const activeSession = computed<ClaudeSessionView | undefined>(() => {
+  const id = activeSessionId.value
+  if (!id) return undefined
+  const detail = sessionDetails.value[id]
+  if (detail) return toSessionView(detail)
+  const summary = sessions.value.find((s) => s.id === id)
+  if (!summary) return undefined
+  return toSessionView({
+    ...summary,
+    messages: [],
+    pendingApprovals: [],
+  })
+})
+
+/**
+ * 严格派生自当前激活会话原本绑定的 scope（或新建过程中的 pendingScope），绝不随外部页面路由被动串台。
+ */
+const activeScope = computed<ChatScope>(() => {
+  if (activeSession.value) return activeSession.value.scope
+  if (pendingScope.value) return pendingScope.value
+  return DEFAULT_GLOBAL_SCOPE
+})
+
+const pendingApprovals = computed<ClaudeApprovalDTO[]>(() => {
+  const active = activeSession.value
+  if (!active) return []
+  return active.pendingApprovals.filter((a) => a.status === 'pending')
+})
+
+const pendingApprovalsCount = computed<number>(() => {
+  let total = 0
+  const counted = new Set<string>()
+  for (const detail of Object.values(sessionDetails.value)) {
+    for (const appr of detail.pendingApprovals) {
+      if (appr.status === 'pending' && !counted.has(appr.id)) {
+        counted.add(appr.id)
+        total += 1
+      }
+    }
+  }
+  return total
+})
+
+const availableModels = computed<string[]>(() => {
+  const seen = new Set<string>()
+  const list: string[] = []
+  const add = (m?: string) => {
+    const trimmed = m?.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    list.push(trimmed)
+  }
+  add(config.value?.defaultModel)
+  const customModels = config.value?.customModels ?? []
+  for (const cm of customModels) add(cm)
+  for (const fm of fetchedModels.value) add(fm.id)
+  if (fetchedModels.value.length === 0 && customModels.length === 0) {
+    for (const preset of CLAUDE_MODEL_PRESETS) add(preset)
+  }
+  return list
+})
+
+const effectiveModel = computed<string>(
+  () =>
+    activeSession.value?.model ||
+    draftModel.value ||
+    config.value?.defaultModel ||
+    availableModels.value[0] ||
+    CLAUDE_DEFAULTS.model,
+)
+
+const effectiveThinkingEffort = computed<ClaudeThinkingEffort>(
+  () =>
+    activeSession.value?.thinkingEffort ||
+    draftThinkingEffort.value ||
+    config.value?.thinkingEffort ||
+    CLAUDE_DEFAULTS.thinkingEffort,
+)
+
+const isConfigured = computed<boolean>(() => Boolean(config.value?.configured))
+
+/* ============================================================================
+ * PiP Live Terminal Bus
+ * ========================================================================== */
+
+function formatChunkForTerminal(chunk: string, stream: 'stdout' | 'stderr' | 'meta' | 'banner'): string {
+  if (!chunk) return ''
+  const normalized = chunk.replace(/\r?\n/g, '\r\n')
+  if (stream === 'banner' || stream === 'stdout') return normalized
+  const hasAnsi = /\x1b\[/.test(normalized)
+  if (hasAnsi) return normalized
+  if (stream === 'stderr') return `\x1b[31m${normalized}\x1b[0m`
+  return `\x1b[90m${normalized}\x1b[0m`
+}
+
+function pushPipChunk(entry: Omit<ClaudePipChunk, 'seq' | 'timestamp'>): ClaudePipChunk {
+  const nextSeq = pipLogSeq.value + 1
+  pipLogSeq.value = nextSeq
+  const full: ClaudePipChunk = {
+    ...entry,
+    seq: nextSeq,
+    timestamp: nowIso(),
+  }
+  const next = [...pipChunks.value, full]
+  pipChunks.value = next.length > MAX_PIP_CHUNKS ? next.slice(next.length - MAX_PIP_CHUNKS) : next
+  if (entry.toolCallId) {
+    pipEmittedToolIds.add(entry.toolCallId)
+  }
+  for (const listener of pipListeners) {
+    try {
+      listener(full)
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+  return full
+}
+
+function onPipChunk(cb: PipChunkListener): () => void {
+  pipListeners.add(cb)
+  return () => {
+    pipListeners.delete(cb)
+  }
+}
+
+function setPipMode(mode: ClaudePipMode): void {
+  pipMode.value = mode
+  writeStorage(PIP_MODE_STORAGE_KEY, mode)
+}
+
+function openPip(options?: {
+  hostId?: string
+  hostName?: string
+  command?: string
+  toolCall?: ClaudeToolCallRecord
+  sessionId?: string
+}): void {
+  pipDismissedForCurrentRun = false
+  pipOpen.value = true
+  pipMinimized.value = false
+
+  if (options?.toolCall) {
+    const tc = options.toolCall
+    const hostId = tc.hostId || options.hostId || pipActiveHostId.value
+    const hostName = tc.hostName || options.hostName || hostId || 'ohpd'
+    const cmdLabel = tc.command || tc.summary || tc.toolName
+    if (hostId) pipActiveHostId.value = hostId
+    if (hostName) pipActiveHostName.value = hostName
+    if (tc.status === 'running') {
+      pipActiveCommand.value = cmdLabel
+      pipActiveToolCallId.value = tc.id
+    }
+    // If this tool call hasn't been written into the PiP buffer yet (e.g. historical record), replay it
+    if (tc.id && !pipEmittedToolIds.has(tc.id)) {
+      pushPipChunk({
+        sessionId: options.sessionId ?? activeSessionId.value,
+        toolCallId: tc.id,
+        hostId: hostId || '',
+        hostName,
+        stream: 'banner',
+        command: cmdLabel,
+        toolName: tc.toolName,
+        chunk: `\r\n\x1b[1;36m$ [${hostName}] ${cmdLabel}\x1b[0m\r\n`,
+      })
+      const bodyStream =
+        tc.status === 'error' || tc.status === 'blocked' || tc.status === 'rejected'
+          ? 'stderr'
+          : 'stdout'
+      if (tc.output) {
+        pushPipChunk({
+          sessionId: options.sessionId ?? activeSessionId.value,
+          toolCallId: tc.id,
+          hostId: hostId || '',
+          hostName,
+          stream: bodyStream,
+          chunk: formatChunkForTerminal(tc.output, bodyStream),
+        })
+      }
+      if (tc.status !== 'running') {
+        const dur = typeof tc.durationMs === 'number' ? ` (${tc.durationMs}ms)` : ''
+        const prefix = tc.output && !tc.output.endsWith('\n') ? '\r\n' : ''
+        const footer =
+          tc.status === 'success'
+            ? `${prefix}\x1b[32m✓ 完成${dur}\x1b[0m\r\n`
+            : tc.status === 'rejected'
+              ? `${prefix}\x1b[33m⊘ 已由管理员拒绝${dur}\x1b[0m\r\n`
+              : `${prefix}\x1b[31m✗ ${tc.status || 'error'}${dur}\x1b[0m\r\n`
+        pushPipChunk({
+          sessionId: options.sessionId ?? activeSessionId.value,
+          toolCallId: tc.id,
+          hostId: hostId || '',
+          hostName,
+          stream: 'banner',
+          chunk: footer,
+        })
+      }
+    }
+    return
+  }
+
+  if (options?.hostId) pipActiveHostId.value = options.hostId
+  if (options?.hostName) pipActiveHostName.value = options.hostName
+  if (options?.command) pipActiveCommand.value = options.command
+}
+
+function closePip(): void {
+  pipOpen.value = false
+  if (isResponding.value) {
+    pipDismissedForCurrentRun = true
+  }
+}
+
+function togglePip(): void {
+  if (pipOpen.value) {
+    closePip()
+  } else {
+    openPip()
+  }
+}
+
+function togglePipMinimized(force?: boolean): void {
+  pipMinimized.value = typeof force === 'boolean' ? force : !pipMinimized.value
+}
+
+function clearPipLogs(): void {
+  pipChunks.value = []
+  pipEmittedToolIds.clear()
+}
+
+/* ============================================================================
+ * Drawer & Dock Mode Controls
+ * ========================================================================== */
+
+function setDockMode(mode: ClaudeDockMode): void {
+  dockMode.value = mode
+  writeStorage(DOCK_MODE_STORAGE_KEY, mode)
+}
+
+function toggleDockMode(): void {
+  setDockMode(dockMode.value === 'docked' ? 'drawer' : 'docked')
+}
+
 function openDrawer(): void {
   isOpen.value = true
+  void bootstrap()
 }
 
 function closeDrawer(): void {
@@ -114,573 +496,1248 @@ function closeDrawer(): void {
 
 function toggleDrawer(): void {
   isOpen.value = !isOpen.value
-}
-
-function createSession(scope: ChatScope, initialTitle?: string): ChatSession {
-  const ts = nowIso()
-  const frozenScope: ChatScope = {
-    type: scope.type,
-    targetId: scope.targetId,
-    label: scope.label,
-    sublabel: scope.sublabel,
-    routePath: scope.routePath,
+  if (isOpen.value) {
+    void bootstrap()
   }
-  const title = initialTitle?.trim() || `${frozenScope.label} · 排查会话`
-  const created: ChatSession = {
-    id: uid('chat-sess'),
-    title,
-    scope: frozenScope,
-    createdAt: ts,
-    updatedAt: ts,
-    messages: [],
+}
+
+function openSettingsSheet(): void {
+  settingsSheetOpen.value = true
+  if (!config.value && !loadingConfig.value) {
+    void loadConfig(true)
   }
-  sessions.value = [created, ...sessions.value]
-  activeSessionId.value = created.id
-  persistSessions()
-  return created
 }
 
-function selectSession(sessionId: string): ChatSession | undefined {
-  const found = sessions.value.find((s) => s.id === sessionId)
-  if (!found) return undefined
-  // 严格仅切换 activeSessionId，保留该会话原本绑定的 found.scope，不做任何覆盖
-  activeSessionId.value = found.id
-  return found
+function closeSettingsSheet(): void {
+  settingsSheetOpen.value = false
 }
 
-function openWithScope(scope: ChatScope, options?: { forceNew?: boolean }): ChatSession {
+/* ============================================================================
+ * Config & Per-Host Policy Operations
+ * ========================================================================== */
+
+async function loadConfig(silent = false): Promise<ClaudeConfigDTO | null> {
+  if (!silent) loadingConfig.value = true
+  configError.value = null
+  try {
+    const dto = await claudeApi.getConfig()
+    config.value = dto
+    return dto
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '加载 Claude 配置失败'
+    configError.value = msg
+    return null
+  } finally {
+    if (!silent) loadingConfig.value = false
+  }
+}
+
+async function saveConfig(payload: UpdateClaudeConfigRequest): Promise<ClaudeConfigDTO> {
+  const dto = await claudeApi.updateConfig(payload)
+  config.value = dto
+  configError.value = null
+  return dto
+}
+
+async function toggleGlobalWriteKillSwitch(next?: boolean): Promise<boolean> {
+  if (togglingKillSwitch.value) return false
+  togglingKillSwitch.value = true
+  try {
+    if (!config.value) {
+      await loadConfig(true)
+    }
+    const target =
+      typeof next === 'boolean' ? next : !Boolean(config.value?.globalWriteKillSwitch)
+    // Only send globalWriteKillSwitch so backend preserves all existing settings & encrypted API key
+    const dto = await claudeApi.updateConfig({ globalWriteKillSwitch: target })
+    config.value = dto
+    configError.value = null
+    const ops = useOpsStore()
+    ops.setFeedback(
+      dto.globalWriteKillSwitch ? 'warn' : 'success',
+      dto.globalWriteKillSwitch
+        ? '已开启全局 AI 写权限急停：当前仅允许只读排查，所有写操作与临时调试已立即阻断。'
+        : '已恢复全局 AI 写权限：各主机恢复按自身权限策略运行。',
+    )
+    void ops.refreshAuditLogs()
+    return true
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '切换全局 AI 写权限急停开关失败'
+    configError.value = msg
+    useOpsStore().setFeedback('error', `切换写权限急停失败：${msg}`)
+    return false
+  } finally {
+    togglingKillSwitch.value = false
+  }
+}
+
+async function testConfig(payload?: TestClaudeConfigRequest): Promise<TestClaudeConfigResponse> {
+  return claudeApi.testConfig(payload)
+}
+
+async function fetchAvailableModels(
+  override?: ClaudeListModelsRequest,
+): Promise<ClaudeListModelsResponse> {
+  fetchingModels.value = true
+  fetchModelsError.value = null
+  try {
+    const res = await claudeApi.listModels(override)
+    if (res.ok) {
+      fetchedModels.value = res.models
+      if (res.models.length === 0) {
+        fetchModelsError.value = res.message || '接口连通成功，但未返回任何模型。'
+      }
+    } else {
+      fetchModelsError.value = res.message || '拉取模型列表失败'
+    }
+    return res
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '拉取模型列表失败'
+    fetchModelsError.value = msg
+    return { ok: false, models: [], message: msg }
+  } finally {
+    fetchingModels.value = false
+  }
+}
+
+function upsertPolicyLocal(dto: ClaudeHostPolicyDTO): void {
+  policyByHostId.value = {
+    ...policyByHostId.value,
+    [dto.hostId]: dto,
+  }
+  const idx = policies.value.findIndex((p) => p.hostId === dto.hostId)
+  if (idx === -1) {
+    policies.value = [...policies.value, dto]
+  } else {
+    const next = [...policies.value]
+    next[idx] = dto
+    policies.value = next
+  }
+}
+
+async function loadPolicies(): Promise<ClaudeHostPolicyDTO[]> {
+  loadingPolicies.value = true
+  try {
+    const items = await claudeApi.listPolicies()
+    policies.value = items
+    const nextMap: Record<string, ClaudeHostPolicyDTO> = { ...policyByHostId.value }
+    for (const item of items) {
+      nextMap[item.hostId] = item
+    }
+    policyByHostId.value = nextMap
+    return items
+  } finally {
+    loadingPolicies.value = false
+  }
+}
+
+async function loadHostPolicy(hostId: string): Promise<ClaudeHostPolicyDTO> {
+  const dto = await claudeApi.getHostPolicy(hostId)
+  upsertPolicyLocal(dto)
+  return dto
+}
+
+async function saveHostPolicy(
+  hostId: string,
+  payload: UpdateClaudeHostPolicyRequest,
+): Promise<ClaudeHostPolicyDTO> {
+  const dto = await claudeApi.updateHostPolicy(hostId, payload)
+  upsertPolicyLocal(dto)
+  return dto
+}
+
+async function toggleHostDebugShell(
+  hostId: string,
+  enabled: boolean,
+  ttlMinutes?: number,
+): Promise<ClaudeHostPolicyDTO> {
+  const dto = await claudeApi.toggleDebugShell(hostId, { enabled, ttlMinutes })
+  upsertPolicyLocal(dto)
+  return dto
+}
+
+/* ============================================================================
+ * Sessions & History Operations
+ * ========================================================================== */
+
+function upsertSessionSummaryLocal(summary: ClaudeSessionSummaryDTO): void {
+  const idx = sessions.value.findIndex((s) => s.id === summary.id)
+  if (idx === -1) {
+    sessions.value = [summary, ...sessions.value]
+  } else {
+    const next = [...sessions.value]
+    next[idx] = summary
+    sessions.value = next
+  }
+}
+
+function setSessionDetailLocal(detail: ClaudeSessionDetailDTO): void {
+  sessionDetails.value = {
+    ...sessionDetails.value,
+    [detail.id]: detail,
+  }
+  upsertSessionSummaryLocal({
+    id: detail.id,
+    title: detail.title,
+    scopeType: detail.scopeType,
+    scopeTargetId: detail.scopeTargetId,
+    scopeLabel: detail.scopeLabel,
+    scopeSublabel: detail.scopeSublabel,
+    scopeRoutePath: detail.scopeRoutePath,
+    model: detail.model,
+    thinkingEffort: detail.thinkingEffort,
+    cliSessionId: detail.cliSessionId,
+    lastContextTokens: detail.lastContextTokens,
+    messageCount: detail.messageCount,
+    toolCallCount: detail.toolCallCount,
+    totalInputTokens: detail.totalInputTokens,
+    totalOutputTokens: detail.totalOutputTokens,
+    createdAt: detail.createdAt,
+    updatedAt: detail.updatedAt,
+  })
+}
+
+function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(Math.round(n))
+}
+
+function buildCompactNotice(
+  preTokens: number,
+  postTokens: number,
+  trigger?: 'auto' | 'manual',
+): string {
+  const prefix = trigger === 'auto' ? '已自动压缩上下文' : '已压缩上下文'
+  if (preTokens > 0 && postTokens > 0) {
+    return `${prefix}：${formatCompactTokens(preTokens)} → ${formatCompactTokens(postTokens)} tokens`
+  }
+  if (postTokens > 0) {
+    return `${prefix}：当前 ${formatCompactTokens(postTokens)} tokens`
+  }
+  return `${prefix}完成`
+}
+
+function dismissCompactNotice(): void {
+  compactNotice.value = null
+}
+
+function setActiveSessionId(id: string): void {
+  activeSessionId.value = id
+  writeStorage(ACTIVE_SESSION_STORAGE_KEY, id)
+}
+
+async function refreshSessions(params?: {
+  scopeType?: string
+  hostId?: string
+  q?: string
+  limit?: number
+}): Promise<ClaudeSessionSummaryDTO[]> {
+  loadingSessions.value = true
+  sessionError.value = null
+  try {
+    const items = await claudeApi.listSessions(params)
+    // Only overwrite full list when no narrow filter is passed
+    if (!params?.scopeType && !params?.hostId && !params?.q) {
+      sessions.value = items
+    }
+    return items
+  } catch (err) {
+    sessionError.value = err instanceof Error ? err.message : '加载会话列表失败'
+    return sessions.value
+  } finally {
+    loadingSessions.value = false
+  }
+}
+
+async function loadSessionDetail(sessionId: string, silent = false): Promise<ClaudeSessionDetailDTO | undefined> {
+  if (!sessionId) return undefined
+  if (!silent) loadingActiveSession.value = true
+  try {
+    const detail = await claudeApi.getSession(sessionId)
+    setSessionDetailLocal(detail)
+    return detail
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      sessions.value = sessions.value.filter((s) => s.id !== sessionId)
+      const nextMap = { ...sessionDetails.value }
+      delete nextMap[sessionId]
+      sessionDetails.value = nextMap
+      if (activeSessionId.value === sessionId) {
+        const fallback = sortedSessions.value[0]?.id ?? ''
+        setActiveSessionId(fallback)
+        if (fallback) {
+          void loadSessionDetail(fallback, true)
+        }
+      }
+    }
+    return undefined
+  } finally {
+    if (!silent) loadingActiveSession.value = false
+  }
+}
+
+async function bootstrap(): Promise<void> {
+  if (hasBootstrapped.value) {
+    // Refresh config silently if not loaded yet
+    if (!config.value && !loadingConfig.value) {
+      void loadConfig(true)
+    }
+    return
+  }
+  if (bootstrapPromise) return bootstrapPromise
+
+  bootstrapPromise = (async () => {
+    await Promise.allSettled([loadConfig(false), refreshSessions(), loadPolicies()])
+    hasBootstrapped.value = true
+
+    // Restore last active session or pick the latest one
+    const savedId = activeSessionId.value
+    const validSaved = savedId && sessions.value.some((s) => s.id === savedId)
+    const targetId = validSaved ? savedId : (sortedSessions.value[0]?.id ?? '')
+    if (targetId) {
+      setActiveSessionId(targetId)
+      if (!sessionDetails.value[targetId]) {
+        await loadSessionDetail(targetId, false)
+      }
+    }
+  })().finally(() => {
+    bootstrapPromise = null
+  })
+
+  return bootstrapPromise
+}
+
+async function createSession(
+  scope: ChatScope,
+  initialTitle?: string,
+  options?: { model?: string; thinkingEffort?: ClaudeThinkingEffort },
+): Promise<ClaudeSessionView | undefined> {
+  pendingScope.value = { ...scope }
+  sessionError.value = null
+  try {
+    const created = await claudeApi.createSession({
+      title: initialTitle?.trim() || undefined,
+      scopeType: scope.type,
+      scopeTargetId: scope.targetId,
+      scopeLabel: scope.label,
+      scopeSublabel: scope.sublabel,
+      scopeRoutePath: scope.routePath ?? '/',
+      model: options?.model || draftModel.value || config.value?.defaultModel || undefined,
+      thinkingEffort:
+        options?.thinkingEffort ||
+        draftThinkingEffort.value ||
+        config.value?.thinkingEffort ||
+        undefined,
+    })
+    setSessionDetailLocal(created)
+    setActiveSessionId(created.id)
+    pendingScope.value = null
+    draftModel.value = ''
+    draftThinkingEffort.value = ''
+    compactNotice.value = null
+    return toSessionView(created)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '创建排查会话失败'
+    sessionError.value = msg
+    useOpsStore().setFeedback('error', `创建 Claude 会话失败：${msg}`)
+    return undefined
+  }
+}
+
+async function selectSession(sessionId: string): Promise<ClaudeSessionView | undefined> {
+  if (!sessionId) return undefined
+  pendingScope.value = null
+  draftModel.value = ''
+  draftThinkingEffort.value = ''
+  compactNotice.value = null
+  setActiveSessionId(sessionId)
+  const detail = await loadSessionDetail(sessionId, Boolean(sessionDetails.value[sessionId]))
+  return detail ? toSessionView(detail) : activeSession.value
+}
+
+async function openWithScope(
+  scope: ChatScope,
+  options?: { forceNew?: boolean },
+): Promise<ClaudeSessionView | undefined> {
   isOpen.value = true
+  pendingScope.value = { ...scope }
+  await bootstrap()
+
   if (!options?.forceNew) {
     const existing = sortedSessions.value.find(
-      (s) => s.scope.type === scope.type && (s.scope.targetId ?? '') === (scope.targetId ?? ''),
+      (s) => s.scopeType === scope.type && (s.scopeTargetId ?? '') === (scope.targetId ?? ''),
     )
     if (existing) {
-      activeSessionId.value = existing.id
-      return existing
+      return selectSession(existing.id)
     }
   }
   return createSession(scope)
 }
 
-function deleteSession(sessionId: string): void {
-  sessions.value = sessions.value.filter((s) => s.id !== sessionId)
-  if (activeSessionId.value === sessionId) {
-    activeSessionId.value = sortedSessions.value[0]?.id ?? ''
+async function renameSession(sessionId: string, title: string): Promise<boolean> {
+  const trimmed = title.trim()
+  if (!trimmed) return false
+  try {
+    const updated = await claudeApi.updateSession(sessionId, { title: trimmed })
+    upsertSessionSummaryLocal(updated)
+    const detail = sessionDetails.value[sessionId]
+    if (detail) {
+      sessionDetails.value = {
+        ...sessionDetails.value,
+        [sessionId]: { ...detail, title: updated.title, updatedAt: updated.updatedAt },
+      }
+    }
+    return true
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '重命名会话失败'
+    useOpsStore().setFeedback('error', msg)
+    return false
   }
-  persistSessions()
 }
 
-function resetSessions(): void {
-  const fresh = createEmptyGlobalSession()
-  sessions.value = [fresh]
-  activeSessionId.value = fresh.id
-  if (typeof window !== 'undefined') {
+async function updateSessionSettings(
+  sessionId: string,
+  payload: { model?: string; thinkingEffort?: ClaudeThinkingEffort },
+): Promise<boolean> {
+  const prevSummary = sessions.value.find((s) => s.id === sessionId)
+  const prevDetail = sessionDetails.value[sessionId]
+  // Optimistically update local session so UI reflects the selection immediately without local drift
+  if (prevSummary) {
+    upsertSessionSummaryLocal({
+      ...prevSummary,
+      model: payload.model ?? prevSummary.model,
+      thinkingEffort: payload.thinkingEffort ?? prevSummary.thinkingEffort,
+    })
+  }
+  if (prevDetail) {
+    sessionDetails.value = {
+      ...sessionDetails.value,
+      [sessionId]: {
+        ...prevDetail,
+        model: payload.model ?? prevDetail.model,
+        thinkingEffort: payload.thinkingEffort ?? prevDetail.thinkingEffort,
+      },
+    }
+  }
+  try {
+    const updated = await claudeApi.updateSession(sessionId, payload)
+    upsertSessionSummaryLocal(updated)
+    const detail = sessionDetails.value[sessionId]
+    if (detail) {
+      sessionDetails.value = {
+        ...sessionDetails.value,
+        [sessionId]: {
+          ...detail,
+          model: updated.model,
+          thinkingEffort: updated.thinkingEffort,
+          updatedAt: updated.updatedAt,
+        },
+      }
+    }
+    return true
+  } catch (err) {
+    if (prevSummary) upsertSessionSummaryLocal(prevSummary)
+    if (prevDetail) {
+      sessionDetails.value = {
+        ...sessionDetails.value,
+        [sessionId]: prevDetail,
+      }
+    }
+    const msg = err instanceof Error ? err.message : '更新会话模型参数失败'
+    useOpsStore().setFeedback('error', msg)
+    return false
+  }
+}
+
+function setActiveModel(nextModel: string): void {
+  const trimmed = nextModel.trim()
+  if (!trimmed) return
+  if (activeSession.value?.id) {
+    draftModel.value = ''
+    void updateSessionSettings(activeSession.value.id, { model: trimmed })
+  } else {
+    draftModel.value = trimmed
+  }
+}
+
+function setActiveThinkingEffort(nextEffort: ClaudeThinkingEffort): void {
+  if (activeSession.value?.id) {
+    draftThinkingEffort.value = ''
+    void updateSessionSettings(activeSession.value.id, { thinkingEffort: nextEffort })
+  } else {
+    draftThinkingEffort.value = nextEffort
+  }
+}
+
+async function deleteSession(sessionId: string): Promise<void> {
+  try {
+    await claudeApi.deleteSession(sessionId)
+    sessions.value = sessions.value.filter((s) => s.id !== sessionId)
+    const nextMap = { ...sessionDetails.value }
+    delete nextMap[sessionId]
+    sessionDetails.value = nextMap
+    if (activeSessionId.value === sessionId) {
+      const nextId = sortedSessions.value[0]?.id ?? ''
+      setActiveSessionId(nextId)
+      if (nextId) {
+        void loadSessionDetail(nextId, false)
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '删除会话失败'
+    useOpsStore().setFeedback('error', `删除会话失败：${msg}`)
+  }
+}
+
+async function cleanupSessions(
+  payload: Omit<CleanupClaudeSessionsRequest, 'viaConfirmation'>,
+): Promise<CleanupClaudeSessionsResponse | null> {
+  try {
+    const res = await claudeApi.cleanupSessions({
+      ...payload,
+      viaConfirmation: true,
+    })
+    await refreshSessions()
+    // Prune local detail cache for deleted sessions
+    const liveIds = new Set(sessions.value.map((s) => s.id))
+    const nextDetails: Record<string, ClaudeSessionDetailDTO> = {}
+    for (const [id, detail] of Object.entries(sessionDetails.value)) {
+      if (liveIds.has(id)) nextDetails[id] = detail
+    }
+    sessionDetails.value = nextDetails
+    if (activeSessionId.value && !liveIds.has(activeSessionId.value)) {
+      const nextId = sortedSessions.value[0]?.id ?? ''
+      setActiveSessionId(nextId)
+      if (nextId) void loadSessionDetail(nextId, false)
+    }
+    useOpsStore().setFeedback(
+      'success',
+      `已清理 ${res.deletedCount} 条历史会话（系统运维审计日志已完整保留）。`,
+    )
+    return res
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '批量清理历史会话失败'
+    useOpsStore().setFeedback('error', `清理历史会话失败：${msg}`)
+    return null
+  }
+}
+
+/* ============================================================================
+ * Live SSE Streaming Execution, Interrupt & Diff Approval
+ * ========================================================================== */
+
+function mutateSessionDetail(
+  sessionId: string,
+  mutator: (detail: ClaudeSessionDetailDTO) => ClaudeSessionDetailDTO,
+): void {
+  const existing = sessionDetails.value[sessionId]
+  if (!existing) return
+  sessionDetails.value = {
+    ...sessionDetails.value,
+    [sessionId]: mutator(existing),
+  }
+}
+
+async function sendMessage(
+  rawContent: string,
+  options?: {
+    model?: string
+    thinkingEffort?: ClaudeThinkingEffort
+    contextHint?: string
+  },
+): Promise<ClaudeMessageDTO | undefined> {
+  const content = rawContent.trim()
+  if (!content) return undefined
+  if (isResponding.value) {
+    useOpsStore().setFeedback('warn', 'Claude 正在响应当前任务，请先中断或等待完成。')
+    return undefined
+  }
+
+  await bootstrap()
+
+  let targetSessionId = activeSessionId.value
+  if (!targetSessionId || !sessionDetails.value[targetSessionId]) {
+    if (targetSessionId && sessions.value.some((s) => s.id === targetSessionId)) {
+      await loadSessionDetail(targetSessionId, false)
+    }
+  }
+  if (!targetSessionId || !sessionDetails.value[targetSessionId]) {
+    const created = await createSession(pendingScope.value ?? activeScope.value, undefined, {
+      model: options?.model,
+      thinkingEffort: options?.thinkingEffort,
+    })
+    if (!created) return undefined
+    targetSessionId = created.id
+  }
+
+  const currentDetail = sessionDetails.value[targetSessionId]
+  if (!currentDetail) return undefined
+
+  const requestModel =
+    options?.model || currentDetail.model || config.value?.defaultModel || undefined
+  const requestThinking =
+    options?.thinkingEffort ||
+    currentDetail.thinkingEffort ||
+    config.value?.thinkingEffort ||
+    undefined
+
+  const ts = nowIso()
+  let userMsgId = uid('tmp-user')
+  let assistantMsgId = uid('tmp-asst')
+
+  const optimisticUser: ClaudeMessageDTO = {
+    id: userMsgId,
+    sessionId: targetSessionId,
+    role: 'user',
+    content,
+    toolCalls: [],
+    status: 'done',
+    createdAt: ts,
+  }
+
+  const optimisticAssistant: ClaudeMessageDTO = {
+    id: assistantMsgId,
+    sessionId: targetSessionId,
+    role: 'assistant',
+    content: '',
+    thinkingText: '',
+    toolCalls: [],
+    status: 'streaming',
+    model: requestModel,
+    thinkingEffort: requestThinking ?? '',
+    createdAt: ts,
+  }
+
+  mutateSessionDetail(targetSessionId, (detail) => ({
+    ...detail,
+    messages: [...detail.messages, optimisticUser, optimisticAssistant],
+    messageCount: detail.messageCount + 2,
+    updatedAt: ts,
+  }))
+
+  isResponding.value = true
+  streamingSessionId.value = targetSessionId
+  cancelRequestedForRun = false
+  pipDismissedForCurrentRun = false
+  activeAbortController = new AbortController()
+
+  let finalAssistantMessage: ClaudeMessageDTO | undefined
+  let anyWriteExecuted = false
+  const touchedWriteHostIds = new Set<string>()
+
+  const updateAssistant = (updater: (msg: ClaudeMessageDTO) => ClaudeMessageDTO) => {
+    mutateSessionDetail(targetSessionId, (detail) => ({
+      ...detail,
+      messages: detail.messages.map((m) => (m.id === assistantMsgId ? updater(m) : m)),
+    }))
+  }
+
+  const handleEvent = (ev: ClaudeSseEvent) => {
+    switch (ev.type) {
+      case 'session_meta': {
+        const prevUserId = userMsgId
+        const prevAsstId = assistantMsgId
+        if (ev.data.userMessageId) userMsgId = ev.data.userMessageId
+        if (ev.data.assistantMessageId) assistantMsgId = ev.data.assistantMessageId
+        mutateSessionDetail(targetSessionId, (detail) => ({
+          ...detail,
+          model: ev.data.model || detail.model,
+          thinkingEffort:
+            ev.data.thinkingEffort === 'off' ||
+            ev.data.thinkingEffort === 'low' ||
+            ev.data.thinkingEffort === 'medium' ||
+            ev.data.thinkingEffort === 'high' ||
+            ev.data.thinkingEffort === 'max'
+              ? ev.data.thinkingEffort
+              : detail.thinkingEffort,
+          messages: detail.messages.map((m) => {
+            if (m.id === prevUserId) return { ...m, id: userMsgId }
+            if (m.id === prevAsstId) {
+              return {
+                ...m,
+                id: assistantMsgId,
+                model: ev.data.model || m.model,
+                thinkingEffort: ev.data.thinkingEffort || m.thinkingEffort,
+              }
+            }
+            return m
+          }),
+        }))
+        break
+      }
+
+      case 'thinking_delta': {
+        if (!ev.data.delta) break
+        updateAssistant((m) => ({
+          ...m,
+          thinkingText: (m.thinkingText ?? '') + ev.data.delta,
+        }))
+        break
+      }
+
+      case 'text_delta': {
+        if (!ev.data.delta) break
+        updateAssistant((m) => ({
+          ...m,
+          content: m.content + ev.data.delta,
+        }))
+        break
+      }
+
+      case 'tool_start': {
+        updateAssistant((m) => {
+          const resolvedOffset =
+            typeof ev.data.textOffset === 'number' &&
+            Number.isFinite(ev.data.textOffset) &&
+            ev.data.textOffset >= 0
+              ? Math.floor(ev.data.textOffset)
+              : m.content.length
+          const tc: ClaudeToolCallRecord = {
+            id: ev.data.toolCallId,
+            toolName: ev.data.toolName,
+            category: ev.data.category,
+            executionMode: ev.data.executionMode,
+            command: ev.data.command || undefined,
+            hostId: ev.data.hostId || undefined,
+            hostName: ev.data.hostName || undefined,
+            summary: ev.data.summary || ev.data.toolName,
+            status: 'running',
+            output: '',
+            textOffset: resolvedOffset,
+            startedAt: nowIso(),
+          }
+          const exists = m.toolCalls.some((item) => item.id === tc.id)
+          return {
+            ...m,
+            toolCalls: exists
+              ? m.toolCalls.map((item) =>
+                  item.id === tc.id
+                    ? {
+                        ...item,
+                        ...tc,
+                        executionMode: tc.executionMode ?? item.executionMode,
+                        textOffset: item.textOffset ?? tc.textOffset,
+                      }
+                    : item,
+                )
+              : [...m.toolCalls, tc],
+          }
+        })
+
+        // Backend Single-Source-of-Truth: only executionMode === 'ssh' activates PiP
+        if (ev.data.executionMode === 'ssh') {
+          const hostId = ev.data.hostId ?? ''
+          const hostName = ev.data.hostName || hostId || 'ohpd'
+          const cmdText = ev.data.command || ev.data.summary || ev.data.toolName
+          if (hostId) pipActiveHostId.value = hostId
+          pipActiveHostName.value = hostName
+          pipActiveCommand.value = cmdText
+          pipActiveToolCallId.value = ev.data.toolCallId
+
+          if (pipMode.value === 'auto' && !pipDismissedForCurrentRun) {
+            pipOpen.value = true
+          }
+        }
+        break
+      }
+
+      case 'tool_chunk': {
+        const hostId = ev.data.hostId || pipActiveHostId.value || ''
+        const hostName = ev.data.hostName || pipActiveHostName.value || hostId || 'ohpd'
+        if (hostId) pipActiveHostId.value = hostId
+        if (hostName) pipActiveHostName.value = hostName
+
+        pushPipChunk({
+          sessionId: targetSessionId,
+          toolCallId: ev.data.toolCallId,
+          hostId,
+          hostName,
+          stream: ev.data.stream,
+          chunk: formatChunkForTerminal(ev.data.chunk, ev.data.stream),
+        })
+
+        if (pipMode.value === 'auto' && !pipDismissedForCurrentRun && !pipOpen.value) {
+          pipOpen.value = true
+        }
+
+        // Keep bounded live preview inside tool card (body stdout/stderr only, never ANSI banners)
+        if (ev.data.stream === 'stdout' || ev.data.stream === 'stderr') {
+          updateAssistant((m) => ({
+            ...m,
+            toolCalls: m.toolCalls.map((tc) => {
+              if (tc.id !== ev.data.toolCallId) return tc
+              const combined = (tc.output ?? '') + ev.data.chunk
+              return {
+                ...tc,
+                output:
+                  combined.length > MAX_INLINE_STREAM_OUTPUT
+                    ? combined.slice(combined.length - MAX_INLINE_STREAM_OUTPUT)
+                    : combined,
+              }
+            }),
+          }))
+        }
+        break
+      }
+
+      case 'approval_required': {
+        const appr = ev.data.approval
+        mutateSessionDetail(targetSessionId, (detail) => {
+          const exists = detail.pendingApprovals.some((a) => a.id === appr.id)
+          const nextApprovals = exists
+            ? detail.pendingApprovals.map((a) => (a.id === appr.id ? appr : a))
+            : [...detail.pendingApprovals, appr]
+          return {
+            ...detail,
+            pendingApprovals: nextApprovals,
+            messages: detail.messages.map((m) => {
+              if (m.id !== assistantMsgId) return m
+              return {
+                ...m,
+                toolCalls: m.toolCalls.map((tc) =>
+                  tc.id === appr.toolCallId
+                    ? {
+                        ...tc,
+                        status: 'pending_approval',
+                        approvalId: appr.id,
+                        diffBefore: appr.diffBefore ?? tc.diffBefore,
+                        diffAfter: appr.diffAfter ?? tc.diffAfter,
+                      }
+                    : tc,
+                ),
+              }
+            }),
+          }
+        })
+        break
+      }
+
+      case 'approval_resolved': {
+        const { approvalId, toolCallId, status } = ev.data
+        mutateSessionDetail(targetSessionId, (detail) => ({
+          ...detail,
+          pendingApprovals: detail.pendingApprovals.map((a) =>
+            a.id === approvalId ? { ...a, status, decidedAt: nowIso() } : a,
+          ),
+          messages: detail.messages.map((m) => {
+            if (m.id !== assistantMsgId) return m
+            return {
+              ...m,
+              toolCalls: m.toolCalls.map((tc) => {
+                if (tc.id !== toolCallId) return tc
+                return {
+                  ...tc,
+                  status:
+                    status === 'approved'
+                      ? 'running'
+                      : status === 'rejected'
+                        ? 'rejected'
+                        : 'blocked',
+                }
+              }),
+            }
+          }),
+        }))
+        break
+      }
+
+      case 'tool_done': {
+        const tc = ev.data.toolCall
+        updateAssistant((m) => {
+          const exists = m.toolCalls.some((item) => item.id === tc.id)
+          return {
+            ...m,
+            toolCalls: exists
+              ? m.toolCalls.map((item) =>
+                  item.id === tc.id
+                    ? {
+                        ...tc,
+                        executionMode: tc.executionMode ?? item.executionMode,
+                        textOffset: tc.textOffset ?? item.textOffset,
+                      }
+                    : item,
+                )
+              : [...m.toolCalls, tc],
+          }
+        })
+
+        if (tc.category === 'write' || tc.category === 'debug') {
+          anyWriteExecuted = true
+          if (tc.hostId) touchedWriteHostIds.add(tc.hostId)
+        }
+
+        if (pipActiveToolCallId.value === tc.id) {
+          pipActiveCommand.value = ''
+          pipActiveToolCallId.value = ''
+        }
+        break
+      }
+
+      case 'context_compacted': {
+        compactNotice.value = buildCompactNotice(
+          ev.data.preTokens,
+          ev.data.postTokens,
+          ev.data.trigger,
+        )
+        if (ev.data.postTokens > 0) {
+          mutateSessionDetail(targetSessionId, (detail) => ({
+            ...detail,
+            lastContextTokens: ev.data.postTokens,
+          }))
+          const existingSummary = sessions.value.find((s) => s.id === targetSessionId)
+          if (existingSummary) {
+            upsertSessionSummaryLocal({
+              ...existingSummary,
+              lastContextTokens: ev.data.postTokens,
+            })
+          }
+        }
+        break
+      }
+
+      case 'done': {
+        finalAssistantMessage = ev.data.message
+        mutateSessionDetail(targetSessionId, (detail) => ({
+          ...detail,
+          ...ev.data.session,
+          messages: detail.messages.map((m) => (m.id === assistantMsgId ? ev.data.message : m)),
+          pendingApprovals: detail.pendingApprovals.filter((a) => a.status === 'pending'),
+        }))
+        upsertSessionSummaryLocal(ev.data.session)
+        pipActiveCommand.value = ''
+        pipActiveToolCallId.value = ''
+        break
+      }
+
+      case 'error': {
+        updateAssistant((m) => ({
+          ...m,
+          status: 'error',
+          errorMessage: ev.data.message || '执行过程中发生错误',
+        }))
+        pipActiveCommand.value = ''
+        pipActiveToolCallId.value = ''
+        break
+      }
+    }
+  }
+
+  try {
+    await claudeApi.streamMessage(
+      targetSessionId,
+      {
+        content,
+        model: requestModel,
+        thinkingEffort: requestThinking,
+        contextHint: options?.contextHint,
+      },
+      handleEvent,
+      activeAbortController.signal,
+    )
+
+    // Ensure message leaves streaming state if server closed stream cleanly without `done`
+    updateAssistant((m) =>
+      m.status === 'streaming'
+        ? { ...m, status: cancelRequestedForRun ? 'cancelled' : 'done' }
+        : m,
+    )
+  } catch (err) {
+    const isAbort =
+      cancelRequestedForRun ||
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError')
+
+    if (isAbort) {
+      updateAssistant((m) => ({
+        ...m,
+        status: 'cancelled',
+        errorMessage: m.errorMessage || '已由管理员主动中断',
+      }))
+    } else {
+      const errMsg = err instanceof Error ? err.message : '与 Claude 控制面通信失败'
+      updateAssistant((m) => ({
+        ...m,
+        status: 'error',
+        errorMessage: errMsg,
+      }))
+    }
+  } finally {
+    activeAbortController = null
+    isResponding.value = false
+    streamingSessionId.value = null
+    pipActiveCommand.value = ''
+    pipActiveToolCallId.value = ''
+
+    // Sync side effects quietly back into opsStore (audit logs + affected host details)
+    if (anyWriteExecuted) {
+      const ops = useOpsStore()
+      void ops.refreshAuditLogs()
+      for (const hid of touchedWriteHostIds) {
+        void ops.fetchHostDetail(hid, { silent: true })
+      }
+    }
+  }
+
+  return finalAssistantMessage
+}
+
+async function compactActiveSession(): Promise<CompactClaudeSessionResponse | null> {
+  const sid = activeSessionId.value
+  const current = activeSession.value
+  if (!sid || !current || compactingSession.value || isResponding.value) return null
+  compactingSession.value = true
+  compactNotice.value = null
+  try {
+    const res = await claudeApi.compactSession(sid)
+    if (res.ok) {
+      const notice = buildCompactNotice(res.preTokens, res.postTokens, 'manual')
+      compactNotice.value = notice
+      if (res.postTokens > 0) {
+        mutateSessionDetail(sid, (detail) => ({
+          ...detail,
+          lastContextTokens: res.postTokens,
+        }))
+        const existingSummary = sessions.value.find((s) => s.id === sid)
+        if (existingSummary) {
+          upsertSessionSummaryLocal({
+            ...existingSummary,
+            lastContextTokens: res.postTokens,
+          })
+        }
+      }
+      await loadSessionDetail(sid, true)
+      useOpsStore().setFeedback('success', notice)
+    } else {
+      const errMsg = res.message || '压缩会话上下文失败'
+      useOpsStore().setFeedback('warn', errMsg)
+    }
+    return res
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '压缩会话上下文失败'
+    useOpsStore().setFeedback('error', `压缩上下文失败：${msg}`)
+    return null
+  } finally {
+    compactingSession.value = false
+  }
+}
+
+async function cancelStreaming(): Promise<void> {
+  const sid = streamingSessionId.value ?? activeSessionId.value
+  cancelRequestedForRun = true
+  if (sid) {
+    // Fire server cancel first so backend kills active SSH / Anthropic request immediately
+    void claudeApi.cancelSession(sid).catch(() => {
+      // best-effort cancel
+    })
+  }
+  if (activeAbortController) {
     try {
-      window.localStorage.removeItem(CLAUDE_STORAGE_KEY)
+      activeAbortController.abort()
     } catch {
       // ignore
     }
   }
 }
 
-/* ============================================================================
- * 只读保护检测（拦截任何执行命令/重启/删除/SSH 写操作指令）
- * ========================================================================== */
-
-const SHELL_OR_MUTATION_PATTERNS: readonly RegExp[] = [
-  /\b(sudo|rm\s+-rf|rm\s+-f|kill\s+-9|pkill|reboot|shutdown|poweroff)\b/i,
-  /\b(systemctl\s+(restart|stop|start|reload|disable|enable)|docker\s+(restart|stop|rm|exec|kill|prune))\b/i,
-  /\b(ufw\s+(allow|deny|delete|disable|enable)|nft\s+(add|delete|flush)|iptables)\b/i,
-  /\b(ssh\s+\S+@|scp\s+|chmod\s+|chown\s+|apt\s+(install|remove|purge)|curl\s+.*\|\s*(sh|bash))\b/i,
-  /(帮我|请|直接|立即|马上|替我|执行|运行|跑一下|动手).{0,8}(重启|停止|关闭|删除|清理|干掉|杀掉|修改|改动|放行|封禁|吊销|写入|重载|登录|ssh|命令|脚本)/i,
-  /^(重启|停止|删除|清理|执行命令|运行命令|重载\s*nginx|吊销公钥|写入公钥|关闭防火墙)/i,
-]
-
-function detectReadOnlyViolation(input: string): boolean {
-  const normalized = input.trim()
-  if (!normalized) return false
-  return SHELL_OR_MUTATION_PATTERNS.some((pattern) => pattern.test(normalized))
-}
-
-function buildReadOnlyRefusal(scope: ChatScope, prompt: string): {
-  content: string
-  citations: ChatCitation[]
-} {
-  const citations: ChatCitation[] = []
-
-  if (scope.type === 'host' && scope.targetId) {
-    citations.push(
-      { label: `前往 ${scope.targetId} · systemd 控制`, route: `/hosts/${scope.targetId}?tab=systemd` },
-      { label: `前往 ${scope.targetId} · Docker 控制`, route: `/hosts/${scope.targetId}?tab=docker` },
-      { label: `前往 ${scope.targetId} · 审计日志`, route: `/hosts/${scope.targetId}?tab=audit` },
-    )
-  } else if (scope.type === 'service' && scope.targetId) {
-    citations.push({ label: '打开服务总览定位目标实例', route: `/services?service=${scope.targetId}` })
-  } else if (scope.type === 'domain' && scope.targetId) {
-    citations.push({ label: '打开域名资产定位关联主机', route: `/domains?endpoint=${scope.targetId}` })
-  } else {
-    citations.push(
-      { label: '返回服务器总览', route: '/' },
-      { label: '查看服务总览', route: '/services' },
-    )
-  }
-
-  const content = `**已触发只读保护（拒绝执行变更或命令）**
-
-我检测到你的指令包含执行/变更意图（「${prompt.slice(0, 48)}${prompt.length > 48 ? '…' : ''}」）。
-在 OH Pilot 架构中，Claude 助手运行于主控 \`ohpd\` 侧的**严格只读排查模式**：
-- 绝不代执行 Shell / SSH 命令、不直接重启容器或 systemd 单元、不修改防火墙或公钥；
-- 所有运维写操作必须由你在对应主机页签手动发起，并通过**内核二次确认弹框**与审计日志留痕。
-
-你可以点击下方入口前往对应控制面自行发起经确认的操作；若需要我继续分析日志、配置差异或影响范围，欢迎直接提问。`
-
-  return { content, citations }
-}
-
-/* ============================================================================
- * 基于实时 useOpsStore() 的只读排查回复引擎
- * ========================================================================== */
-
-function formatMetric(value: number | null, suffix = ''): string {
-  return value === null ? '缺测 (null)' : `${value}${suffix}`
-}
-
-function buildHostReply(hostId: string, prompt: string): { content: string; citations: ChatCitation[] } {
-  const ops = useOpsStore()
-  const host = ops.serverById(hostId)
-  const detail = ops.hostDetailById(hostId)
-  if (!host || !detail) {
-    return {
-      content: `未找到主机 \`${hostId}\` 的实时数据，请确认主机 ID 是否仍存在。`,
-      citations: [{ label: '返回服务器总览', route: '/' }],
+async function decideApproval(
+  approvalId: string,
+  decision: 'approve' | 'reject',
+): Promise<boolean> {
+  if (!approvalId || decidingApprovalIds.value[approvalId]) return false
+  decidingApprovalIds.value = { ...decidingApprovalIds.value, [approvalId]: true }
+  try {
+    const res = await claudeApi.decideApproval(approvalId, decision)
+    const updated = res.approval
+    // Update approval status across any cached session containing it
+    for (const [sid, detail] of Object.entries(sessionDetails.value)) {
+      if (detail.pendingApprovals.some((a) => a.id === approvalId)) {
+        mutateSessionDetail(sid, (d) => ({
+          ...d,
+          pendingApprovals: d.pendingApprovals.map((a) => (a.id === approvalId ? updated : a)),
+          messages: d.messages.map((m) => ({
+            ...m,
+            toolCalls: m.toolCalls.map((tc) =>
+              tc.approvalId === approvalId || tc.id === updated.toolCallId
+                ? {
+                    ...tc,
+                    status: decision === 'approve' ? 'running' : 'rejected',
+                  }
+                : tc,
+            ),
+          })),
+        }))
+      }
     }
-  }
-
-  const citations: ChatCitation[] = [
-    { label: `${host.id} · 监控与磁盘`, route: `/hosts/${host.id}?tab=monitoring` },
-  ]
-  const lines: string[] = [
-    `当前会话严格绑定于 **${host.name} (\`${host.id}\`)** · ${host.os} · ${host.ip}：`,
-    '',
-  ]
-
-  // 探针新鲜度与缺测语义
-  if (host.probeStatus === 'disconnected') {
-    lines.push(
-      `- **探针状态**：\`断联\`（最后采样于 \`${host.lastSampleAt}\`，已失联约 ${Math.round(host.sampleAgeSec / 60)} 分钟）。**断联绝不等于故障恢复**，系统仍保留断联前未确认告警。`,
-    )
-  } else if (host.probeStatus === 'stale' || host.isRepeatedSample) {
-    lines.push(
-      `- **探针状态**：\`旧样本 (stale)\`（重复读到旧样本：内容最后变化于 \`${host.lastSampleChangedAt}\`，已停滞 ${Math.round(host.sampleAgeSec / 60)} 分钟）。当前读数不代表此时此刻状态。`,
-    )
-  } else {
-    lines.push(
-      `- **实时读数**：CPU \`${formatMetric(host.metrics.cpuPct, '%')}\` · 内存 \`${formatMetric(host.metrics.memUsedGb, ' GB')} / ${formatMetric(host.metrics.memTotalGb, ' GB')}\` · Load1 \`${formatMetric(host.metrics.load1)}\` · 磁盘峰值 \`${formatMetric(host.metrics.diskMaxPct, '%')}\` · 网络 \`↓${formatMetric(host.metrics.netRxMbps, 'M')} / ↑${formatMetric(host.metrics.netTxMbps, 'M')}\`。`,
-    )
-  }
-
-  if (host.probeNote) {
-    lines.push(`- **探针说明**：${host.probeNote}`)
-  }
-
-  // 针对磁盘/缺测提问
-  const wantsDisk = /磁盘|空间|挂载|disk|df|缺测|null/i.test(prompt)
-  if (wantsDisk || detail.disks.some((d) => (d.usedPct ?? 0) >= 85 || d.usedPct === null)) {
-    lines.push('', '**真实挂载点（已去重）**：')
-    for (const d of detail.disks) {
-      lines.push(
-        `- \`${d.mountPoint}\` (${d.device}, ${d.fsType})：已用 \`${formatMetric(d.usedPct, '%')}\`，inode \`${formatMetric(d.inodePct, '%')}\`${d.note ? ` —— ${d.note}` : ''}`,
-      )
-    }
-  }
-
-  // 活跃异常与直达链接
-  if (host.anomalies.length > 0) {
-    lines.push('', `**当前活跃异常 (${host.anomalies.length})**：`)
-    for (const a of host.anomalies) {
-      lines.push(`- [${a.severity.toUpperCase()}] **${a.title}**：${a.brief}`)
-      citations.push({
-        label: `直达 ${a.targetLabel}`,
-        route: `/hosts/${host.id}?tab=${a.targetTab}&focus=${encodeURIComponent(a.targetObjectId)}`,
-      })
-    }
-  } else {
-    lines.push('', '**当前活跃异常**：无未恢复异常。')
-  }
-
-  // 同名未纳管进程提示
-  const unmapped = ops.getHostUnmappedProcesses(host.id)
-  if (unmapped.length > 0 && (/进程|同名|node|worker|服务/i.test(prompt) || host.anomalies.length === 0)) {
-    lines.push('', `**未归并同名进程 (${unmapped.length})**：`)
-    for (const proc of unmapped) {
-      lines.push(`- \`${proc.processName}\` (PID ${proc.pid}, \`${proc.commandLine}\`)：${proc.reason}`)
-    }
-    citations.push({ label: '查看服务总览映射', route: '/services' })
-  }
-
-  // 关联 Nginx / 容器 / systemd 摘要
-  const failedUnits = detail.systemdUnits.filter((u) => u.activeState === 'failed')
-  const abnormalContainers = detail.dockerContainers.filter((c) => c.state !== 'running')
-  if (failedUnits.length > 0) {
-    const u = failedUnits[0]!
-    lines.push('', `**最近单元日志 (\`${u.name}\`)**：`)
-    for (const log of u.recentLogs.slice(-2)) {
-      lines.push(`> ${log}`)
-    }
-  } else if (abnormalContainers.length > 0) {
-    const c = abnormalContainers[0]!
-    lines.push('', `**最近容器日志 (\`${c.name}\`)**：`)
-    for (const log of c.recentLogs.slice(-2)) {
-      lines.push(`> ${log}`)
-    }
-  }
-
-  return { content: lines.join('\n'), citations: dedupeCitations(citations) }
-}
-
-function buildServiceReply(serviceId: string): { content: string; citations: ChatCitation[] } {
-  const ops = useOpsStore()
-  const svc = ops.serviceById(serviceId)
-  if (!svc) {
-    return {
-      content: `未找到业务服务 \`${serviceId}\`，请返回服务总览确认。`,
-      citations: [{ label: '查看服务总览', route: '/services' }],
-    }
-  }
-
-  const project = ops.projectById(svc.projectId)
-  const citations: ChatCitation[] = [
-    { label: `服务总览 · ${svc.name}`, route: `/services?service=${svc.id}` },
-  ]
-
-  const lines: string[] = [
-    `当前会话绑定于业务服务 **${svc.name}**（所属项目：${project?.name ?? svc.projectId}）：`,
-    '',
-    `- **实例运行聚合状态**：\`${svc.runtimeRollupStatus}\`（共 ${svc.instances.length} 个部署实例）`,
-    `- **入口检查（独立于实例状态）**：\`${svc.entryCheck.status}\` · \`${svc.entryCheck.url}\` · HTTP \`${svc.entryCheck.httpCode ?? '缺测/超时'}\` · 延迟 \`${formatMetric(svc.entryCheck.latencyMs, 'ms')}\``,
-  ]
-
-  if (svc.entryCheck.note) {
-    lines.push(`- **入口说明**：${svc.entryCheck.note}`)
-  }
-
-  lines.push('', '**部署实例分布（项目 → 服务 → 部署实例 → 服务器）**：')
-  for (const inst of svc.instances) {
-    const host = ops.serverById(inst.hostId)
-    const tab = inst.runtimeType === 'docker' ? 'docker' : 'systemd'
-    lines.push(
-      `- \`${host?.name ?? inst.hostId}\` (\`${inst.hostId}\`) · ${inst.runtimeType} \`${inst.targetObjectId}\` · 状态 \`${inst.status}\` · ${inst.version}${inst.note ? ` —— ${inst.note}` : ''}`,
-    )
-    citations.push({
-      label: `${inst.hostId} · ${inst.targetObjectId}`,
-      route: `/hosts/${inst.hostId}?tab=${tab}&focus=${encodeURIComponent(inst.targetObjectId)}`,
-    })
-  }
-
-  const endpoints = ops.getEndpointsByService(svc.id)
-  if (endpoints.length > 0) {
-    lines.push('', '**关联域名入口**：')
-    for (const ep of endpoints) {
-      lines.push(
-        `- \`${ep.fqdn}\`：DNS ${ep.dnsMatch ? '匹配' : '不一致'} · TLS \`${ep.tlsStatus}\`（剩余 ${formatMetric(ep.tlsDaysLeft, ' 天')}）· HTTP \`${ep.httpStatus ?? '超时'}\``,
-      )
-      citations.push({ label: `域名入口 · ${ep.fqdn}`, route: `/domains?endpoint=${ep.id}` })
-    }
-  }
-
-  if (svc.opsNote) {
-    lines.push('', `**运维备注**：${svc.opsNote}`)
-  }
-
-  return { content: lines.join('\n'), citations: dedupeCitations(citations) }
-}
-
-function buildDomainReply(targetId: string): { content: string; citations: ChatCitation[] } {
-  const ops = useOpsStore()
-  const ep = ops.endpointById(targetId)
-  const dom = ep ? ops.registeredDomainById(ep.registeredDomainId) : ops.registeredDomainById(targetId)
-
-  const citations: ChatCitation[] = []
-
-  if (ep) {
-    citations.push({ label: `域名入口 · ${ep.fqdn}`, route: `/domains?endpoint=${ep.id}` })
-    const lines: string[] = [
-      `当前会话绑定于主机名入口 **\`${ep.fqdn}\`**（所属注册域：\`${dom?.domain ?? ep.registeredDomainId}\`）：`,
-      '',
-      `- **DNS 单点观测**：${ep.recordType} 期望 \`${ep.expectedValue}\` / 观测 \`${ep.observedValue ?? '缺测'}\`（${ep.dnsMatch ? '一致' : '不匹配'}）`,
-      `- **单点声明**：${ep.singlePointDisclaimer}`,
-      `- **TLS 与 HTTP**：证书 \`${ep.tlsStatus}\`（${ep.tlsIssuer}，剩余 ${formatMetric(ep.tlsDaysLeft, ' 天')}）· HTTP \`${ep.httpStatus ?? '超时/缺测'}\` · 延迟 \`${formatMetric(ep.httpLatencyMs, 'ms')}\``,
-    ]
-    if (ep.diagnosticNote) {
-      lines.push(`- **诊断摘要**：${ep.diagnosticNote}`)
-    }
-    if (dom) {
-      lines.push(
-        `- **注册域到期状态**：${dom.domain} 由 ${dom.registrar} 托管，剩余 **${dom.daysUntilExpiry} 天**（${dom.autoRenew ? '自动续费' : '手动续费'}）。`,
-      )
-    }
-    if (ep.linkedHostId && ep.linkedNginxSiteId) {
-      citations.push({
-        label: `${ep.linkedHostId} · Nginx 站点`,
-        route: `/hosts/${ep.linkedHostId}?tab=nginx&focus=${encodeURIComponent(ep.linkedNginxSiteId)}`,
-      })
-    }
-    if (ep.linkedServiceId) {
-      const svc = ops.serviceById(ep.linkedServiceId)
-      citations.push({
-        label: `关联服务 · ${svc?.name ?? ep.linkedServiceId}`,
-        route: `/services?service=${ep.linkedServiceId}`,
-      })
-    }
-    return { content: lines.join('\n'), citations: dedupeCitations(citations) }
-  }
-
-  if (dom) {
-    const childEndpoints = ops.getEndpointsByDomain(dom.id)
-    citations.push({ label: `注册域 · ${dom.domain}`, route: `/domains?domain=${dom.id}` })
-    const lines: string[] = [
-      `当前会话绑定于注册域 **\`${dom.domain}\`**（与主机名入口解析状态分离管理）：`,
-      '',
-      `- **注册商与续费**：${dom.registrar} · ${dom.autoRenew ? '已开启自动续费' : '**未开启自动续费（需手动续费）**'}`,
-      `- **到期时间**：\`${dom.expiresAt}\`（剩余 **${dom.daysUntilExpiry} 天**）· DNSSEC：${dom.dnssec ? '已开启' : '未开启'}`,
-      `- **权威 NS**：${dom.nameservers.join(', ')}`,
-      '',
-      `**下属主机名入口 (${childEndpoints.length})**：`,
-    ]
-    for (const item of childEndpoints) {
-      lines.push(
-        `- \`${item.fqdn}\`：DNS ${item.dnsMatch ? '匹配' : '异常'} · HTTP \`${item.httpStatus ?? '超时'}\` · TLS 剩余 \`${formatMetric(item.tlsDaysLeft, ' 天')}\``,
-      )
-      citations.push({ label: `查看 ${item.fqdn}`, route: `/domains?endpoint=${item.id}` })
-    }
-    return { content: lines.join('\n'), citations: dedupeCitations(citations) }
-  }
-
-  return {
-    content: `未找到目标域名资产 \`${targetId}\`。`,
-    citations: [{ label: '打开域名资产总览', route: '/domains' }],
+    return res.ok
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '提交审批决定失败'
+    useOpsStore().setFeedback('error', `审批操作失败：${msg}`)
+    return false
+  } finally {
+    const next = { ...decidingApprovalIds.value }
+    delete next[approvalId]
+    decidingApprovalIds.value = next
   }
 }
 
-function buildGlobalReply(prompt: string): { content: string; citations: ChatCitation[] } {
-  const ops = useOpsStore()
-  const stats = ops.summaryStats.value
-  const citations: ChatCitation[] = []
-
-  // 若用户在全局提问具体某个关键词，精准聚焦
-  if (/域名|证书|tls|dns|502|到期/i.test(prompt)) {
-    const badEps = ops.hostnameEndpoints.value.filter((e) => e.endpointHealth !== 'ok')
-    const expDoms = ops.registeredDomains.value.filter((d) => d.daysUntilExpiry <= 30)
-    const lines: string[] = ['**全局域名资产与入口健康排查**：', '']
-    for (const d of expDoms) {
-      lines.push(
-        `- [注册域临期] \`${d.domain}\`（${d.registrar}）仅剩 **${d.daysUntilExpiry} 天**到期，当前为${d.autoRenew ? '自动续费' : '**手动续费**'}。`,
-      )
-      citations.push({ label: `注册域 · ${d.domain}`, route: `/domains?domain=${d.id}` })
-    }
-    for (const e of badEps) {
-      lines.push(
-        `- [入口 ${e.endpointHealth}] \`${e.fqdn}\`：DNS ${e.dnsMatch ? '匹配' : '异常'} · HTTP \`${e.httpStatus ?? '超时'}\` · TLS 剩余 \`${formatMetric(e.tlsDaysLeft, ' 天')}\` —— ${e.diagnosticNote ?? ''}`,
-      )
-      citations.push({ label: `入口 · ${e.fqdn}`, route: `/domains?endpoint=${e.id}` })
-    }
-    if (expDoms.length === 0 && badEps.length === 0) {
-      lines.push('- 当前全部注册域续费正常，所有主机名入口 HTTP 与 TLS 均健康。')
-    }
-    return { content: lines.join('\n'), citations: dedupeCitations(citations) }
-  }
-
-  const lines: string[] = [
-    `**全局只读巡检摘要**（${stats.totalServers} 台服务器：在线 ${stats.onlineServers} · 旧样本 ${stats.staleServers} · 断联 ${stats.disconnectedServers}）：`,
-    '',
-  ]
-
-  const abnormalServers = ops.servers.value.filter(
-    (s) => s.anomalies.length > 0 || s.probeStatus !== 'online',
-  )
-  if (abnormalServers.length === 0) {
-    lines.push('- 当前所有服务器探针在线且无未处理异常。')
-  } else {
-    for (const srv of abnormalServers) {
-      const topAnom = srv.anomalies[0]
-      lines.push(
-        `- **${srv.name} (\`${srv.id}\`)** [${srv.probeStatus}]：${topAnom ? `${topAnom.title}（共 ${srv.anomalies.length} 项异常）` : srv.probeNote ?? '探针状态非实时'}`,
-      )
-      citations.push({
-        label: `${srv.id} · ${topAnom ? topAnom.targetLabel : '监控详情'}`,
-        route: topAnom
-          ? `/hosts/${srv.id}?tab=${topAnom.targetTab}&focus=${encodeURIComponent(topAnom.targetObjectId)}`
-          : `/hosts/${srv.id}?tab=monitoring`,
-      })
-    }
-  }
-
-  const partialMissingHosts = ops.servers.value.filter(
-    (s) => s.probeStatus === 'online' && (s.metrics.diskMaxPct === null || s.metrics.netTxMbps === null),
-  )
-  if (partialMissingHosts.length > 0) {
-    lines.push(
-      '',
-      `- **指标缺测提示**：${partialMissingHosts.map((h) => `\`${h.id}\``).join('、')} 存在部分字段缺测（null），界面保留缺测语义不按 0 展示。`,
-    )
-  }
-
-  citations.push({ label: '查看服务总览', route: '/services' })
-  return { content: lines.join('\n'), citations: dedupeCitations(citations) }
-}
-
-function dedupeCitations(list: ChatCitation[]): ChatCitation[] {
-  const seen = new Set<string>()
-  const out: ChatCitation[] = []
-  for (const item of list) {
-    if (!seen.has(item.route)) {
-      seen.add(item.route)
-      out.push(item)
-    }
-  }
-  return out.slice(0, 4)
-}
-
-function generateAssistantReply(
+async function askWithScope(
   scope: ChatScope,
   prompt: string,
-): {
-  content: string
-  citations: ChatCitation[]
-  readOnlyGuardTriggered: boolean
-} {
-  if (detectReadOnlyViolation(prompt)) {
-    const refusal = buildReadOnlyRefusal(scope, prompt)
-    return {
-      ...refusal,
-      readOnlyGuardTriggered: true,
-    }
+  options?: {
+    forceNew?: boolean
+    contextHint?: string
+    model?: string
+    thinkingEffort?: ClaudeThinkingEffort
+  },
+): Promise<ClaudeMessageDTO | undefined> {
+  isOpen.value = true
+  if (isResponding.value) {
+    useOpsStore().setFeedback('warn', 'Claude 正在处理当前任务，请先点击「中断」或等待完成后再发起新排查。')
+    return undefined
   }
-
-  if (scope.type === 'host' && scope.targetId) {
-    return { ...buildHostReply(scope.targetId, prompt), readOnlyGuardTriggered: false }
-  }
-  if (scope.type === 'service' && scope.targetId) {
-    return { ...buildServiceReply(scope.targetId), readOnlyGuardTriggered: false }
-  }
-  if (scope.type === 'domain' && scope.targetId) {
-    return { ...buildDomainReply(scope.targetId), readOnlyGuardTriggered: false }
-  }
-  return { ...buildGlobalReply(prompt), readOnlyGuardTriggered: false }
+  const session = await openWithScope(scope, { forceNew: options?.forceNew })
+  if (!session) return undefined
+  return sendMessage(prompt, {
+    model: options?.model,
+    thinkingEffort: options?.thinkingEffort,
+    contextHint: options?.contextHint,
+  })
 }
 
-async function sendMessage(rawContent: string): Promise<ChatMessage | undefined> {
-  const content = rawContent.trim()
-  if (!content) return undefined
-
-  let session = activeSession.value
-  if (!session) {
-    session = createSession(DEFAULT_GLOBAL_SCOPE)
-  }
-
-  const userMsg: ChatMessage = {
-    id: uid('msg'),
-    role: 'user',
-    content,
-    createdAt: nowIso(),
-  }
-  session.messages.push(userMsg)
-  session.updatedAt = userMsg.createdAt
-  if (session.messages.length === 1 && session.title.endsWith('排查会话')) {
-    session.title = `${session.scope.label} · ${content.slice(0, 14)}`
-  }
-  persistSessions()
-
-  isResponding.value = true
-  // 轻微异步延迟模拟主服务器侧只读分析响应
-  await new Promise((resolve) => setTimeout(resolve, 180))
-
-  const result = generateAssistantReply(session.scope, content)
-  const assistantMsg: ChatMessage = {
-    id: uid('msg'),
-    role: 'assistant',
-    content: result.content,
-    createdAt: nowIso(),
-    citations: result.citations,
-    readOnlyGuardTriggered: result.readOnlyGuardTriggered,
-  }
-
-  session.messages.push(assistantMsg)
-  session.updatedAt = assistantMsg.createdAt
-  isResponding.value = false
-  persistSessions()
-
-  if (result.readOnlyGuardTriggered) {
-    const ops = useOpsStore()
-    ops.appendAuditLog({
-      actor: 'claude-readonly',
-      hostId: session.scope.type === 'host' ? session.scope.targetId : undefined,
-      targetType: 'claude',
-      targetLabel: session.scope.label,
-      action: '只读保护拦截写操作指令',
-      result: 'blocked',
-      detail: `已拒绝在对话中执行变更请求：「${content.slice(0, 80)}」。`,
-      viaConfirmation: false,
-    })
-  }
-
-  return assistantMsg
-}
+/* ============================================================================
+ * Suggested Prompts
+ * ========================================================================== */
 
 function getSuggestedPrompts(scope?: ChatScope): string[] {
   const target = scope ?? activeScope.value
   if (target.type === 'host') {
     return [
-      '总结这台主机当前的异常根因与排查顺序',
-      '查看去重磁盘挂载点与探针新鲜度情况',
-      '帮我直接重启异常服务（测试只读保护）',
+      `全面巡检主机 ${target.label} 的负载、磁盘、异常容器与 systemd 服务`,
+      `查看 ${target.label} 最近异常日志并给出根因定位与修复方案`,
+      `检查 ${target.label} 的 Nginx 站点配置与监听端口健康状态`,
     ]
   }
   if (target.type === 'service') {
     return [
-      '对比该服务的实例运行状态与外部入口检查',
-      '哪个节点承载着当前流量？风险点在哪里？',
-      '直接帮我重启失败实例（测试只读保护）',
+      `排查服务「${target.label}」各节点实例状态、容器日志与入口健康度`,
+      `定位「${target.label}」当前存在的性能瓶颈或异常重启原因`,
+      `检查「${target.label}」依赖端口与反向代理链路是否一致`,
     ]
   }
   if (target.type === 'domain') {
     return [
-      '分析 DNS 解析、TLS 证书与后端站点链路',
-      '当前单点观测有哪些需要注意的局限？',
-      '帮我重载对应主机的 Nginx（测试只读保护）',
+      `全链路排查 ${target.label} 的 DNS 解析、TLS 证书与后端 Nginx 站点`,
+      `检查 ${target.label} 对应后端主机是否存在高负载或 5xx 异常`,
+      `梳理 ${target.label} 当前的访问路径与单点风险`,
     ]
   }
-  const ops = useOpsStore()
-  const primaryHost = ops.servers.value[0]
-  const guardPrompt = primaryHost
-    ? `帮我登录 ${primaryHost.id} 重启异常服务（测试只读保护）`
-    : '帮我直接重启一台主机上的服务（测试只读保护）'
-
   return [
-    '汇总当前纳管主机的实时负载、异常与探针新鲜度',
-    '有哪些磁盘高水位、容器异常或需要关注的 Nginx 站点？',
-    guardPrompt,
+    '汇总当前所有纳管主机的实时负载、探针状态与待处理异常',
+    '排查当前存在磁盘高水位、容器异常或失败的 systemd 服务',
+    '巡检所有对外域名入口的 TLS 有效期与 Nginx 后端连通性',
   ]
 }
 
+/* ============================================================================
+ * Public Composable Store Export
+ * ========================================================================== */
+
 export function useClaudeStore() {
   return {
+    // Core drawer, dock & settings sheet state
     isOpen,
-    sessions,
-    sortedSessions,
-    activeSessionId,
-    activeSession,
-    activeScope,
-    isResponding,
+    dockMode,
+    setDockMode,
+    toggleDockMode,
     openDrawer,
     closeDrawer,
     toggleDrawer,
+    settingsSheetOpen,
+    openSettingsSheet,
+    closeSettingsSheet,
+
+    // Config & Policies
+    config,
+    isConfigured,
+    loadingConfig,
+    configError,
+    togglingKillSwitch,
+    fetchedModels,
+    fetchingModels,
+    fetchModelsError,
+    availableModels,
+    draftModel,
+    draftThinkingEffort,
+    effectiveModel,
+    effectiveThinkingEffort,
+    setActiveModel,
+    setActiveThinkingEffort,
+    loadConfig,
+    saveConfig,
+    toggleGlobalWriteKillSwitch,
+    testConfig,
+    fetchAvailableModels,
+    policies,
+    loadingPolicies,
+    policyByHostId,
+    loadPolicies,
+    loadHostPolicy,
+    saveHostPolicy,
+    toggleHostDebugShell,
+
+    // Sessions & Active Chat
+    sessions,
+    sortedSessions,
+    sessionDetails,
+    activeSessionId,
+    activeSession,
+    activeScope,
+    hasBootstrapped,
+    loadingSessions,
+    loadingActiveSession,
+    sessionError,
+    isResponding,
+    streamingSessionId,
+    compactingSession,
+    compactNotice,
+    pendingApprovals,
+    pendingApprovalsCount,
+    decidingApprovalIds,
+    bootstrap,
+    refreshSessions,
+    loadSessionDetail,
     openWithScope,
+    askWithScope,
     createSession,
     selectSession,
+    renameSession,
+    updateSessionSettings,
     deleteSession,
+    cleanupSessions,
+    compactActiveSession,
+    dismissCompactNotice,
     sendMessage,
+    cancelStreaming,
+    decideApproval,
     getSuggestedPrompts,
-    resetSessions,
+
+    // Live Terminal PiP state & subscription
+    pipOpen,
+    pipMode,
+    pipMinimized,
+    pipActiveHostId,
+    pipActiveHostName,
+    pipActiveCommand,
+    pipActiveToolCallId,
+    pipLogSeq,
+    pipChunks,
+    onPipChunk,
+    openPip,
+    closePip,
+    togglePip,
+    setPipMode,
+    togglePipMinimized,
+    clearPipLogs,
   }
 }

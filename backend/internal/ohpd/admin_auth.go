@@ -236,6 +236,16 @@ func (s *Server) adminAuthMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Short-lived per-run X-OHP-Run-Token authenticates ONLY POST /api/v1/mcp
+		// for live ohp-claude container tool calls (NEVER any other admin route!).
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp" {
+			if runTok := strings.TrimSpace(r.Header.Get(HeaderClaudeRunToken)); runTok != "" {
+				if s.lookupClaudeRunBinding(runTok) != nil {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+		}
 		if ok, _ := s.authenticateAdminRequest(r, s.now().UTC()); !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"ok":      false,

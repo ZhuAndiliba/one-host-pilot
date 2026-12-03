@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
@@ -23,6 +23,8 @@ import { InkBadge, InkDivider } from '@/components/looseleaf'
 import { Badge, Button, Sheet } from '@/components/ui'
 import KernelConfirmDialog from '@/components/kernel/KernelConfirmDialog.vue'
 import ClaudeDrawer from '@/components/claude/ClaudeDrawer.vue'
+import ClaudeLiveTerminalPip from '@/components/claude/ClaudeLiveTerminalPip.vue'
+import ClaudeSettingsSheet from '@/components/claude/ClaudeSettingsSheet.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
@@ -117,7 +119,9 @@ const pageTitle = computed(() => {
   return typeof route.meta.title === 'string' ? route.meta.title : '服务器总览'
 })
 
-const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
+const isClaudeDocked = computed(
+  () => claudeStore.isOpen.value && claudeStore.dockMode.value === 'docked',
+)
 
 const themeOptions: { mode: ThemeMode; label: string; icon: typeof Sun }[] = [
   { mode: 'light', label: '日间', icon: Sun },
@@ -162,12 +166,28 @@ watch(
   { immediate: true },
 )
 
+function handleGlobalKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'j') {
+    event.preventDefault()
+    claudeStore.toggleDrawer()
+  }
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleGlobalKeydown)
+  }
+})
+
 onBeforeUnmount(() => {
   if (feedbackTimer) clearTimeout(feedbackTimer)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleGlobalKeydown)
+  }
 })
 
 function openClaudeQuick() {
-  claudeStore.openDrawer()
+  claudeStore.toggleDrawer()
 }
 
 function goHome() {
@@ -644,8 +664,11 @@ function sidebarBadgeStyle(item: NavItem) {
       </div>
     </Sheet>
 
-    <!-- Main Content Column -->
-    <div class="flex min-h-dvh min-w-0 flex-1 flex-col bg-transparent">
+    <!-- Main Content Column (reserves 440px right split room when Claude is docked on xl+) -->
+    <div
+      class="flex min-h-dvh min-w-0 flex-1 flex-col bg-transparent transition-[padding] duration-200"
+      :class="isClaudeDocked ? 'xl:pr-[440px]' : ''"
+    >
       <!-- Compact Sticky Top Bar -->
       <header
         :class="
@@ -753,20 +776,34 @@ function sidebarBadgeStyle(item: NavItem) {
           </div>
 
           <Button
-            v-if="claudeEnabled"
             variant="outline"
             size="sm"
-            :class="
+            title="打开 / 收起 Claude AI 运维助手 (Ctrl+J / Cmd+J)"
+            :class="[
               isLooseleaf
                 ? 'border-[var(--ll-marker-border)] bg-surface text-ink hover:border-[var(--ll-marker)]'
-                : ''
-            "
+                : '',
+              claudeStore.isOpen.value ? 'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)]/45' : '',
+            ]"
             @click="openClaudeQuick"
           >
-            <Sparkles class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
-            <span class="font-hand">Claude 排查</span>
+            <span class="relative inline-flex items-center">
+              <Sparkles class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
+              <span
+                v-if="claudeStore.isResponding.value"
+                class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"
+                aria-hidden="true"
+              />
+            </span>
+            <span class="font-hand">Claude AI</span>
             <span
-              v-if="claudeStore.activeSession.value"
+              v-if="claudeStore.pendingApprovalsCount.value > 0"
+              class="font-mono-num rounded-full border border-[var(--ll-warn-border)] bg-status-warn-bg px-1.5 py-[1px] text-[10px] font-semibold leading-none text-status-warn"
+            >
+              {{ claudeStore.pendingApprovalsCount.value }} 待批
+            </span>
+            <span
+              v-else-if="claudeStore.activeSession.value"
               class="font-mono-num hidden max-w-[110px] truncate rounded border border-border bg-secondary px-1 py-[1px] text-[10px] text-ink-muted md:inline"
             >
               {{ claudeStore.activeScope.value.label }}
@@ -853,8 +890,10 @@ function sidebarBadgeStyle(item: NavItem) {
       </div>
     </Transition>
 
-    <!-- Global Kernel Confirmation Dialog & Read-only Claude Drawer -->
+    <!-- Global Kernel Confirmation Dialog, Native Claude AI Drawer, Settings Sheet & Live Terminal PiP -->
     <KernelConfirmDialog />
     <ClaudeDrawer />
+    <ClaudeSettingsSheet />
+    <ClaudeLiveTerminalPip />
   </div>
 </template>

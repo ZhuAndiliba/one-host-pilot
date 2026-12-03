@@ -64,7 +64,6 @@ const claudeStore = useClaudeStore()
 
 const project = computed(() => opsStore.projectById(props.service.projectId))
 const linkedEndpoints = computed(() => opsStore.getEndpointsByService(props.service.id))
-const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
 const domainsEnabled = computed(() => pluginStore.isEnabled('domains'))
 
 const rollupMeta = computed(() => getRollupMeta(props.service.runtimeRollupStatus))
@@ -270,7 +269,6 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
             <ArrowUpRight class="h-3 w-3" />
           </Button>
           <Button
-            v-if="claudeEnabled"
             variant="outline"
             size="xs"
             class="shrink-0"

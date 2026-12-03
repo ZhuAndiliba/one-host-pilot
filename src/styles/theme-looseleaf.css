@@ -8,6 +8,15 @@
      3. Semantic DOM Controls (Accessible Reka UI + hard-offset paper shadows)
    ========================================================================== */
 
+:root,
+html[data-skin='looseleaf'] {
+  --z-sheet: 50;
+  --z-assistant: 65;
+  --z-pip: 70;
+  --z-elevated-sheet: 75;
+  --z-modal: 80;
+}
+
 html[data-skin='looseleaf'] {
   color-scheme: light;
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   Activity,
   ArrowUpRight,
@@ -21,6 +21,7 @@ import {
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button, Switch } from '@/components/ui'
 import PluginSettingsSheet from '@/components/plugins/PluginSettingsSheet.vue'
+import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
@@ -33,10 +34,12 @@ import type {
   ThemePreset,
 } from '@/types/domain'
 
+const route = useRoute()
 const router = useRouter()
 const pluginStore = usePluginStore()
 const opsStore = useOpsStore()
 const themeStore = useThemeStore()
+const claudeStore = useClaudeStore()
 
 const activeThemeChoice = themeStore.activeThemeChoice
 const auditFilter = ref<'all' | AuditResult>('all')
@@ -49,7 +52,7 @@ const settingsSheetOpen = ref(false)
 const editingPluginId = ref<PluginId | null>(null)
 const editingPluginName = ref<string>('')
 
-const GLOBAL_CONFIGURABLE_PLUGINS = new Set<PluginId>(['claude', 'domains'])
+const GLOBAL_CONFIGURABLE_PLUGINS = new Set<PluginId>(['domains'])
 const HOST_SCOPED_PLUGINS = new Set<PluginId>(['bt-panel'])
 
 const THEME_SWATCHES: Array<{
@@ -130,10 +133,6 @@ const PLUGIN_VISUALS: Record<
     icon: Terminal,
     tileClass: 'bg-indigo-50 text-indigo-600 border-indigo-200/80 dark:bg-indigo-950/60 dark:text-indigo-400 dark:border-indigo-800/60',
   },
-  claude: {
-    icon: Sparkles,
-    tileClass: 'bg-violet-50 text-violet-600 border-violet-200/80 dark:bg-violet-950/60 dark:text-violet-400 dark:border-violet-800/60',
-  },
   'bt-panel': {
     icon: Boxes,
     tileClass: 'bg-purple-50 text-purple-600 border-purple-200/80 dark:bg-purple-950/60 dark:text-purple-400 dark:border-purple-800/60',
@@ -148,7 +147,21 @@ const kernelArchSummary = computed(() => {
   return archs.length > 0 ? archs.join(' / ') : '待构建'
 })
 
+const claudeConfig = computed(() => claudeStore.config.value)
+
+watch(
+  () => route.hash,
+  (hash) => {
+    if (hash === '#claude') {
+      claudeStore.openSettingsSheet()
+      void router.replace({ hash: '' })
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(async () => {
+  void claudeStore.loadConfig()
   try {
     kernelInfo.value = await opsStore.getKernelInfo()
   } catch {
@@ -205,11 +218,11 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
 }
 
 const functionalPlugins = computed(() =>
-  pluginStore.plugins.value.filter((p) => p.category !== 'appearance'),
+  pluginStore.toggleablePlugins.value.filter((p) => p.category !== 'appearance'),
 )
 
 const isDefaultPluginState = computed(() =>
-  pluginStore.plugins.value.every((p) => p.enabled === p.defaultEnabled),
+  pluginStore.toggleablePlugins.value.every((p) => p.enabled === p.defaultEnabled),
 )
 
 const filteredAuditLogs = computed(() => {
@@ -350,6 +363,81 @@ function goHostAudit(hostId: string) {
             </p>
           </div>
         </button>
+      </div>
+    </section>
+
+    <!-- 系统核心组件（原生核心，不可卸载） -->
+    <section id="claude" aria-labelledby="core-components-heading" class="scroll-mt-16 space-y-2.5">
+      <h2 id="core-components-heading" class="font-hand text-[15px] font-semibold text-ink">
+        系统核心组件
+      </h2>
+
+      <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+        <InkCard
+          seed="core-card:claude"
+          density="crisp"
+          padding="sm"
+          :status="claudeConfig?.globalWriteKillSwitch ? 'danger' : 'none'"
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 flex-1 items-start gap-2.5">
+              <span
+                class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-violet-50 text-violet-600 border-violet-200/80 dark:bg-violet-950/60 dark:text-violet-400 dark:border-violet-800/60"
+                aria-hidden="true"
+              >
+                <Sparkles class="h-4 w-4" />
+              </span>
+
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[13.5px] font-semibold text-ink">
+                    Claude AI 运维中枢
+                  </span>
+                  <Badge variant="secondary" size="xs">系统核心</Badge>
+                </div>
+
+                <p class="text-xs leading-snug text-ink-muted">
+                  全局运维对话、MCP 工具层、实时终端直播与按主机权限授权
+                </p>
+
+                <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <Badge
+                    v-if="claudeConfig?.configured"
+                    variant="ok"
+                    size="xs"
+                    mono
+                    class="max-w-[200px] truncate"
+                    :title="`已配置 · ${claudeConfig.defaultModel}`"
+                  >
+                    已配置 · {{ claudeConfig.defaultModel }}
+                  </Badge>
+                  <Badge v-else-if="claudeConfig" variant="warn" size="xs">
+                    未配置 API
+                  </Badge>
+                  <Badge
+                    v-if="claudeConfig?.globalWriteKillSwitch"
+                    variant="danger"
+                    size="xs"
+                  >
+                    写权限已急停
+                  </Badge>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex shrink-0 items-center pt-0.5">
+              <Button
+                size="xs"
+                variant="outline"
+                class="h-6 px-2 text-[11px]"
+                @click="claudeStore.openSettingsSheet()"
+              >
+                <Settings2 class="h-3 w-3" />
+                <span>配置</span>
+              </Button>
+            </div>
+          </div>
+        </InkCard>
       </div>
     </section>
 

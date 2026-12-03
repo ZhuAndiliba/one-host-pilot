@@ -18,7 +18,6 @@ import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/loose
 import { Badge, Button } from '@/components/ui'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
-import { usePluginStore } from '@/stores/plugins'
 import type { HostnameEndpoint } from '@/types/domain'
 import {
   cleanRegistrarDisplay,
@@ -42,7 +41,6 @@ const emit = defineEmits<{
 const route = useRoute()
 const router = useRouter()
 const opsStore = useOpsStore()
-const pluginStore = usePluginStore()
 const claudeStore = useClaudeStore()
 
 const registeredDomain = computed(() =>
@@ -60,7 +58,6 @@ const linkedHost = computed(() =>
   props.endpoint.linkedHostId ? opsStore.serverById(props.endpoint.linkedHostId) : undefined,
 )
 
-const claudeEnabled = computed(() => pluginStore.isEnabled('claude'))
 const healthMeta = computed(() => getEndpointHealthMeta(props.endpoint.endpointHealth))
 const tlsMeta = computed(() => getTlsStatusMeta(props.endpoint.tlsStatus))
 const dnsOkServiceBroken = computed(() => isDnsOkButSiteError(props.endpoint))
@@ -157,7 +154,6 @@ function goToHostNginx() {
       </div>
 
       <Button
-        v-if="claudeEnabled"
         variant="outline"
         size="xs"
         class="shrink-0"

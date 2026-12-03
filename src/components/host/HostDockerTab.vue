@@ -16,9 +16,11 @@ import {
   LayoutGrid,
   List,
   RotateCcw,
+  Sparkles,
   Terminal,
 } from 'lucide-vue-next'
 import type { CollectorState, DockerContainer, ServerNode } from '@/types/domain'
+import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { InkCard } from '@/components/looseleaf'
 import { Badge, Button, Input } from '@/components/ui'
@@ -40,6 +42,38 @@ const props = defineProps<{
 }>()
 
 const opsStore = useOpsStore()
+const claudeStore = useClaudeStore()
+
+function diagnoseContainer(ctr: DockerContainer) {
+  claudeStore.askWithScope(
+    {
+      type: 'host',
+      targetId: props.host.id,
+      label: props.host.name,
+      sublabel: `Docker · ${ctr.name}`,
+      routePath: `/hosts/${props.host.id}?tab=docker&focus=${encodeURIComponent(ctr.id)}`,
+    },
+    `请排查主机「${props.host.name}」(${props.host.id}) 上的 Docker 容器 ${ctr.name}（镜像：${ctr.image}，状态：${ctr.state}，健康：${ctr.health}，重启次数：${ctr.restarts}）。请先读取容器日志与配置详情，分析是否存在异常或隐患。`,
+  )
+}
+
+function diagnoseDockerCard(card: DockerAppCard) {
+  if (card.items.length === 1 && card.items[0]) {
+    diagnoseContainer(card.items[0])
+    return
+  }
+  const names = card.items.map((c) => `${c.name}(${c.state})`).join('、')
+  claudeStore.askWithScope(
+    {
+      type: 'host',
+      targetId: props.host.id,
+      label: props.host.name,
+      sublabel: `Docker · ${card.title}`,
+      routePath: `/hosts/${props.host.id}?tab=docker`,
+    },
+    `请排查主机「${props.host.name}」(${props.host.id}) 上的 Docker 应用组「${card.title}」（容器：${names}，异常数：${card.abnormalCount}）。请先检查相关容器日志与 compose 配置并给出排查结论。`,
+  )
+}
 
 type ContainerFilter = 'all' | 'running' | 'abnormal'
 type SortMode = 'default' | 'mem_desc' | 'cpu_desc'
@@ -1247,6 +1281,16 @@ function requestComposeAction(
                   <Button
                     size="xs"
                     variant="ghost"
+                    class="h-6 px-1.5 text-[11px] text-marker hover:bg-marker/10 hover:text-marker"
+                    title="让 Claude AI 诊断该 Compose 应用组"
+                    aria-label="AI 诊断"
+                    @click="diagnoseDockerCard(card)"
+                  >
+                    <Sparkles class="h-3 w-3" />
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
                     class="h-6 px-1.5 text-[11px] text-ink-2 hover:text-ink"
                     title="整组重启 Compose 服务"
                     @click="requestComposeAction(card.composeProject, card.workdir, 'restart')"
@@ -1279,6 +1323,16 @@ function requestComposeAction(
                   日志/详情
                 </Button>
                 <div class="flex items-center gap-0.5">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    class="h-6 px-1.5 text-[11px] text-marker hover:bg-marker/10 hover:text-marker"
+                    title="让 Claude AI 诊断该容器"
+                    aria-label="AI 诊断"
+                    @click="diagnoseContainer(card.items[0])"
+                  >
+                    <Sparkles class="h-3 w-3" />
+                  </Button>
                   <Button
                     size="xs"
                     variant="ghost"
@@ -1610,9 +1664,19 @@ function requestComposeAction(
                       </div>
                     </td>
 
-                    <!-- 6. 紧凑 3 图标操作：日志详情 + 重启 + 更新 -->
-                    <td class="w-[104px] whitespace-nowrap py-1.5 pl-2 pr-3 text-right" @click.stop>
+                    <!-- 6. 紧凑图标操作：AI 诊断 + 日志详情 + 重启 + 更新 -->
+                    <td class="w-[132px] whitespace-nowrap py-1.5 pl-2 pr-3 text-right" @click.stop>
                       <div class="inline-flex items-center justify-end gap-0.5">
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          class="text-marker hover:bg-marker/10 hover:text-marker"
+                          title="让 Claude AI 诊断该容器"
+                          aria-label="AI 诊断容器"
+                          @click="diagnoseContainer(ctr)"
+                        >
+                          <Sparkles class="h-3.5 w-3.5" />
+                        </Button>
                         <Button
                           size="icon-sm"
                           variant="ghost"

@@ -24,6 +24,7 @@ import { AlertTriangle, ShieldAlert, X } from 'lucide-vue-next'
 import Button from './Button.vue'
 import Input from './Input.vue'
 import { buildInkDoubleRectPath, buildInkHighlightPath } from '@/lib/ink'
+import { registerOverlayEscape } from '@/lib/overlayStack'
 import { cn } from '@/lib/utils'
 import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
 
@@ -211,7 +212,47 @@ const toneBarPath = computed(() =>
     : ''
 )
 
+const localOpen = ref<boolean>(Boolean(props.open ?? props.defaultOpen))
+watch(
+  () => props.open,
+  (next) => {
+    if (next !== undefined) {
+      localOpen.value = next
+    }
+  }
+)
+const isDialogOpen = computed(() => (props.open !== undefined ? props.open : localOpen.value))
+
+let unregisterEsc: (() => void) | null = null
+
+function clearEscRegistration() {
+  if (unregisterEsc) {
+    unregisterEsc()
+    unregisterEsc = null
+  }
+}
+
+watch(
+  isDialogOpen,
+  (openNow) => {
+    clearEscRegistration()
+    if (openNow) {
+      unregisterEsc = registerOverlayEscape(`dialog:${uid}`, () => {
+        if (!props.preventClose && !props.confirmLoading) {
+          handleOpenChange(false)
+        }
+      })
+    }
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  clearEscRegistration()
+})
+
 function handleOpenChange(next: boolean) {
+  localOpen.value = next
   emit('update:open', next)
   if (!next) {
     emit('cancel')
@@ -219,6 +260,7 @@ function handleOpenChange(next: boolean) {
 }
 
 function handleCancel() {
+  localOpen.value = false
   emit('cancel')
   emit('update:open', false)
 }
@@ -232,6 +274,11 @@ function onInteractOutside(e: Event) {
   if (props.preventClose || props.confirmLoading) {
     e.preventDefault()
   }
+}
+
+function onEscapeKeyDown(e: KeyboardEvent) {
+  // Handled centrally in LIFO order by overlayStack.ts
+  e.preventDefault()
 }
 </script>
 
@@ -247,13 +294,15 @@ function onInteractOutside(e: Event) {
 
     <DialogPortal>
       <DialogOverlay
-        class="ll-animate-fade-in fixed inset-0 z-[60] bg-[var(--ll-scrim)] backdrop-blur-[1px]"
+        data-overlay-layer="true"
+        class="ll-animate-fade-in fixed inset-0 z-[var(--z-modal)] bg-[var(--ll-scrim)] backdrop-blur-[1px]"
       />
       <DialogContent
         ref="contentRef"
+        data-overlay-layer="true"
         :class="
           cn(
-            'll-animate-dialog-in fixed left-1/2 top-1/2 z-[60] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 focus:outline-none',
+            'll-animate-dialog-in fixed left-1/2 top-1/2 z-[var(--z-modal)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 focus:outline-none',
             isLooseleaf
               ? 'll-surface-paper rounded-[var(--ll-radius)] text-ink shadow-[var(--ll-shadow-sheet)]'
               : 'overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-lg',
@@ -262,7 +311,7 @@ function onInteractOutside(e: Event) {
           )
         "
         @interact-outside="onInteractOutside"
-        @escape-key-down="onInteractOutside"
+        @escape-key-down="onEscapeKeyDown"
       >
         <!-- Looseleaf Mode: Double-Pass Outer Ink Frame & Brushed Tone Bar -->
         <template v-if="isLooseleaf">

@@ -510,29 +510,6 @@ export interface ChatScope {
   routePath?: string
 }
 
-export interface ChatCitation {
-  label: string
-  route: string
-}
-
-export interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  createdAt: string
-  citations?: ChatCitation[]
-  readOnlyGuardTriggered?: boolean
-}
-
-export interface ChatSession {
-  id: string
-  title: string
-  scope: ChatScope
-  createdAt: string
-  updatedAt: string
-  messages: ChatMessage[]
-}
-
 /* ============================================================================
  * 7. 宝塔面板桥接插件 (bt-panel)
  * ========================================================================== */

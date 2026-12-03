@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"one-host-pilot/backend/internal/claudeapi"
 	"one-host-pilot/backend/internal/protocol"
 )
 
@@ -329,6 +330,93 @@ type Store interface {
 	GetDeploymentInstance(ctx context.Context, instanceID string) (*protocol.DeploymentInstance, error)
 	UpdateDeploymentInstanceStatus(ctx context.Context, instanceID, status string, now time.Time) error
 	ApplyDiscoveryPlan(ctx context.Context, hostID string, plan DiscoveryPlan, now time.Time) (DiscoveryApplyStats, error)
+
+	// Native Claude AI Control Plane (config, per-host policies, sessions, messages, approvals)
+	GetClaudeConfig(ctx context.Context) (*ClaudeConfigRecord, error)
+	UpsertClaudeConfig(ctx context.Context, rec ClaudeConfigRecord, now time.Time) (*ClaudeConfigRecord, error)
+	ListClaudeHostPolicies(ctx context.Context) (map[string]ClaudeHostPolicyRecord, error)
+	GetClaudeHostPolicy(ctx context.Context, hostID string) (*ClaudeHostPolicyRecord, error)
+	UpsertClaudeHostPolicy(ctx context.Context, rec ClaudeHostPolicyRecord, now time.Time) (*ClaudeHostPolicyRecord, error)
+	ListClaudeSessions(ctx context.Context, filter ClaudeSessionFilter) ([]protocol.ClaudeSessionSummaryDTO, error)
+	CreateClaudeSession(ctx context.Context, sess protocol.ClaudeSessionSummaryDTO, now time.Time) (*protocol.ClaudeSessionSummaryDTO, error)
+	GetClaudeSessionDetail(ctx context.Context, id string) (*protocol.ClaudeSessionDetailDTO, error)
+	UpdateClaudeSession(ctx context.Context, id string, title, model, thinkingEffort *string, now time.Time) (*protocol.ClaudeSessionSummaryDTO, error)
+	UpdateClaudeSessionCLIState(ctx context.Context, id, cliSessionID string, lastContextTokens int64, now time.Time) error
+	AddClaudeSessionUsage(ctx context.Context, id string, inputTokens, outputTokens int64, toolCallDelta int, now time.Time) error
+	DeleteClaudeSession(ctx context.Context, id string) error
+	CleanupClaudeSessions(ctx context.Context, req protocol.CleanupClaudeSessionsRequest, now time.Time) ([]DeletedClaudeSession, error)
+	CreateClaudeMessage(ctx context.Context, msg protocol.ClaudeMessageDTO, now time.Time) (*protocol.ClaudeMessageDTO, error)
+	UpdateClaudeMessage(ctx context.Context, msg protocol.ClaudeMessageDTO) error
+	CreateClaudeApproval(ctx context.Context, appr protocol.ClaudeApprovalDTO, now time.Time) (*protocol.ClaudeApprovalDTO, error)
+	GetClaudeApproval(ctx context.Context, id string) (*protocol.ClaudeApprovalDTO, error)
+	DecideClaudeApproval(ctx context.Context, id, status string, now time.Time) (*protocol.ClaudeApprovalDTO, error)
+	ReconcileOrphanedClaudeRuns(ctx context.Context, now time.Time) (int, int, error)
+}
+
+// DeletedClaudeSession identifies a deleted session and its optional CLI session ID
+// so ohp-claude can best-effort remove its persisted .jsonl transcript.
+type DeletedClaudeSession struct {
+	ID           string
+	CLISessionID string
+}
+
+// ClaudeConfigRecord stores the encrypted singleton row in claude_config.
+// Security invariant: NEVER serialize APIKeyEnc to HTTP.
+type ClaudeConfigRecord struct {
+	ID                    string
+	RuntimeMode           string
+	BaseURL               string
+	APIKeyEnc             string
+	AuthHeaderMode        string
+	DefaultModel          string
+	CustomModels          []string
+	ThinkingEffort        string
+	ShowThinking          bool
+	MaxTokens             int
+	MaxToolSteps          int
+	TimeoutSec            int
+	CustomSystemPrompt    string
+	GlobalWriteKillSwitch bool
+	LegacyMigrated        bool
+	UpdatedAt             time.Time
+}
+
+// DefaultClaudeConfigRecord returns the default native Claude config row.
+func DefaultClaudeConfigRecord() ClaudeConfigRecord {
+	return ClaudeConfigRecord{
+		ID:                    "default",
+		RuntimeMode:           "claude-code",
+		BaseURL:               claudeapi.DefaultBaseURL,
+		AuthHeaderMode:        claudeapi.AuthHeaderXAPIKey,
+		DefaultModel:          claudeapi.DefaultModel,
+		CustomModels:          []string{},
+		ThinkingEffort:        claudeapi.ThinkingMedium,
+		ShowThinking:          true,
+		MaxTokens:             claudeapi.DefaultMaxTokens,
+		MaxToolSteps:          15,
+		TimeoutSec:            120,
+		CustomSystemPrompt:    "",
+		GlobalWriteKillSwitch: false,
+		LegacyMigrated:        false,
+	}
+}
+
+// ClaudeHostPolicyRecord stores per-host AI authorization & Plan 2 temporary debug shell state.
+type ClaudeHostPolicyRecord struct {
+	HostID              string
+	PermissionTier      string
+	DebugShellEnabled   bool
+	DebugShellExpiresAt *time.Time
+	HostNote            string
+	UpdatedAt           time.Time
+}
+
+// ClaudeSessionFilter filters persisted Claude chat sessions.
+type ClaudeSessionFilter struct {
+	ScopeType string
+	HostID    string
+	Query     string
+	Limit     int
 }
 
 // ComputeFreshnessTransition implements the second semantic iron rule:

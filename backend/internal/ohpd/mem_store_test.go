@@ -100,6 +100,11 @@ type MemStore struct {
 	dnsAccounts    map[string]*DNSProviderAccountRecord
 	dnsRecords     map[string][]protocol.DNSRecord
 	endpoints      map[string]protocol.HostnameEndpoint
+	claudeConfig   *ClaudeConfigRecord
+	claudePolicies map[string]*ClaudeHostPolicyRecord
+	claudeSessions map[string]*protocol.ClaudeSessionSummaryDTO
+	claudeMessages map[string][]protocol.ClaudeMessageDTO
+	claudeApprovals map[string]*protocol.ClaudeApprovalDTO
 	anomalies      []*memAnomaly
 	plugins        []protocol.PluginConfig
 	audits         []protocol.AuditLogEntry
@@ -107,22 +112,28 @@ type MemStore struct {
 }
 
 func NewMemStore() *MemStore {
+	defClaude := DefaultClaudeConfigRecord()
 	return &MemStore{
-		hosts:          make(map[string]*memHost),
-		creds:          make(map[string]*memCred),
-		sshConfigs:     make(map[string]*HostSSHConfigRecord),
-		pluginSettings: make(map[string]*PluginSettingsRecord),
-		snapshots:      make(map[string][]memMetricSnapshot),
-		inventories:    make(map[string]*memInventory),
-		btBindings:     make(map[string]*BtBindingRecord),
-		projects:       make(map[string]protocol.Project),
-		services:       make(map[string]protocol.BusinessService),
-		instances:      make(map[string]protocol.DeploymentInstance),
-		domains:        make(map[string]protocol.RegisteredDomain),
-		dnsAccounts:    make(map[string]*DNSProviderAccountRecord),
-		dnsRecords:     make(map[string][]protocol.DNSRecord),
-		endpoints:      make(map[string]protocol.HostnameEndpoint),
-		plugins:        defaultTestPlugins(),
+		hosts:           make(map[string]*memHost),
+		creds:           make(map[string]*memCred),
+		sshConfigs:      make(map[string]*HostSSHConfigRecord),
+		pluginSettings:  make(map[string]*PluginSettingsRecord),
+		snapshots:       make(map[string][]memMetricSnapshot),
+		inventories:     make(map[string]*memInventory),
+		btBindings:      make(map[string]*BtBindingRecord),
+		projects:        make(map[string]protocol.Project),
+		services:        make(map[string]protocol.BusinessService),
+		instances:       make(map[string]protocol.DeploymentInstance),
+		domains:         make(map[string]protocol.RegisteredDomain),
+		dnsAccounts:     make(map[string]*DNSProviderAccountRecord),
+		dnsRecords:      make(map[string][]protocol.DNSRecord),
+		endpoints:       make(map[string]protocol.HostnameEndpoint),
+		claudeConfig:    &defClaude,
+		claudePolicies:  make(map[string]*ClaudeHostPolicyRecord),
+		claudeSessions:  make(map[string]*protocol.ClaudeSessionSummaryDTO),
+		claudeMessages:  make(map[string][]protocol.ClaudeMessageDTO),
+		claudeApprovals: make(map[string]*protocol.ClaudeApprovalDTO),
+		plugins:         defaultTestPlugins(),
 	}
 }
 
@@ -409,6 +420,20 @@ func (m *MemStore) IngestProbeReport(_ context.Context, params IngestReportParam
 				if a.HostID == params.HostID && a.TargetTab == target.TargetTab && a.TargetObjectID == target.TargetObjectID && a.ResolvedAt == nil {
 					t := now
 					a.ResolvedAt = &t
+				}
+			}
+		}
+		for tab, observedIDs := range params.AnomalyEval.AuthoritativeObserved {
+			obsSet := make(map[string]struct{}, len(observedIDs))
+			for _, id := range observedIDs {
+				obsSet[id] = struct{}{}
+			}
+			for _, a := range m.anomalies {
+				if a.HostID == params.HostID && a.TargetTab == tab && a.ResolvedAt == nil {
+					if _, stillPresent := obsSet[a.TargetObjectID]; !stillPresent {
+						t := now
+						a.ResolvedAt = &t
+					}
 				}
 			}
 		}
@@ -1581,4 +1606,384 @@ func (m *MemStore) BackfillLegacyDomainAccount(_ context.Context, provider, acco
 		}
 	}
 	return nil
+}
+
+// ============================================================================
+// Native Claude AI Control Plane (MemStore)
+// ============================================================================
+
+func cloneClaudeConfig(rec *ClaudeConfigRecord) *ClaudeConfigRecord {
+	if rec == nil {
+		def := DefaultClaudeConfigRecord()
+		return &def
+	}
+	cp := *rec
+	cp.CustomModels = append([]string{}, rec.CustomModels...)
+	return &cp
+}
+
+func (m *MemStore) GetClaudeConfig(_ context.Context) (*ClaudeConfigRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return cloneClaudeConfig(m.claudeConfig), nil
+}
+
+func (m *MemStore) UpsertClaudeConfig(_ context.Context, rec ClaudeConfigRecord, now time.Time) (*ClaudeConfigRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.ID == "" {
+		rec.ID = "default"
+	}
+	rec.UpdatedAt = now.UTC()
+	m.claudeConfig = cloneClaudeConfig(&rec)
+	return cloneClaudeConfig(m.claudeConfig), nil
+}
+
+func (m *MemStore) ListClaudeHostPolicies(_ context.Context) (map[string]ClaudeHostPolicyRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]ClaudeHostPolicyRecord, len(m.claudePolicies))
+	for k, v := range m.claudePolicies {
+		cp := *v
+		if v.DebugShellExpiresAt != nil {
+			t := *v.DebugShellExpiresAt
+			cp.DebugShellExpiresAt = &t
+		}
+		out[k] = cp
+	}
+	return out, nil
+}
+
+func (m *MemStore) GetClaudeHostPolicy(_ context.Context, hostID string) (*ClaudeHostPolicyRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.claudePolicies[hostID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *p
+	if p.DebugShellExpiresAt != nil {
+		t := *p.DebugShellExpiresAt
+		cp.DebugShellExpiresAt = &t
+	}
+	return &cp, nil
+}
+
+func (m *MemStore) UpsertClaudeHostPolicy(_ context.Context, rec ClaudeHostPolicyRecord, now time.Time) (*ClaudeHostPolicyRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := rec
+	cp.UpdatedAt = now.UTC()
+	if rec.DebugShellExpiresAt != nil {
+		t := rec.DebugShellExpiresAt.UTC()
+		cp.DebugShellExpiresAt = &t
+	}
+	m.claudePolicies[rec.HostID] = &cp
+	out := cp
+	return &out, nil
+}
+
+func (m *MemStore) ListClaudeSessions(_ context.Context, filter ClaudeSessionFilter) ([]protocol.ClaudeSessionSummaryDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	limit := filter.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+	out := make([]protocol.ClaudeSessionSummaryDTO, 0, len(m.claudeSessions))
+	for _, s := range m.claudeSessions {
+		if filter.ScopeType != "" && s.ScopeType != filter.ScopeType {
+			continue
+		}
+		if filter.HostID != "" && (s.ScopeType != "host" || s.ScopeTargetID != filter.HostID) {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(s.Title), q) && !strings.Contains(strings.ToLower(s.ScopeLabel), q) {
+			continue
+		}
+		cp := *s
+		cp.MessageCount = len(m.claudeMessages[s.ID])
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return out[i].ID > out[j].ID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *MemStore) CreateClaudeSession(_ context.Context, sess protocol.ClaudeSessionSummaryDTO, now time.Time) (*protocol.ClaudeSessionSummaryDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ts := now.UTC().Format(time.RFC3339)
+	sess.CreatedAt = ts
+	sess.UpdatedAt = ts
+	cp := sess
+	m.claudeSessions[sess.ID] = &cp
+	return &sess, nil
+}
+
+func (m *MemStore) GetClaudeSessionDetail(_ context.Context, id string) (*protocol.ClaudeSessionDetailDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.claudeSessions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	sum := *s
+	msgs := make([]protocol.ClaudeMessageDTO, 0, len(m.claudeMessages[id]))
+	for _, msg := range m.claudeMessages[id] {
+		mc := msg
+		if mc.ToolCalls == nil {
+			mc.ToolCalls = []protocol.ClaudeToolCallRecord{}
+		} else {
+			mc.ToolCalls = append([]protocol.ClaudeToolCallRecord{}, mc.ToolCalls...)
+		}
+		msgs = append(msgs, mc)
+	}
+	sum.MessageCount = len(msgs)
+
+	apprs := []protocol.ClaudeApprovalDTO{}
+	for _, a := range m.claudeApprovals {
+		if a.SessionID == id && a.Status == "pending" {
+			apprs = append(apprs, *a)
+		}
+	}
+	sort.Slice(apprs, func(i, j int) bool { return apprs[i].CreatedAt < apprs[j].CreatedAt })
+
+	return &protocol.ClaudeSessionDetailDTO{
+		ClaudeSessionSummaryDTO: sum,
+		Messages:                msgs,
+		PendingApprovals:        apprs,
+	}, nil
+}
+
+func (m *MemStore) UpdateClaudeSession(_ context.Context, id string, title, model, thinkingEffort *string, now time.Time) (*protocol.ClaudeSessionSummaryDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.claudeSessions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if title != nil {
+		s.Title = strings.TrimSpace(*title)
+	}
+	if model != nil {
+		s.Model = strings.TrimSpace(*model)
+	}
+	if thinkingEffort != nil {
+		s.ThinkingEffort = strings.TrimSpace(*thinkingEffort)
+	}
+	s.UpdatedAt = now.UTC().Format(time.RFC3339)
+	cp := *s
+	cp.MessageCount = len(m.claudeMessages[id])
+	return &cp, nil
+}
+
+func (m *MemStore) UpdateClaudeSessionCLIState(_ context.Context, id, cliSessionID string, lastContextTokens int64, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.claudeSessions[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if cid := strings.TrimSpace(cliSessionID); cid != "" {
+		s.CLISessionID = cid
+	}
+	if lastContextTokens > 0 {
+		s.LastContextTokens = lastContextTokens
+	}
+	s.UpdatedAt = now.UTC().Format(time.RFC3339)
+	return nil
+}
+
+func (m *MemStore) AddClaudeSessionUsage(_ context.Context, id string, inputTokens, outputTokens int64, toolCallDelta int, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.claudeSessions[id]
+	if !ok {
+		return ErrNotFound
+	}
+	s.TotalInputTokens += inputTokens
+	s.TotalOutputTokens += outputTokens
+	s.ToolCallCount += toolCallDelta
+	s.UpdatedAt = now.UTC().Format(time.RFC3339)
+	return nil
+}
+
+func (m *MemStore) DeleteClaudeSession(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.claudeSessions[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.claudeSessions, id)
+	delete(m.claudeMessages, id)
+	for aid, a := range m.claudeApprovals {
+		if a.SessionID == id {
+			delete(m.claudeApprovals, aid)
+		}
+	}
+	return nil
+}
+
+func (m *MemStore) CleanupClaudeSessions(_ context.Context, req protocol.CleanupClaudeSessionsRequest, now time.Time) ([]DeletedClaudeSession, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	toDelete := []DeletedClaudeSession{}
+	switch strings.TrimSpace(req.Mode) {
+	case "ids":
+		set := make(map[string]struct{}, len(req.SessionIDs))
+		for _, id := range req.SessionIDs {
+			set[id] = struct{}{}
+		}
+		for id, s := range m.claudeSessions {
+			if _, ok := set[id]; ok {
+				toDelete = append(toDelete, DeletedClaudeSession{ID: id, CLISessionID: s.CLISessionID})
+			}
+		}
+	case "older_than_days":
+		days := req.OlderThanDays
+		if days < 1 {
+			days = 7
+		}
+		cutoff := now.UTC().Add(-time.Duration(days) * 24 * time.Hour)
+		for id, s := range m.claudeSessions {
+			if t, err := time.Parse(time.RFC3339, s.UpdatedAt); err == nil && t.Before(cutoff) {
+				toDelete = append(toDelete, DeletedClaudeSession{ID: id, CLISessionID: s.CLISessionID})
+			}
+		}
+	case "host":
+		if strings.TrimSpace(req.HostID) == "" {
+			return nil, fmt.Errorf("%w: hostId is required", ErrInvalidTarget)
+		}
+		for id, s := range m.claudeSessions {
+			if s.ScopeType == "host" && s.ScopeTargetID == req.HostID {
+				toDelete = append(toDelete, DeletedClaudeSession{ID: id, CLISessionID: s.CLISessionID})
+			}
+		}
+	case "all":
+		for id, s := range m.claudeSessions {
+			toDelete = append(toDelete, DeletedClaudeSession{ID: id, CLISessionID: s.CLISessionID})
+		}
+	default:
+		return nil, fmt.Errorf("%w: unsupported cleanup mode %q", ErrInvalidTarget, req.Mode)
+	}
+	for _, item := range toDelete {
+		delete(m.claudeSessions, item.ID)
+		delete(m.claudeMessages, item.ID)
+		for aid, a := range m.claudeApprovals {
+			if a.SessionID == item.ID {
+				delete(m.claudeApprovals, aid)
+			}
+		}
+	}
+	return toDelete, nil
+}
+
+func (m *MemStore) CreateClaudeMessage(_ context.Context, msg protocol.ClaudeMessageDTO, now time.Time) (*protocol.ClaudeMessageDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.claudeSessions[msg.SessionID]; !ok {
+		return nil, ErrNotFound
+	}
+	ts := now.UTC().Format(time.RFC3339)
+	msg.CreatedAt = ts
+	if msg.ToolCalls == nil {
+		msg.ToolCalls = []protocol.ClaudeToolCallRecord{}
+	}
+	m.claudeMessages[msg.SessionID] = append(m.claudeMessages[msg.SessionID], msg)
+	m.claudeSessions[msg.SessionID].UpdatedAt = ts
+	return &msg, nil
+}
+
+func (m *MemStore) UpdateClaudeMessage(_ context.Context, msg protocol.ClaudeMessageDTO) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.claudeMessages[msg.SessionID]
+	for i := range list {
+		if list[i].ID == msg.ID {
+			if msg.ToolCalls == nil {
+				msg.ToolCalls = []protocol.ClaudeToolCallRecord{}
+			}
+			msg.CreatedAt = list[i].CreatedAt
+			list[i] = msg
+			m.claudeMessages[msg.SessionID] = list
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+func (m *MemStore) CreateClaudeApproval(_ context.Context, appr protocol.ClaudeApprovalDTO, now time.Time) (*protocol.ClaudeApprovalDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	appr.CreatedAt = now.UTC().Format(time.RFC3339)
+	cp := appr
+	m.claudeApprovals[appr.ID] = &cp
+	return &appr, nil
+}
+
+func (m *MemStore) GetClaudeApproval(_ context.Context, id string) (*protocol.ClaudeApprovalDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.claudeApprovals[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (m *MemStore) DecideClaudeApproval(_ context.Context, id, status string, now time.Time) (*protocol.ClaudeApprovalDTO, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.claudeApprovals[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if a.Status == "pending" {
+		a.Status = status
+		a.DecidedAt = now.UTC().Format(time.RFC3339)
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (m *MemStore) ReconcileOrphanedClaudeRuns(_ context.Context, now time.Time) (int, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	msgsFixed := 0
+	for sid, list := range m.claudeMessages {
+		changed := false
+		for i := range list {
+			if list[i].Status == "streaming" {
+				list[i].Status = "error"
+				if list[i].ErrorMessage == "" {
+					list[i].ErrorMessage = "控制面重启，流式会话已中断"
+				}
+				msgsFixed++
+				changed = true
+			}
+		}
+		if changed {
+			m.claudeMessages[sid] = list
+		}
+	}
+	apprsExpired := 0
+	ts := now.UTC().Format(time.RFC3339)
+	for _, a := range m.claudeApprovals {
+		if a.Status == "pending" {
+			a.Status = "expired"
+			a.DecidedAt = ts
+			apprsExpired++
+		}
+	}
+	return msgsFixed, apprsExpired, nil
 }

@@ -38,6 +38,7 @@ services:
       OHP_MASTER_SSH_KEY_PATH: /etc/ohp/ssh/ohp_ed25519
       OHP_MASTER_SSH_PUBKEY_PATH: /etc/ohp/ssh/ohp_ed25519.pub
       OHP_MASTER_SSH_KNOWN_HOSTS: /etc/ohp/ssh/known_hosts
+      OHP_CLAUDE_RUNNER_URL: http://ohp-claude:18095
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -90,9 +91,37 @@ services:
       start_period: 5s
     restart: unless-stopped
 
+  ohp-claude:
+    build:
+      context: .
+      dockerfile: Dockerfile.claude
+    image: ohp-claude:local
+    container_name: ohp-claude
+    environment:
+      PORT: "18095"
+      HOME: /home/claude
+      CLAUDE_WORKDIR: /workspace
+      OHP_CLAUDE_RUNNER_SECRET: ${OHP_CLAUDE_RUNNER_SECRET}
+    volumes:
+      - ohp-claude-data:/home/claude/.claude
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ohp-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18095/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+
 networks:
   ohp-net:
     driver: bridge
 
 volumes:
   ohp-pgdata:
+  ohp-claude-data:
