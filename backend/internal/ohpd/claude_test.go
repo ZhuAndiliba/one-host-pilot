@@ -2244,3 +2244,192 @@ func TestClaudeNoHardcodedDefaultModel(t *testing.T) {
 		t.Fatalf("expected defaultModel cleared and customModels preserved, got %+v", clearedDTO)
 	}
 }
+
+func TestClaudeAPIFormat_OpenAIPersistenceValidationTestAndRunnerForwarding(t *testing.T) {
+	const (
+		secretHex    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		runnerSecret = "ohp-runner-secret-openai-test"
+		apiKey       = "sk-openai-test-key-778899"
+	)
+
+	var (
+		mu                  sync.Mutex
+		sawOpenAIChatPath   bool
+		sawOpenAIModelsPath bool
+		modelsHadAnthHeader bool
+		runSeenAPIFormat    string
+		compactSeenAPIFormat string
+	)
+
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			mu.Lock()
+			sawOpenAIModelsPath = true
+			modelsHadAnthHeader = r.Header.Get("anthropic-version") != ""
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1-mini","owned_by":"openai"}]}`))
+		case "/v1/chat/completions":
+			mu.Lock()
+			sawOpenAIChatPath = true
+			mu.Unlock()
+			var body struct {
+				Model  string `json:"model"`
+				Stream bool   `json:"stream"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OpenAI 直连正常\"},\"finish_reason\":null}]}\n\n")
+				_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":6}}\n\n")
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-test","model":"gpt-4.1-mini","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockOpenAI.Close()
+
+	mockRunner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"cliVersion":"2.1.335 (Claude Code)"}`))
+			return
+		}
+		if r.Header.Get(HeaderClaudeRunnerSecret) != runnerSecret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req claudeRunnerRunRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		if strings.TrimSpace(req.Prompt) == "/compact" {
+			mu.Lock()
+			compactSeenAPIFormat = req.APIFormat
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"type":"system","subtype":"compact_boundary","session_id":"cli-openai-1","compact_metadata":{"trigger":"manual","pre_tokens":4000,"post_tokens":900,"cumulative_dropped_tokens":3100,"duration_ms":500}}`+"\n")
+			_, _ = io.WriteString(w, `{"type":"result","subtype":"success","is_error":false,"session_id":"cli-openai-1","result":"Compacted","usage":{"input_tokens":900,"output_tokens":50}}`+"\n")
+			return
+		}
+		mu.Lock()
+		runSeenAPIFormat = req.APIFormat
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"type":"system","subtype":"init","session_id":"cli-openai-1"}`+"\n")
+		_, _ = io.WriteString(w, `{"type":"stream_event","session_id":"cli-openai-1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"容器桥接正常"}}}`+"\n")
+		_, _ = io.WriteString(w, `{"type":"result","subtype":"success","is_error":false,"session_id":"cli-openai-1","result":"容器桥接正常","usage":{"input_tokens":100,"output_tokens":20}}`+"\n")
+	}))
+	defer mockRunner.Close()
+
+	store := NewMemStore()
+	cfg := DefaultConfig()
+	cfg.SecretKeyHex = secretHex
+	cfg.ClaudeRunnerURL = mockRunner.URL
+	cfg.ClaudeRunnerSecret = runnerSecret
+	srv := NewServer(cfg, store)
+
+	// 1. Default apiFormat is "anthropic"; bogus apiFormat returns 400.
+	getInit := doJSONReq(t, srv, http.MethodGet, "/api/v1/claude/config", nil, nil)
+	var initDTO protocol.ClaudeConfigDTO
+	_ = json.Unmarshal(getInit.Body.Bytes(), &initDTO)
+	if initDTO.APIFormat != "anthropic" {
+		t.Fatalf("expected default apiFormat='anthropic', got %q", initDTO.APIFormat)
+	}
+	bogus := "gemini"
+	badPut := doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{APIFormat: &bogus}, nil)
+	if badPut.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bogus apiFormat, got %d: %s", badPut.Code, badPut.Body.String())
+	}
+
+	// 2. Save apiFormat="openai" and verify persistence + TestConnection + ListModels!
+	oa := "openai"
+	bu := mockOpenAI.URL
+	ak := apiKey
+	bearer := "bearer"
+	model := "gpt-4.1-mini"
+	putOK := doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{
+		APIFormat:      &oa,
+		BaseURL:        &bu,
+		APIKey:         &ak,
+		AuthHeaderMode: &bearer,
+		DefaultModel:   &model,
+	}, nil)
+	if putOK.Code != http.StatusOK {
+		t.Fatalf("PUT openai config failed: %d %s", putOK.Code, putOK.Body.String())
+	}
+	var savedDTO protocol.ClaudeConfigDTO
+	_ = json.Unmarshal(putOK.Body.Bytes(), &savedDTO)
+	if savedDTO.APIFormat != "openai" {
+		t.Fatalf("expected persisted apiFormat='openai', got %+v", savedDTO)
+	}
+
+	testRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/claude/config/test", map[string]any{}, nil)
+	var testResp protocol.TestClaudeConfigResponse
+	_ = json.Unmarshal(testRec.Body.Bytes(), &testResp)
+	if testRec.Code != http.StatusOK || !testResp.OK || testResp.Model != "gpt-4.1-mini" {
+		t.Fatalf("expected openai TestConnection OK, got code=%d resp=%+v", testRec.Code, testResp)
+	}
+	modelsRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/claude/config/models", map[string]any{}, nil)
+	var modelsResp protocol.ClaudeListModelsResponse
+	_ = json.Unmarshal(modelsRec.Body.Bytes(), &modelsResp)
+	if modelsRec.Code != http.StatusOK || !modelsResp.OK || len(modelsResp.Models) != 1 {
+		t.Fatalf("expected openai ListModels OK, got code=%d resp=%+v", modelsRec.Code, modelsResp)
+	}
+
+	mu.Lock()
+	gotChat, gotModels, hadAnth := sawOpenAIChatPath, sawOpenAIModelsPath, modelsHadAnthHeader
+	mu.Unlock()
+	if !gotChat || !gotModels || hadAnth {
+		t.Fatalf("expected OpenAI paths without anthropic-version header, got chat=%v models=%v hadAnth=%v", gotChat, gotModels, hadAnth)
+	}
+
+	// 3. Runner mode forwards apiFormat="openai" on BOTH /v1/runs AND /compact!
+	httpSrv := httptest.NewServer(srv)
+	defer httpSrv.Close()
+	srv.cfg.InternalMCPURL = httpSrv.URL + "/api/v1/mcp"
+
+	sessRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/claude/sessions", protocol.CreateClaudeSessionRequest{
+		ScopeType: "global", ScopeLabel: "OpenAI Test",
+	}, nil)
+	var sess protocol.ClaudeSessionDetailDTO
+	_ = json.Unmarshal(sessRec.Body.Bytes(), &sess)
+
+	msgBody, _ := json.Marshal(protocol.SendClaudeMessageRequest{Content: "你好"})
+	resp, err := http.Post(httpSrv.URL+"/api/v1/claude/sessions/"+sess.ID+"/messages", "application/json", bytes.NewReader(msgBody))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("runner openai SSE failed: err=%v resp=%v", err, resp)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	compRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/claude/sessions/"+sess.ID+"/compact", nil, nil)
+	if compRec.Code != http.StatusOK {
+		t.Fatalf("runner openai /compact failed: %d %s", compRec.Code, compRec.Body.String())
+	}
+
+	mu.Lock()
+	gotRunFmt, gotCompFmt := runSeenAPIFormat, compactSeenAPIFormat
+	mu.Unlock()
+	if gotRunFmt != "openai" || gotCompFmt != "openai" {
+		t.Fatalf("expected apiFormat='openai' forwarded to runner /v1/runs & /compact, got run=%q compact=%q", gotRunFmt, gotCompFmt)
+	}
+
+	// 4. Direct-API mode with apiFormat="openai" streams cleanly from /v1/chat/completions!
+	direct := "direct-api"
+	_ = doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{RuntimeMode: &direct}, nil)
+	resp2, err := http.Post(httpSrv.URL+"/api/v1/claude/sessions/"+sess.ID+"/messages", "application/json", bytes.NewReader(msgBody))
+	if err != nil || resp2.StatusCode != http.StatusOK {
+		t.Fatalf("direct-api openai SSE failed: err=%v resp=%v", err, resp2)
+	}
+	rawSSE, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if !strings.Contains(string(rawSSE), "OpenAI 直连正常") {
+		t.Fatalf("expected direct-api OpenAI SSE text_delta, got %s", string(rawSSE))
+	}
+}

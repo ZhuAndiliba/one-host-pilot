@@ -1,7 +1,7 @@
 // Package claudeapi provides a zero-dependency Go standard library client for
-// the Anthropic Messages Streaming API, supporting both official
-// https://api.anthropic.com endpoints and custom compatible relays/proxies
-// (e.g. new-api, OneAPI).
+// the Anthropic Messages Streaming API and OpenAI Chat Completions Streaming
+// API, supporting official endpoints and custom compatible relays/proxies
+// (e.g. new-api, OneAPI, DeepSeek, Ollama).
 package claudeapi
 
 import (
@@ -17,6 +17,9 @@ const (
 	// DefaultBaseURL is the official Anthropic API root URL.
 	DefaultBaseURL = "https://api.anthropic.com"
 
+	// DefaultOpenAIBaseURL is the official OpenAI API v1 root URL.
+	DefaultOpenAIBaseURL = "https://api.openai.com/v1"
+
 	// DefaultModel is the canonical default Claude model identifier.
 	DefaultModel = "claude-sonnet-4-6"
 
@@ -26,8 +29,13 @@ const (
 	// DefaultMaxTokens is used when StreamRequest.MaxTokens is zero or negative.
 	DefaultMaxTokens = 8192
 
-	// AnthropicVersion is sent in the anthropic-version header on all requests.
+	// AnthropicVersion is sent in the anthropic-version header on Anthropic requests.
 	AnthropicVersion = "2023-06-01"
+
+	// APIFormatAnthropic selects Anthropic Messages API (/v1/messages).
+	APIFormatAnthropic = "anthropic"
+	// APIFormatOpenAI selects OpenAI Chat Completions API (/v1/chat/completions).
+	APIFormatOpenAI = "openai"
 
 	// AuthHeaderXAPIKey sends the API key via the "x-api-key" HTTP header.
 	AuthHeaderXAPIKey = "x-api-key"
@@ -86,7 +94,8 @@ func (e *APIError) Unwrap() error {
 type ClientConfig struct {
 	BaseURL        string
 	APIKey         string
-	AuthHeaderMode string        // "x-api-key" or "bearer", default "x-api-key"
+	APIFormat      string        // "anthropic" or "openai", default "anthropic"
+	AuthHeaderMode string        // "x-api-key" or "bearer" (default "x-api-key" for anthropic, "bearer" for openai)
 	Timeout        time.Duration // default 120 * time.Second
 	HTTPClient     *http.Client  // optional override for tests
 }

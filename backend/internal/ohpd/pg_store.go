@@ -3102,14 +3102,14 @@ func (s *PGStore) GetClaudeConfig(ctx context.Context) (*ClaudeConfigRecord, err
 		customModelsRaw []byte
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, runtime_mode, base_url, api_key_enc, auth_header_mode, default_model,
+		SELECT id, runtime_mode, api_format, base_url, api_key_enc, auth_header_mode, default_model,
 		       custom_models_json, thinking_effort, show_thinking,
 		       max_tokens, max_tool_steps, timeout_sec,
 		       custom_system_prompt, global_write_kill_switch, legacy_migrated, updated_at
 		FROM claude_config
 		WHERE id = 'default'
 	`).Scan(
-		&rec.ID, &rec.RuntimeMode, &rec.BaseURL, &rec.APIKeyEnc, &rec.AuthHeaderMode, &rec.DefaultModel,
+		&rec.ID, &rec.RuntimeMode, &rec.APIFormat, &rec.BaseURL, &rec.APIKeyEnc, &rec.AuthHeaderMode, &rec.DefaultModel,
 		&customModelsRaw, &rec.ThinkingEffort, &rec.ShowThinking,
 		&rec.MaxTokens, &rec.MaxToolSteps, &rec.TimeoutSec,
 		&rec.CustomSystemPrompt, &rec.GlobalWriteKillSwitch, &rec.LegacyMigrated, &rec.UpdatedAt,
@@ -3124,6 +3124,7 @@ func (s *PGStore) GetClaudeConfig(ctx context.Context) (*ClaudeConfigRecord, err
 	if strings.TrimSpace(rec.RuntimeMode) == "" {
 		rec.RuntimeMode = "claude-code"
 	}
+	rec.APIFormat = normalizeAPIFormatDefault(rec.APIFormat)
 	rec.CustomModels = []string{}
 	if len(customModelsRaw) > 0 {
 		_ = json.Unmarshal(customModelsRaw, &rec.CustomModels)
@@ -3138,6 +3139,7 @@ func (s *PGStore) UpsertClaudeConfig(ctx context.Context, rec ClaudeConfigRecord
 	if strings.TrimSpace(rec.RuntimeMode) == "" {
 		rec.RuntimeMode = "claude-code"
 	}
+	rec.APIFormat = normalizeAPIFormatDefault(rec.APIFormat)
 	if rec.CustomModels == nil {
 		rec.CustomModels = []string{}
 	}
@@ -3148,13 +3150,14 @@ func (s *PGStore) UpsertClaudeConfig(ctx context.Context, rec ClaudeConfigRecord
 	ts := now.UTC()
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO claude_config (
-			id, runtime_mode, base_url, api_key_enc, auth_header_mode, default_model,
+			id, runtime_mode, api_format, base_url, api_key_enc, auth_header_mode, default_model,
 			custom_models_json, thinking_effort, show_thinking,
 			max_tokens, max_tool_steps, timeout_sec,
 			custom_system_prompt, global_write_kill_switch, legacy_migrated, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		ON CONFLICT (id) DO UPDATE SET
 			runtime_mode = EXCLUDED.runtime_mode,
+			api_format = EXCLUDED.api_format,
 			base_url = EXCLUDED.base_url,
 			api_key_enc = EXCLUDED.api_key_enc,
 			auth_header_mode = EXCLUDED.auth_header_mode,
@@ -3170,7 +3173,7 @@ func (s *PGStore) UpsertClaudeConfig(ctx context.Context, rec ClaudeConfigRecord
 			legacy_migrated = EXCLUDED.legacy_migrated,
 			updated_at = EXCLUDED.updated_at
 	`,
-		rec.ID, rec.RuntimeMode, rec.BaseURL, rec.APIKeyEnc, rec.AuthHeaderMode, rec.DefaultModel,
+		rec.ID, rec.RuntimeMode, rec.APIFormat, rec.BaseURL, rec.APIKeyEnc, rec.AuthHeaderMode, rec.DefaultModel,
 		string(modelsBytes), rec.ThinkingEffort, rec.ShowThinking,
 		rec.MaxTokens, rec.MaxToolSteps, rec.TimeoutSec,
 		rec.CustomSystemPrompt, rec.GlobalWriteKillSwitch, rec.LegacyMigrated, ts,

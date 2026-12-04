@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -43,6 +44,47 @@ if (prompt === 'SLEEP_FOREVER') {
 } else if (prompt === 'FAIL_WITH_SECRET') {
   console.error('upstream error leaking ' + (process.env.ANTHROPIC_API_KEY || '') + ' and ' + (mcpContent?.mcpServers?.ohp?.headers?.['X-OHP-Run-Token'] || ''));
   process.exit(2);
+} else if (prompt === 'OPENAI_BRIDGE_E2E') {
+  const base = process.env.ANTHROPIC_BASE_URL || '';
+  const ctRes = await fetch(base + '/v1/messages/count_tokens', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content: 'ping' }] }),
+  });
+  const ctJson = await ctRes.json();
+  const msgRes = await fetch(base + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gpt-4o',
+      stream: true,
+      max_tokens: 256,
+      messages: [{ role: 'user', content: 'say hello' }],
+    }),
+  });
+  const sseText = await msgRes.text();
+  console.log(JSON.stringify({
+    type: 'system',
+    subtype: 'init',
+    session_id: 'sess-openai-e2e-1',
+    bridgeBaseUrl: base,
+    childApiKey: process.env.ANTHROPIC_API_KEY || '',
+    hasAuthToken: Boolean(process.env.ANTHROPIC_AUTH_TOKEN),
+    countTokensStatus: ctRes.status,
+    countTokensValue: ctJson.input_tokens,
+    messagesStatus: msgRes.status,
+    sseHasMessageStart: sseText.includes('event: message_start'),
+    sseHasThinkingDelta: sseText.includes('thinking_delta'),
+    sseHasTextDelta: sseText.includes('hello from openai bridge'),
+    sseHasMessageStop: sseText.includes('event: message_stop'),
+  }));
+  console.log(JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    session_id: 'sess-openai-e2e-1',
+    result: 'bridge-ok',
+  }));
 } else {
   console.log(JSON.stringify({
     type: 'system',
@@ -310,4 +352,118 @@ test('DELETE /v1/sessions/:id rejects traversal and removes matching .jsonl file
   assert.equal(delBody.removed, 1);
   assert.equal(fs.existsSync(targetFile), false);
   assert.equal(fs.existsSync(keepFile), true);
+});
+
+test('POST /v1/runs and POST /v1/compact with apiFormat="openai" route via ephemeral loopback bridge and clean up', async (t) => {
+  const { baseUrl, secret, runner } = await setupFixture(t);
+  const realUpstreamKey = 'sk-real-openai-key-never-in-cli-env';
+
+  let upstreamAuthHeader = '';
+  let upstreamPath = '';
+  const mockOpenAI = http.createServer(async (req, res) => {
+    upstreamAuthHeader = req.headers.authorization || '';
+    upstreamPath = req.url || '';
+    for await (const _ of req) {
+      // consume body
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({
+      id: 'chatcmpl-e2e',
+      model: 'gpt-4o',
+      choices: [{ index: 0, delta: { reasoning_content: 'thinking...' } }],
+    })}\n\n`);
+    res.write(`data: ${JSON.stringify({
+      id: 'chatcmpl-e2e',
+      model: 'gpt-4o',
+      choices: [{ index: 0, delta: { content: 'hello from openai bridge' }, finish_reason: 'stop' }],
+    })}\n\n`);
+    res.write(`data: ${JSON.stringify({
+      id: 'chatcmpl-e2e',
+      model: 'gpt-4o',
+      choices: [],
+      usage: { prompt_tokens: 42, completion_tokens: 13 },
+    })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  await new Promise((resolve) => mockOpenAI.listen(0, '127.0.0.1', resolve));
+  const mockAddr = mockOpenAI.address();
+  t.after(() => new Promise((resolve) => mockOpenAI.close(resolve)));
+
+  // 1. Invalid apiFormat returns 400
+  const badFmt = await fetch(`${baseUrl}/v1/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OHP-Runner-Secret': secret },
+    body: JSON.stringify({
+      runId: 'run-bad-fmt',
+      prompt: 'hi',
+      baseUrl: `http://127.0.0.1:${mockAddr.port}/v1`,
+      apiKey: realUpstreamKey,
+      apiFormat: 'bogus',
+    }),
+  });
+  assert.equal(badFmt.status, 400);
+
+  // 2. End-to-end POST /v1/runs with apiFormat="openai"
+  const runRes = await fetch(`${baseUrl}/v1/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OHP-Runner-Secret': secret },
+    body: JSON.stringify({
+      runId: 'run-openai-e2e',
+      prompt: 'OPENAI_BRIDGE_E2E',
+      model: 'gpt-4o',
+      thinkingEffort: 'medium',
+      baseUrl: `http://127.0.0.1:${mockAddr.port}/v1`,
+      apiKey: realUpstreamKey,
+      authHeaderMode: 'bearer',
+      apiFormat: 'openai',
+    }),
+  });
+  assert.equal(runRes.status, 200);
+  const runLines = (await runRes.text()).trim().split('\n').map((l) => JSON.parse(l));
+  const init = runLines[0];
+  assert.equal(init.childApiKey, 'ohp-local-openai-bridge');
+  assert.equal(init.hasAuthToken, false);
+  assert.ok(init.bridgeBaseUrl.includes('/internal/openai-bridge/'));
+  assert.equal(init.countTokensStatus, 200);
+  assert.ok(init.countTokensValue > 0);
+  assert.equal(init.messagesStatus, 200);
+  assert.equal(init.sseHasMessageStart, true);
+  assert.equal(init.sseHasThinkingDelta, true);
+  assert.equal(init.sseHasTextDelta, true);
+  assert.equal(init.sseHasMessageStop, true);
+  assert.equal(upstreamAuthHeader, `Bearer ${realUpstreamKey}`);
+  assert.equal(upstreamPath, '/v1/chat/completions');
+
+  // Bridge entry MUST be deleted after run finishes and return 404
+  assert.equal(runner.activeBridges.size, 0);
+  const expiredRes = await fetch(`${init.bridgeBaseUrl}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-4o', messages: [] }),
+  });
+  assert.equal(expiredRes.status, 404);
+
+  // 3. POST /v1/compact alias supports apiFormat="openai" and defaults prompt to "/compact"
+  const compactRes = await fetch(`${baseUrl}/v1/compact`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OHP-Runner-Secret': secret },
+    body: JSON.stringify({
+      runId: 'run-compact-openai',
+      cliSessionId: '003fa773-d8e8-4eea-8c58-8fa0809fe17d',
+      model: 'gpt-4o',
+      thinkingEffort: 'off',
+      baseUrl: `http://127.0.0.1:${mockAddr.port}/v1`,
+      apiKey: realUpstreamKey,
+      authHeaderMode: 'bearer',
+      apiFormat: 'openai',
+    }),
+  });
+  assert.equal(compactRes.status, 200);
+  const compactLines = (await compactRes.text()).trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(compactLines[0].prompt, '/compact');
+  assert.ok(compactLines[0].baseUrl.includes('/internal/openai-bridge/'));
+  assert.equal(compactLines[0].hasApiKey, true);
+  assert.equal(compactLines[0].hasAuthToken, false);
+  assert.equal(runner.activeBridges.size, 0);
 });

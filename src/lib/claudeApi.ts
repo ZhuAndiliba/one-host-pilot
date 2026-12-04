@@ -7,6 +7,7 @@ import {
 } from '@/lib/http'
 import {
   CLAUDE_DEFAULTS,
+  type ClaudeAPIFormat,
   type ClaudeApprovalDTO,
   type ClaudeApprovalDecisionResponse,
   type ClaudeAuthHeaderMode,
@@ -67,6 +68,10 @@ function normalizeRuntimeMode(raw: unknown): ClaudeRuntimeMode {
   return raw === 'direct-api' ? 'direct-api' : 'claude-code'
 }
 
+function normalizeApiFormat(raw: unknown): ClaudeAPIFormat {
+  return raw === 'openai' ? 'openai' : 'anthropic'
+}
+
 function normalizePermissionTier(raw: unknown): ClaudePermissionTier {
   if (
     raw === 'disabled' ||
@@ -114,6 +119,7 @@ export function normalizeClaudeConfig(raw: Partial<ClaudeConfigDTO> | null | und
   return {
     configured: Boolean(raw?.configured),
     runtimeMode: normalizeRuntimeMode(raw?.runtimeMode),
+    apiFormat: normalizeApiFormat(raw?.apiFormat),
     runnerOnline: Boolean(raw?.runnerOnline),
     runnerCliVersion:
       typeof raw?.runnerCliVersion === 'string' && raw.runnerCliVersion.trim()

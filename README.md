@@ -23,9 +23,9 @@
 - **四层业务拓扑与多账号域名资产**
   按「项目 → 服务 → 部署实例 → 服务器」支持跨机、跨运行时混布，同名进程绝不盲目归并；支持同时托管多个 **Cloudflare** 与 **阿里云** DNS 账号、权威 NS 委托校验、在线解析记录编辑，以及「域名 ↔ 服务 ↔ Nginx」互跳闭环。
 - **原生 Claude AI 运维中枢（独立 `ohp-claude` 容器）**
-  - **双引擎**：官方 `@anthropic-ai/claude-code` 独立容器（支持原生 `--resume` 持久化与 `/compact` 上下文压缩）+ Go 轻量直连 API（`direct-api`）。
+  - **双引擎 + 双协议**：官方 `@anthropic-ai/claude-code` 独立容器（支持原生 `--resume` 持久化与 `/compact` 上下文压缩，并内置零端口本地 Anthropic ↔ OpenAI 协议桥）+ Go 轻量直连 API（`direct-api`）；**原生同时支持 Anthropic（`/v1/messages`）与 OpenAI 兼容（`/v1/chat/completions`，GPT / DeepSeek / Gemini / Qwen / Ollama）**。
   - **强隔离**：`ohp-claude` 零宿主机端口、非 root `uid=1000`、`CapDrop: ALL`，无 SSH 私钥/无 `docker.sock`/无 DB 与管理密钥，仅凭短生命周期 `X-OHP-Run-Token` 调用 `POST /api/v1/mcp`。
-  - **可控与透明**：中转站 Base URL + 实时拉取 `/v1/models`、5 档星光思考滑块（`off`/`low`/`medium`/`high`/`max`）、主机 4 档权限（`disabled`/`read_only`/`confirm_write`/`full_access`）+ 临时调试窗口 + 全局急停开关、实时悬浮终端直播（PiP）、Diff 审批流与标准外部 MCP 客户端接入。
+  - **可控与透明**：Anthropic / OpenAI 兼容协议切换 + 自定义 Base URL + 实时拉取 `/v1/models`、5 档星光思考滑块（`off`/`low`/`medium`/`high`/`max`）、主机 4 档权限（`disabled`/`read_only`/`confirm_write`/`full_access`）+ 临时调试窗口 + 全局急停开关、实时悬浮终端直播（PiP）、Diff 审批流与标准外部 MCP 客户端接入。
 - **三条语义铁律**
   1. **缺测 ≠ 0%**：采集缺失或无权限保持 `null`，界面显式显示「缺测」/ `—`。
   2. **重复旧样本 ≠ 新采样**：`120s` 无实质变更标记 `stale`。

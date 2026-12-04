@@ -94,6 +94,7 @@ type DiscoveryEndpointObservation struct {
 	EndpointID     string
 	ObservedValue  *string
 	DNSMatch       bool
+	DNSStatus      string
 	ObservedFrom   string
 	ObservedAt     time.Time
 	TLSStatus      string
@@ -200,6 +201,7 @@ type EndpointProbeObservation struct {
 	EndpointID     string
 	ObservedValue  *string
 	DNSMatch       bool
+	DNSStatus      string
 	ObservedFrom   string
 	ObservedAt     time.Time
 	TLSStatus      string
@@ -365,6 +367,7 @@ type DeletedClaudeSession struct {
 type ClaudeConfigRecord struct {
 	ID                    string
 	RuntimeMode           string
+	APIFormat             string
 	BaseURL               string
 	APIKeyEnc             string
 	AuthHeaderMode        string
@@ -386,6 +389,7 @@ func DefaultClaudeConfigRecord() ClaudeConfigRecord {
 	return ClaudeConfigRecord{
 		ID:                    "default",
 		RuntimeMode:           "claude-code",
+		APIFormat:             claudeapi.APIFormatAnthropic,
 		BaseURL:               claudeapi.DefaultBaseURL,
 		AuthHeaderMode:        claudeapi.AuthHeaderXAPIKey,
 		DefaultModel:          "",

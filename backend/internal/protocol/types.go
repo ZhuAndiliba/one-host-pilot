@@ -641,6 +641,8 @@ type HostnameEndpoint struct {
 	ExpectedValue         string  `json:"expectedValue"`
 	ObservedValue         *string `json:"observedValue"`
 	DNSMatch              bool    `json:"dnsMatch"`
+	DNSStatus             string  `json:"dnsStatus,omitempty"`
+	Proxied               bool    `json:"proxied,omitempty"`
 	ObservedFrom          string  `json:"observedFrom"`
 	ObservedAt            string  `json:"observedAt"`
 	SinglePointDisclaimer string  `json:"singlePointDisclaimer"`
@@ -1324,6 +1326,7 @@ type TerminalPreflightResponse struct {
 type ClaudeConfigDTO struct {
 	Configured            bool     `json:"configured"`
 	RuntimeMode           string   `json:"runtimeMode"` // "claude-code" | "direct-api"
+	APIFormat             string   `json:"apiFormat"`   // "anthropic" | "openai"
 	RunnerOnline          bool     `json:"runnerOnline"`
 	RunnerCLIVersion      string   `json:"runnerCliVersion,omitempty"`
 	BaseURL               string   `json:"baseUrl"`
@@ -1345,6 +1348,7 @@ type ClaudeConfigDTO struct {
 
 type UpdateClaudeConfigRequest struct {
 	RuntimeMode           *string  `json:"runtimeMode,omitempty"`
+	APIFormat             *string  `json:"apiFormat,omitempty"`
 	BaseURL               *string  `json:"baseUrl,omitempty"`
 	APIKey                *string  `json:"apiKey,omitempty"`
 	ClearAPIKey           bool     `json:"clearApiKey,omitempty"`
@@ -1363,6 +1367,7 @@ type UpdateClaudeConfigRequest struct {
 }
 
 type TestClaudeConfigRequest struct {
+	APIFormat      string `json:"apiFormat,omitempty"`
 	BaseURL        string `json:"baseUrl,omitempty"`
 	APIKey         string `json:"apiKey,omitempty"`
 	AuthHeaderMode string `json:"authHeaderMode,omitempty"`
@@ -1383,6 +1388,7 @@ type ClaudeModelInfo struct {
 }
 
 type ClaudeListModelsRequest struct {
+	APIFormat      string `json:"apiFormat,omitempty"`
 	BaseURL        string `json:"baseUrl,omitempty"`
 	APIKey         string `json:"apiKey,omitempty"`
 	AuthHeaderMode string `json:"authHeaderMode,omitempty"`

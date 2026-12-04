@@ -1634,6 +1634,7 @@ func (m *MemStore) UpsertClaudeConfig(_ context.Context, rec ClaudeConfigRecord,
 	if rec.ID == "" {
 		rec.ID = "default"
 	}
+	rec.APIFormat = normalizeAPIFormatDefault(rec.APIFormat)
 	rec.UpdatedAt = now.UTC()
 	m.claudeConfig = cloneClaudeConfig(&rec)
 	return cloneClaudeConfig(m.claudeConfig), nil

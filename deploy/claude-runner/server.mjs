@@ -7,11 +7,22 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
+import {
+  handleOpenAIBridgeCountTokens,
+  handleOpenAIBridgeMessages,
+} from './openai-bridge.mjs';
+
 const RUN_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const CLI_SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+const BRIDGE_ID_RE = /^[a-f0-9]{48}$/;
 const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const VALID_API_FORMATS = new Set(['anthropic', 'openai']);
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES = 16 * 1024;
+
+function isLoopbackRemoteAddress(addr) {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
 
 function sha256(val) {
   return crypto.createHash('sha256').update(String(val), 'utf8').digest();
@@ -128,6 +139,7 @@ export function createRunnerServer(options = {}) {
 
   let cachedCliVersion = '';
   const activeRuns = new Map();
+  const activeBridges = new Map();
 
   function terminateRun(runId) {
     const entry = activeRuns.get(runId);
@@ -159,7 +171,7 @@ export function createRunnerServer(options = {}) {
     return true;
   }
 
-  async function handleStartRun(req, res) {
+  async function handleStartRun(req, res, { defaultPrompt = '' } = {}) {
     let body;
     try {
       body = await readJsonBody(req);
@@ -169,13 +181,17 @@ export function createRunnerServer(options = {}) {
     }
 
     const runId = typeof body.runId === 'string' ? body.runId.trim() : '';
-    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    const rawPrompt = typeof body.prompt === 'string' ? body.prompt : '';
+    const prompt = rawPrompt.trim() ? rawPrompt : defaultPrompt;
     const cliSessionId = typeof body.cliSessionId === 'string' ? body.cliSessionId.trim() : '';
     const model = typeof body.model === 'string' ? body.model.trim() : '';
     const thinkingEffort = typeof body.thinkingEffort === 'string' ? body.thinkingEffort.trim().toLowerCase() : 'medium';
     const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
     const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
     const authHeaderMode = body.authHeaderMode === 'bearer' ? 'bearer' : 'x-api-key';
+    const apiFormat = typeof body.apiFormat === 'string' && body.apiFormat.trim()
+      ? body.apiFormat.trim().toLowerCase()
+      : 'anthropic';
     const appendSystemPrompt = typeof body.appendSystemPrompt === 'string' ? body.appendSystemPrompt : '';
     const maxTurns = Number.isInteger(body.maxTurns) && body.maxTurns > 0 ? body.maxTurns : 0;
     const mcpUrl = typeof body.mcpUrl === 'string' ? body.mcpUrl.trim() : '';
@@ -193,6 +209,10 @@ export function createRunnerServer(options = {}) {
       writeJson(res, 400, { ok: false, error: 'base_url_and_api_key_required' });
       return;
     }
+    if (!VALID_API_FORMATS.has(apiFormat)) {
+      writeJson(res, 400, { ok: false, error: 'invalid_api_format' });
+      return;
+    }
     if (cliSessionId && !CLI_SESSION_ID_RE.test(cliSessionId)) {
       writeJson(res, 400, { ok: false, error: 'invalid_cli_session_id' });
       return;
@@ -204,6 +224,7 @@ export function createRunnerServer(options = {}) {
 
     const secretsToRedact = [apiKey, mcpRunToken, runnerSecret].filter(Boolean);
     let mcpFilePath = '';
+    let bridgeId = '';
 
     try {
       await fsp.mkdir(claudeWorkdir, { recursive: true });
@@ -255,12 +276,32 @@ export function createRunnerServer(options = {}) {
       // Terminate CLI option parsing so prompts starting with '-' or '/compact' are never misparsed as flags.
       args.push('--', prompt);
 
+      let effectiveBaseUrl = baseUrl;
+      let effectiveApiKey = apiKey;
+      let effectiveAuthMode = authHeaderMode;
+
+      if (apiFormat === 'openai') {
+        bridgeId = crypto.randomBytes(24).toString('hex');
+        activeBridges.set(bridgeId, {
+          upstreamBaseUrl: baseUrl,
+          apiKey,
+          authHeaderMode,
+        });
+        const addr = server.address();
+        const boundPort = (addr && typeof addr === 'object' && addr.port)
+          ? addr.port
+          : Number(process.env.PORT || 18095);
+        effectiveBaseUrl = `http://127.0.0.1:${boundPort}/internal/openai-bridge/${bridgeId}`;
+        effectiveApiKey = 'ohp-local-openai-bridge';
+        effectiveAuthMode = 'x-api-key';
+      }
+
       const childEnv = buildSanitizedChildEnv({
         baseEnv: process.env,
         claudeHome,
-        baseUrl,
-        apiKey,
-        authHeaderMode,
+        baseUrl: effectiveBaseUrl,
+        apiKey: effectiveApiKey,
+        authHeaderMode: effectiveAuthMode,
         thinkingEffort,
       });
 
@@ -293,6 +334,10 @@ export function createRunnerServer(options = {}) {
           entry.killTimer = null;
         }
         activeRuns.delete(runId);
+        if (bridgeId) {
+          activeBridges.delete(bridgeId);
+          bridgeId = '';
+        }
         if (mcpFilePath) {
           try {
             await fsp.unlink(mcpFilePath);
@@ -376,6 +421,10 @@ export function createRunnerServer(options = {}) {
         });
       });
     } catch (err) {
+      if (bridgeId) {
+        activeBridges.delete(bridgeId);
+        bridgeId = '';
+      }
       if (mcpFilePath) {
         try {
           await fsp.unlink(mcpFilePath);
@@ -438,6 +487,41 @@ export function createRunnerServer(options = {}) {
       return;
     }
 
+    // Internal loopback-only Anthropic <-> OpenAI protocol bridge for active openai-mode runs.
+    const bridgeMatch = pathname.match(/^\/internal\/openai-bridge\/([^/]+)\/v1\/messages(\/count_tokens)?$/);
+    if (method === 'POST' && bridgeMatch) {
+      if (!isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
+        writeJson(res, 403, { ok: false, error: 'forbidden' });
+        return;
+      }
+      const reqBridgeId = bridgeMatch[1];
+      const isCountTokens = Boolean(bridgeMatch[2]);
+      const bridgeCfg = BRIDGE_ID_RE.test(reqBridgeId) ? activeBridges.get(reqBridgeId) : null;
+      if (!bridgeCfg) {
+        writeJson(res, 404, {
+          type: 'error',
+          error: { type: 'not_found_error', message: 'bridge session not found' },
+        });
+        return;
+      }
+      let anthReq;
+      try {
+        anthReq = await readJsonBody(req);
+      } catch (err) {
+        writeJson(res, err.statusCode || 400, {
+          type: 'error',
+          error: { type: 'invalid_request_error', message: err.message || 'invalid json body' },
+        });
+        return;
+      }
+      if (isCountTokens) {
+        await handleOpenAIBridgeCountTokens(anthReq, res);
+      } else {
+        await handleOpenAIBridgeMessages(anthReq, bridgeCfg, req, res);
+      }
+      return;
+    }
+
     // All non-/health routes require a configured secret and timing-safe header match.
     const providedSecret = String(req.headers['x-ohp-runner-secret'] || '').trim();
     if (!runnerSecret || !timingSafeSecretEqual(runnerSecret, providedSecret)) {
@@ -447,6 +531,11 @@ export function createRunnerServer(options = {}) {
 
     if (method === 'POST' && pathname === '/v1/runs') {
       await handleStartRun(req, res);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/v1/compact') {
+      await handleStartRun(req, res, { defaultPrompt: '/compact' });
       return;
     }
 
@@ -486,10 +575,12 @@ export function createRunnerServer(options = {}) {
   return {
     server,
     activeRuns,
+    activeBridges,
     terminateAll() {
       for (const runId of Array.from(activeRuns.keys())) {
         terminateRun(runId);
       }
+      activeBridges.clear();
     },
   };
 }

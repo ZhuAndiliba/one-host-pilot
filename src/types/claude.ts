@@ -6,6 +6,8 @@ import type { ChatScope, ChatScopeType } from './domain'
 
 export type ClaudeAuthHeaderMode = 'x-api-key' | 'bearer'
 
+export type ClaudeAPIFormat = 'anthropic' | 'openai'
+
 export type ClaudeRuntimeMode = 'claude-code' | 'direct-api'
 
 export type ClaudeThinkingEffort = 'off' | 'low' | 'medium' | 'high' | 'max'
@@ -42,7 +44,9 @@ export type ClaudeCleanupMode = 'ids' | 'older_than_days' | 'host' | 'all'
 
 export const CLAUDE_DEFAULTS = {
   runtimeMode: 'claude-code' as ClaudeRuntimeMode,
+  apiFormat: 'anthropic' as ClaudeAPIFormat,
   baseUrl: 'https://api.anthropic.com',
+  openaiBaseUrl: 'https://api.openai.com/v1',
   model: '',
   thinkingEffort: 'medium' as ClaudeThinkingEffort,
   maxTokens: 8192,
@@ -108,6 +112,7 @@ export const CLAUDE_PERMISSION_TIERS: ReadonlyArray<{
 export interface ClaudeConfigDTO {
   configured: boolean
   runtimeMode: ClaudeRuntimeMode
+  apiFormat: ClaudeAPIFormat
   runnerOnline: boolean
   runnerCliVersion?: string
   baseUrl: string
@@ -129,6 +134,7 @@ export interface ClaudeConfigDTO {
 
 export interface UpdateClaudeConfigRequest {
   runtimeMode?: ClaudeRuntimeMode
+  apiFormat?: ClaudeAPIFormat
   baseUrl?: string
   apiKey?: string
   clearApiKey?: boolean
@@ -145,6 +151,7 @@ export interface UpdateClaudeConfigRequest {
 }
 
 export interface TestClaudeConfigRequest {
+  apiFormat?: ClaudeAPIFormat
   baseUrl?: string
   apiKey?: string
   authHeaderMode?: ClaudeAuthHeaderMode
@@ -165,6 +172,7 @@ export interface ClaudeModelInfo {
 }
 
 export interface ClaudeListModelsRequest {
+  apiFormat?: ClaudeAPIFormat
   baseUrl?: string
   apiKey?: string
   authHeaderMode?: ClaudeAuthHeaderMode

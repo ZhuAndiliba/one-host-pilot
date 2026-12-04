@@ -41,10 +41,13 @@ var sharedTransport = &http.Transport{
 	TLSHandshakeTimeout: 15 * time.Second,
 }
 
-// Client communicates with the Anthropic Messages API or compatible relays.
+// Client communicates with the Anthropic Messages API or OpenAI-compatible
+// Chat Completions API endpoints and relays.
 type Client struct {
 	baseURL        string
+	apiFormat      string
 	messagesURL    string
+	chatURL        string
 	modelsURL      string
 	apiKey         string
 	authHeaderMode string
@@ -128,7 +131,10 @@ func NormalizeModelsURL(baseURL string) (string, error) {
 	}
 
 	p := strings.TrimRight(u.Path, "/")
-	if strings.HasSuffix(p, "/messages") {
+	switch {
+	case strings.HasSuffix(p, "/chat/completions"):
+		p = strings.TrimRight(strings.TrimSuffix(p, "/chat/completions"), "/")
+	case strings.HasSuffix(p, "/messages"):
 		p = strings.TrimRight(strings.TrimSuffix(p, "/messages"), "/")
 	}
 	switch {
@@ -141,6 +147,37 @@ func NormalizeModelsURL(baseURL string) (string, error) {
 	}
 
 	return u.String(), nil
+}
+
+// NormalizeBaseURL validates and normalizes a base URL for the specified API
+// format ("anthropic" or "openai", defaulting to "anthropic").
+func NormalizeBaseURL(baseURL, apiFormat string) (string, error) {
+	format, err := normalizeAPIFormat(apiFormat)
+	if err != nil {
+		return "", err
+	}
+	if format == APIFormatOpenAI {
+		return NormalizeOpenAIChatURL(baseURL)
+	}
+	return NormalizeMessagesURL(baseURL)
+}
+
+func normalizeAPIFormat(raw string) (string, error) {
+	f := strings.ToLower(strings.TrimSpace(raw))
+	if f == "" || f == APIFormatAnthropic {
+		return APIFormatAnthropic, nil
+	}
+	if f == APIFormatOpenAI {
+		return APIFormatOpenAI, nil
+	}
+	return "", fmt.Errorf("%w: unsupported api format %q", ErrInvalidConfig, raw)
+}
+
+func normalizeModelsURLForFormat(baseURL, apiFormat string) (string, error) {
+	if strings.TrimSpace(baseURL) == "" && apiFormat == APIFormatOpenAI {
+		return DefaultOpenAIBaseURL + "/models", nil
+	}
+	return NormalizeModelsURL(baseURL)
 }
 
 // ThinkingBudget maps a thinking effort tier to Anthropic extended thinking
@@ -164,11 +201,25 @@ func ThinkingBudget(effort string) int {
 
 // NewClient constructs a validated Client ready for streaming and connectivity checks.
 func NewClient(cfg ClientConfig) (*Client, error) {
-	messagesURL, err := NormalizeMessagesURL(cfg.BaseURL)
+	apiFormat, err := normalizeAPIFormat(cfg.APIFormat)
 	if err != nil {
 		return nil, err
 	}
-	modelsURL, err := NormalizeModelsURL(cfg.BaseURL)
+
+	var messagesURL, chatURL string
+	if apiFormat == APIFormatOpenAI {
+		chatURL, err = NormalizeOpenAIChatURL(cfg.BaseURL)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		messagesURL, err = NormalizeMessagesURL(cfg.BaseURL)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	modelsURL, err := normalizeModelsURLForFormat(cfg.BaseURL, apiFormat)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +231,11 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 
 	authMode := strings.ToLower(strings.TrimSpace(cfg.AuthHeaderMode))
 	if authMode == "" {
-		authMode = AuthHeaderXAPIKey
+		if apiFormat == APIFormatOpenAI {
+			authMode = AuthHeaderBearer
+		} else {
+			authMode = AuthHeaderXAPIKey
+		}
 	}
 	if authMode != AuthHeaderXAPIKey && authMode != AuthHeaderBearer {
 		return nil, fmt.Errorf("%w: unsupported auth header mode %q", ErrInvalidConfig, cfg.AuthHeaderMode)
@@ -200,7 +255,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 
 	return &Client{
 		baseURL:        strings.TrimSpace(cfg.BaseURL),
+		apiFormat:      apiFormat,
 		messagesURL:    messagesURL,
+		chatURL:        chatURL,
 		modelsURL:      modelsURL,
 		apiKey:         apiKey,
 		authHeaderMode: authMode,
@@ -224,9 +281,13 @@ type streamWireRequest struct {
 	Thinking  *thinkingWireConfig `json:"thinking,omitempty"`
 }
 
-// StreamMessage sends a streaming Anthropic Messages API request, dispatches
-// incremental deltas to cb in real time, and returns the assembled turn result.
+// StreamMessage sends a streaming request using the configured API format
+// (Anthropic Messages or OpenAI Chat Completions), dispatches incremental
+// deltas to cb in real time, and returns the assembled turn result.
 func (c *Client) StreamMessage(ctx context.Context, req StreamRequest, cb StreamCallbacks) (StreamResult, error) {
+	if c.apiFormat == APIFormatOpenAI {
+		return c.streamOpenAIMessage(ctx, req, cb)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -333,9 +394,12 @@ type testWireRequest struct {
 	Messages  []testWireMessage `json:"messages"`
 }
 
-// TestConnection performs a minimal non-streaming Messages API call with a 20s
-// timeout to verify endpoint reachability, credentials, and model availability.
+// TestConnection performs a minimal non-streaming API call with a 20s timeout
+// to verify endpoint reachability, credentials, and model availability.
 func (c *Client) TestConnection(ctx context.Context, model string) TestResult {
+	if c.apiFormat == APIFormatOpenAI {
+		return c.testOpenAIConnection(ctx, model)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -473,7 +537,7 @@ func (c *Client) ListModels(ctx context.Context) ListModelsResult {
 	modelsURL := c.modelsURL
 	if modelsURL == "" {
 		var err error
-		modelsURL, err = NormalizeModelsURL(c.baseURL)
+		modelsURL, err = normalizeModelsURLForFormat(c.baseURL, c.apiFormat)
 		if err != nil {
 			return ListModelsResult{
 				OK:      false,
@@ -711,7 +775,9 @@ func (c *Client) applyAuthHeaders(req *http.Request, accept string, withJSONCont
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	req.Header.Set("anthropic-version", AnthropicVersion)
+	if c.apiFormat != APIFormatOpenAI {
+		req.Header.Set("anthropic-version", AnthropicVersion)
+	}
 	if c.authHeaderMode == AuthHeaderBearer {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	} else {

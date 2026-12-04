@@ -11,6 +11,7 @@ RUN apt-get update \
     && chown -R claude:claude /home/claude /workspace /app
 
 COPY --chown=claude:claude deploy/claude-runner/server.mjs /app/server.mjs
+COPY --chown=claude:claude deploy/claude-runner/openai-bridge.mjs /app/openai-bridge.mjs
 
 USER claude
 WORKDIR /workspace

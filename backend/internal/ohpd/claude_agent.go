@@ -85,6 +85,7 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 	var client *claudeapi.Client
 	if !useRunner {
 		client, err = s.newClaudeAPIClient(claudeapi.ClientConfig{
+			APIFormat:      normalizeAPIFormatDefault(cfg.APIFormat),
 			BaseURL:        cfg.BaseURL,
 			APIKey:         apiKey,
 			AuthHeaderMode: cfg.AuthHeaderMode,
@@ -245,6 +246,7 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 				CLISessionID:       strings.TrimSpace(detail.CLISessionID),
 				Model:              model,
 				ThinkingEffort:     effort,
+				APIFormat:          normalizeAPIFormatDefault(cfg.APIFormat),
 				BaseURL:            cfg.BaseURL,
 				APIKey:             apiKey,
 				AuthHeaderMode:     cfg.AuthHeaderMode,

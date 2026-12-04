@@ -113,6 +113,7 @@ func (s *Server) claudeConfigToDTO(rec *ClaudeConfigRecord) protocol.ClaudeConfi
 		authMode = claudeapi.AuthHeaderXAPIKey
 	}
 	runtimeMode := normalizeRuntimeModeDefault(rec.RuntimeMode)
+	apiFormat := normalizeAPIFormatDefault(rec.APIFormat)
 	effort := normalizeThinkingEffort(rec.ThinkingEffort)
 	updatedAt := ""
 	if !rec.UpdatedAt.IsZero() {
@@ -121,6 +122,7 @@ func (s *Server) claudeConfigToDTO(rec *ClaudeConfigRecord) protocol.ClaudeConfi
 	return protocol.ClaudeConfigDTO{
 		Configured:            hasKey,
 		RuntimeMode:           runtimeMode,
+		APIFormat:             apiFormat,
 		BaseURL:               rec.BaseURL,
 		APIKeyMasked:          masked,
 		HasAPIKey:             hasKey,
@@ -137,6 +139,24 @@ func (s *Server) claudeConfigToDTO(rec *ClaudeConfigRecord) protocol.ClaudeConfi
 		GlobalWriteKillSwitch: rec.GlobalWriteKillSwitch,
 		UpdatedAt:             updatedAt,
 	}
+}
+
+func normalizeAPIFormat(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case claudeapi.APIFormatAnthropic:
+		return claudeapi.APIFormatAnthropic, true
+	case claudeapi.APIFormatOpenAI:
+		return claudeapi.APIFormatOpenAI, true
+	default:
+		return "", false
+	}
+}
+
+func normalizeAPIFormatDefault(raw string) string {
+	if fmtVal, ok := normalizeAPIFormat(raw); ok {
+		return fmtVal
+	}
+	return claudeapi.APIFormatAnthropic
 }
 
 func normalizeRuntimeMode(raw string) (string, bool) {
@@ -245,12 +265,31 @@ func (s *Server) handlePutClaudeConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		next.RuntimeMode = rm
 	}
+	if req.APIFormat != nil {
+		af, ok := normalizeAPIFormat(*req.APIFormat)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "apiFormat 必须为 anthropic 或 openai")
+			return
+		}
+		next.APIFormat = af
+	}
+	next.APIFormat = normalizeAPIFormatDefault(next.APIFormat)
 	if req.BaseURL != nil {
 		b := strings.TrimSpace(*req.BaseURL)
 		if b == "" {
-			b = claudeapi.DefaultBaseURL
+			if next.APIFormat == claudeapi.APIFormatOpenAI {
+				b = claudeapi.DefaultOpenAIBaseURL
+			} else {
+				b = claudeapi.DefaultBaseURL
+			}
 		}
-		if _, err := claudeapi.NormalizeMessagesURL(b); err != nil {
+		var urlErr error
+		if next.APIFormat == claudeapi.APIFormatOpenAI {
+			_, urlErr = claudeapi.NormalizeOpenAIChatURL(b)
+		} else {
+			_, urlErr = claudeapi.NormalizeMessagesURL(b)
+		}
+		if urlErr != nil {
 			writeError(w, http.StatusBadRequest, "无效的 Base URL（必须以 http:// 或 https:// 开头）")
 			return
 		}
@@ -373,7 +412,7 @@ func (s *Server) handlePutClaudeConfig(w http.ResponseWriter, r *http.Request) {
 		TargetLabel:     "Claude AI 运维中枢",
 		Action:          "claude_config_save",
 		Result:          protocol.AuditResultSuccess,
-		Detail:          fmt.Sprintf("已更新 Claude 全局配置（runtime=%s，model=%s，thinking=%s，killSwitch=%t，apiKey=%s）。", saved.RuntimeMode, saved.DefaultModel, saved.ThinkingEffort, saved.GlobalWriteKillSwitch, keyAction),
+		Detail:          fmt.Sprintf("已更新 Claude 全局配置（runtime=%s，apiFormat=%s，model=%s，thinking=%s，killSwitch=%t，apiKey=%s）。", saved.RuntimeMode, saved.APIFormat, saved.DefaultModel, saved.ThinkingEffort, saved.GlobalWriteKillSwitch, keyAction),
 		ViaConfirmation: false,
 	})
 
@@ -394,6 +433,15 @@ func (s *Server) handleTestClaudeConfig(w http.ResponseWriter, r *http.Request) 
 		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req)
 	}
 
+	apiFormat := normalizeAPIFormatDefault(saved.APIFormat)
+	if strings.TrimSpace(req.APIFormat) != "" {
+		af, ok := normalizeAPIFormat(req.APIFormat)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "apiFormat 必须为 anthropic 或 openai")
+			return
+		}
+		apiFormat = af
+	}
 	baseURL := strings.TrimSpace(req.BaseURL)
 	if baseURL == "" {
 		baseURL = saved.BaseURL
@@ -418,6 +466,7 @@ func (s *Server) handleTestClaudeConfig(w http.ResponseWriter, r *http.Request) 
 	}
 
 	client, err := s.newClaudeAPIClient(claudeapi.ClientConfig{
+		APIFormat:      apiFormat,
 		BaseURL:        baseURL,
 		APIKey:         apiKey,
 		AuthHeaderMode: authMode,
@@ -469,6 +518,15 @@ func (s *Server) handleListClaudeModels(w http.ResponseWriter, r *http.Request) 
 		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req)
 	}
 
+	apiFormat := normalizeAPIFormatDefault(saved.APIFormat)
+	if strings.TrimSpace(req.APIFormat) != "" {
+		af, ok := normalizeAPIFormat(req.APIFormat)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "apiFormat 必须为 anthropic 或 openai")
+			return
+		}
+		apiFormat = af
+	}
 	baseURL := strings.TrimSpace(req.BaseURL)
 	if baseURL == "" {
 		baseURL = saved.BaseURL
@@ -492,6 +550,7 @@ func (s *Server) handleListClaudeModels(w http.ResponseWriter, r *http.Request) 
 	}
 
 	client, err := s.newClaudeAPIClient(claudeapi.ClientConfig{
+		APIFormat:      apiFormat,
 		BaseURL:        baseURL,
 		APIKey:         apiKey,
 		AuthHeaderMode: authMode,
@@ -1138,6 +1197,7 @@ func (s *Server) handleCompactClaudeSession(w http.ResponseWriter, r *http.Reque
 		CLISessionID:   cliSessionID,
 		Model:          model,
 		ThinkingEffort: claudeapi.ThinkingOff,
+		APIFormat:      normalizeAPIFormatDefault(cfg.APIFormat),
 		BaseURL:        cfg.BaseURL,
 		APIKey:         apiKey,
 		AuthHeaderMode: cfg.AuthHeaderMode,

@@ -30,7 +30,8 @@ ohp-api 经四档权限闸门 + 内核硬护栏执行并返回结果
 
 | 特性 | Claude Code 容器（`claude-code`，推荐） | 轻量直连 API（`direct-api`） |
 | :--- | :--- | :--- |
-| **底层实现** | 独立 `ohp-claude` 容器内运行官方 `@anthropic-ai/claude-code` CLI | `ohp-api` 使用 Go 标准库直连 Anthropic Messages SSE 接口 |
+| **底层实现** | 独立 `ohp-claude` 容器内运行官方 `@anthropic-ai/claude-code` CLI（内置零端口本地 OpenAI 协议桥） | `ohp-api` 使用 Go 标准库直连 Anthropic `/v1/messages` 或 OpenAI 兼容 `/v1/chat/completions` 接口 |
+| **接口协议支持** | 同时支持 **Anthropic** 与 **OpenAI 兼容**（GPT / DeepSeek / Gemini / Qwen / Ollama），OpenAI 协议自动走容器内回环桥，全部 MCP 工具与审批流 100% 保留 | 同时支持 **Anthropic** 与 **OpenAI 兼容**（含流式 `tool_calls` 与 `reasoning_content` 思考过程透传） |
 | **原生 `--resume` 持久化** | 支持（会话状态持久存于 `ohp-claude-data` 卷，多轮追问无需重复拉上下文） | 按历史消息列表重放 |
 | **原生 `/compact` 上下文压缩** | 支持（聊天栏实时显示 `<N> ctx`，点击 **压缩** 一键瘦身并反馈压缩前后 Token 数） | — |
 | **实时直播终端 PiP & Diff 审批** | 完整支持（通过绑定活跃运行态的 `X-OHP-Run-Token` 实时推送） | 完整支持 |
@@ -38,13 +39,15 @@ ohp-api 经四档权限闸门 + 内核硬护栏执行并返回结果
 
 ---
 
-## 模型、中转站与 5 档星光思考
+## 接口协议、模型与 5 档星光思考
 
 点击 **插件与设置 → 配置 Claude AI** 打开滑出设置面板：
 
-1. **接口地址（Base URL）与鉴权模式**
-   - 默认支持官方 `https://api.anthropic.com`，也原生兼容各类 Anthropic 格式中转站（如 `https://relay.example.com`）。
-   - 支持切换鉴权头模式：**`x-api-key`**（Anthropic 标准）或 **`Bearer`**（`Authorization: Bearer ...`，适配部分聚合中转网关）。
+1. **接口协议（Anthropic / OpenAI 兼容）、Base URL 与鉴权模式**
+   - **`Anthropic`（`/v1/messages`）**：默认支持官方 `https://api.anthropic.com` 以及各类 Anthropic 格式中转站（如 `https://relay.example.com`），默认鉴权头为 `x-api-key`（也可按需切为 `Bearer`）。
+   - **`OpenAI 兼容`（`/v1/chat/completions`）**：支持 OpenAI、DeepSeek、Gemini、Qwen、Ollama 及各类聚合中转网关（切换时自动将默认鉴权头调整为 `Bearer`，默认占位地址切换为 `https://api.openai.com/v1`）。
+     - 在 **Claude Code 容器** 模式下，`ohp-claude` 会自动激活容器内零宿主机端口的本地 Anthropic ↔ OpenAI 协议桥，让 OpenAI 兼容模型同样原生享受 MCP 工具调用、实时直播终端、Diff 写前审批、会话 `--resume` 与 `/compact` 压缩。
+     - 在 **轻量直连 API** 模式下，`ohp-api` 原生以 Go 标准库直连 `/v1/chat/completions` 并流式解析 `tool_calls` 与 `reasoning_content` 推理内容。
    - API Key 使用 `OHP_SECRET_KEY` 经 AES-256-GCM 加密存储，界面永不回显明文。
 2. **实时拉取 `/v1/models` 与连通测试**
    - 填写 Base URL 与 API Key 后，点击 **拉取模型列表** 即可实时请求上游 `/v1/models`，支持搜索过滤并一键加入常用模型快捷选项。

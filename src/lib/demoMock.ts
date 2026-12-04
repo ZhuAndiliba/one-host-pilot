@@ -26,6 +26,7 @@ import type {
 } from '@/types/domain'
 import {
   CLAUDE_DEFAULTS,
+  type ClaudeAPIFormat,
   type ClaudeApprovalDTO,
   type ClaudeConfigDTO,
   type ClaudeHostPolicyDTO,
@@ -1911,6 +1912,7 @@ function createInitialDemoState(): DemoState {
   const claudeConfig: ClaudeConfigDTO = {
     configured: true,
     runtimeMode: 'claude-code',
+    apiFormat: 'anthropic',
     runnerOnline: true,
     runnerCliVersion: '2.1.335 (Claude Code)',
     baseUrl: 'https://api.relay.example.com',
@@ -3513,9 +3515,14 @@ export async function handleDemoApiRequest<T>(
         req.runtimeMode === 'direct-api' || req.runtimeMode === 'claude-code'
           ? req.runtimeMode
           : prev.runtimeMode
+      const nextApiFormat: ClaudeAPIFormat =
+        req.apiFormat === 'openai' || req.apiFormat === 'anthropic'
+          ? req.apiFormat
+          : prev.apiFormat
       state.claudeConfig = {
         ...prev,
         runtimeMode: nextMode,
+        apiFormat: nextApiFormat,
         baseUrl: typeof req.baseUrl === 'string' && req.baseUrl.trim() ? req.baseUrl.trim() : prev.baseUrl,
         authHeaderMode:
           req.authHeaderMode === 'bearer' || req.authHeaderMode === 'x-api-key'
@@ -3554,7 +3561,7 @@ export async function handleDemoApiRequest<T>(
         targetLabel: 'Claude AI 配置',
         action: 'claude_config_update',
         result: 'success',
-        detail: `演示模式已更新 Claude 配置（引擎=${state.claudeConfig.runtimeMode}，急停=${state.claudeConfig.globalWriteKillSwitch ? '开' : '关'}）。`,
+        detail: `演示模式已更新 Claude 配置（引擎=${state.claudeConfig.runtimeMode}，协议=${state.claudeConfig.apiFormat}，急停=${state.claudeConfig.globalWriteKillSwitch ? '开' : '关'}）。`,
         viaConfirmation: false,
       })
       return makeResponse(200, state.claudeConfig, rawUrl, accept)
@@ -3562,13 +3569,22 @@ export async function handleDemoApiRequest<T>(
   }
 
   if (pathname === '/api/v1/claude/config/test' && method === 'POST') {
+    const fmt: ClaudeAPIFormat =
+      body.apiFormat === 'openai' || (body.apiFormat !== 'anthropic' && state.claudeConfig.apiFormat === 'openai')
+        ? 'openai'
+        : 'anthropic'
+    const fallbackModel =
+      fmt === 'openai' ? 'gpt-5' : state.claudeConfig.customModels[0] || 'claude-sonnet-5-5'
     return makeResponse(
       200,
       {
         ok: true,
-        latencyMs: 184,
-        model: String(body.model || state.claudeConfig.defaultModel),
-        message: '演示模式连通测试通过（模拟中转接口响应）。',
+        latencyMs: fmt === 'openai' ? 162 : 184,
+        model: String(body.model || state.claudeConfig.defaultModel || fallbackModel),
+        message:
+          fmt === 'openai'
+            ? '演示模式连通测试通过（OpenAI 兼容 /v1/chat/completions 协议）。'
+            : '演示模式连通测试通过（Anthropic /v1/messages 协议）。',
       },
       rawUrl,
       accept,
@@ -3576,17 +3592,30 @@ export async function handleDemoApiRequest<T>(
   }
 
   if (pathname === '/api/v1/claude/config/models' && method === 'POST') {
+    const fmt: ClaudeAPIFormat =
+      body.apiFormat === 'openai' || (body.apiFormat !== 'anthropic' && state.claudeConfig.apiFormat === 'openai')
+        ? 'openai'
+        : 'anthropic'
+    const models =
+      fmt === 'openai'
+        ? [
+            { id: 'gpt-5', displayName: 'GPT-5 (Demo)', ownedBy: 'openai-compat' },
+            { id: 'deepseek-reasoner', displayName: 'DeepSeek Reasoner (Demo)', ownedBy: 'deepseek' },
+            { id: 'qwen3-coder-plus', displayName: 'Qwen3 Coder Plus (Demo)', ownedBy: 'qwen' },
+            { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro (Demo)', ownedBy: 'google' },
+          ]
+        : [
+            { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5 (Demo)', ownedBy: 'anthropic-relay' },
+            { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', ownedBy: 'anthropic-relay' },
+            { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', ownedBy: 'anthropic-relay' },
+            { id: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5', ownedBy: 'anthropic-relay' },
+          ]
     return makeResponse(
       200,
       {
         ok: true,
-        models: [
-          { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5 (Demo)', ownedBy: 'anthropic-relay' },
-          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', ownedBy: 'anthropic-relay' },
-          { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', ownedBy: 'anthropic-relay' },
-          { id: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5', ownedBy: 'anthropic-relay' },
-        ],
-        message: '演示模式已拉取 4 个可用模型。',
+        models,
+        message: `演示模式已拉取 ${models.length} 个 ${fmt === 'openai' ? 'OpenAI 兼容' : 'Anthropic'} 模型。`,
       },
       rawUrl,
       accept,

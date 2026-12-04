@@ -128,6 +128,7 @@ type claudeRunnerRunRequest struct {
 	CLISessionID       string `json:"cliSessionId,omitempty"`
 	Model              string `json:"model"`
 	ThinkingEffort     string `json:"thinkingEffort"`
+	APIFormat          string `json:"apiFormat,omitempty"`
 	BaseURL            string `json:"baseUrl"`
 	APIKey             string `json:"apiKey"`
 	AuthHeaderMode     string `json:"authHeaderMode"`

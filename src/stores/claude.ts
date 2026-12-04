@@ -531,9 +531,18 @@ async function loadConfig(silent = false): Promise<ClaudeConfigDTO | null> {
 }
 
 async function saveConfig(payload: UpdateClaudeConfigRequest): Promise<ClaudeConfigDTO> {
+  const prevApiFormat = config.value?.apiFormat
+  const prevBaseUrl = config.value?.baseUrl
   const dto = await claudeApi.updateConfig(payload)
   config.value = dto
   configError.value = null
+  if (
+    (prevApiFormat && prevApiFormat !== dto.apiFormat) ||
+    (prevBaseUrl && prevBaseUrl !== dto.baseUrl)
+  ) {
+    fetchedModels.value = []
+    fetchModelsError.value = null
+  }
   return dto
 }
 

@@ -22,6 +22,7 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	found013 := false
 	found014 := false
 	found015 := false
+	found016 := false
 	for _, f := range files {
 		if f == "012_claude_full_access.sql" {
 			found012 = true
@@ -35,6 +36,9 @@ func TestListMigrationsContainsInit(t *testing.T) {
 		if f == "015_claude_cli_runtime.sql" {
 			found015 = true
 		}
+		if f == "016_claude_api_format.sql" {
+			found016 = true
+		}
 	}
 	if !found012 {
 		t.Fatalf("expected 012_claude_full_access.sql in migrations, got %v", files)
@@ -47,6 +51,9 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	}
 	if !found015 {
 		t.Fatalf("expected 015_claude_cli_runtime.sql in migrations, got %v", files)
+	}
+	if !found016 {
+		t.Fatalf("expected 016_claude_api_format.sql in migrations, got %v", files)
 	}
 
 	raw, err := fs.ReadFile(migrations.FS, "001_init.sql")
@@ -310,5 +317,44 @@ func TestMigrateLiveDatabase(t *testing.T) {
 	}
 	if err := tx015.Rollback(ctx); err != nil {
 		t.Fatalf("rollback tx015: %v", err)
+	}
+
+	// Verify 016_claude_api_format.sql is applied and claude_config.api_format enforces CHECK constraint.
+	var migration016Applied, apiFormatCol bool
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '016_claude_api_format.sql'),
+			EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='claude_config' AND column_name='api_format' AND data_type='text')
+	`).Scan(&migration016Applied, &apiFormatCol)
+	if err != nil {
+		t.Fatalf("check 016_claude_api_format schema: %v", err)
+	}
+	if !migration016Applied || !apiFormatCol {
+		t.Fatalf("expected 016_claude_api_format.sql and claude_config.api_format text column, got applied=%v api_format=%v",
+			migration016Applied, apiFormatCol)
+	}
+
+	tx016, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx for 016 api_format check: %v", err)
+	}
+	defer func() { _ = tx016.Rollback(ctx) }()
+	if _, err := tx016.Exec(ctx, `UPDATE claude_config SET api_format = 'openai' WHERE id = 'default'`); err != nil {
+		t.Fatalf("expected api_format='openai' to succeed, got: %v", err)
+	}
+	if _, err := tx016.Exec(ctx, `UPDATE claude_config SET api_format = 'anthropic' WHERE id = 'default'`); err != nil {
+		t.Fatalf("expected api_format='anthropic' to succeed, got: %v", err)
+	}
+	if _, err := tx016.Exec(ctx, `SAVEPOINT invalid_api_format`); err != nil {
+		t.Fatalf("savepoint invalid_api_format: %v", err)
+	}
+	if _, err := tx016.Exec(ctx, `UPDATE claude_config SET api_format = 'gemini' WHERE id = 'default'`); err == nil {
+		t.Fatal("expected claude_config api_format CHECK constraint to reject 'gemini'")
+	}
+	if _, err := tx016.Exec(ctx, `ROLLBACK TO SAVEPOINT invalid_api_format`); err != nil {
+		t.Fatalf("rollback savepoint invalid_api_format: %v", err)
+	}
+	if err := tx016.Rollback(ctx); err != nil {
+		t.Fatalf("rollback tx016: %v", err)
 	}
 }

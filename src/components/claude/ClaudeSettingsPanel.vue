@@ -41,6 +41,7 @@ import { useOpsStore } from '@/stores/ops'
 import {
   CLAUDE_DEFAULTS,
   CLAUDE_PERMISSION_TIERS,
+  type ClaudeAPIFormat,
   type ClaudeAuthHeaderMode,
   type ClaudeConfigDTO,
   type ClaudeHostPolicyDTO,
@@ -84,6 +85,7 @@ const testError = ref<string | null>(null)
 
 // Form draft
 const formRuntimeMode = ref<ClaudeRuntimeMode>(CLAUDE_DEFAULTS.runtimeMode)
+const formApiFormat = ref<ClaudeAPIFormat>(CLAUDE_DEFAULTS.apiFormat)
 const formBaseUrl = ref<string>(CLAUDE_DEFAULTS.baseUrl)
 const formApiKey = ref('')
 const formClearApiKey = ref(false)
@@ -125,7 +127,10 @@ const filteredFetchedModels = computed(() => {
 
 function hydrateForm(dto: ClaudeConfigDTO) {
   formRuntimeMode.value = dto.runtimeMode
-  formBaseUrl.value = dto.baseUrl || CLAUDE_DEFAULTS.baseUrl
+  formApiFormat.value = dto.apiFormat
+  formBaseUrl.value =
+    dto.baseUrl ||
+    (dto.apiFormat === 'openai' ? CLAUDE_DEFAULTS.openaiBaseUrl : CLAUDE_DEFAULTS.baseUrl)
   formApiKey.value = ''
   formClearApiKey.value = false
   formAuthHeaderMode.value = dto.authHeaderMode
@@ -136,6 +141,30 @@ function hydrateForm(dto: ClaudeConfigDTO) {
   formMaxToolSteps.value = String(dto.maxToolSteps || CLAUDE_DEFAULTS.maxToolSteps)
   formTimeoutSec.value = String(dto.timeoutSec || CLAUDE_DEFAULTS.timeoutSec)
   formCustomSystemPrompt.value = dto.customSystemPrompt || ''
+}
+
+function handleSelectApiFormat(nextFormat: ClaudeAPIFormat) {
+  if (formApiFormat.value === nextFormat) return
+  formApiFormat.value = nextFormat
+  const trimmedUrl = formBaseUrl.value.trim()
+  if (nextFormat === 'openai') {
+    if (formAuthHeaderMode.value === 'x-api-key') {
+      formAuthHeaderMode.value = 'bearer'
+    }
+    if (!trimmedUrl || trimmedUrl === CLAUDE_DEFAULTS.baseUrl) {
+      formBaseUrl.value = CLAUDE_DEFAULTS.openaiBaseUrl
+    }
+  } else {
+    if (
+      formAuthHeaderMode.value === 'bearer' &&
+      (!trimmedUrl || trimmedUrl === CLAUDE_DEFAULTS.openaiBaseUrl)
+    ) {
+      formAuthHeaderMode.value = 'x-api-key'
+    }
+    if (!trimmedUrl || trimmedUrl === CLAUDE_DEFAULTS.openaiBaseUrl) {
+      formBaseUrl.value = CLAUDE_DEFAULTS.baseUrl
+    }
+  }
 }
 
 async function loadAll() {
@@ -170,6 +199,7 @@ function addCustomModel(explicitModel?: string) {
 async function handleFetchModels() {
   if (fetchingModels.value) return
   const res = await claudeStore.fetchAvailableModels({
+    apiFormat: formApiFormat.value,
     baseUrl: formBaseUrl.value.trim() || undefined,
     apiKey: formApiKey.value.trim() || undefined,
     authHeaderMode: formAuthHeaderMode.value,
@@ -211,9 +241,12 @@ async function handleSaveConfig() {
   saving.value = true
   saveError.value = null
   try {
+    const defaultBaseUrl =
+      formApiFormat.value === 'openai' ? CLAUDE_DEFAULTS.openaiBaseUrl : CLAUDE_DEFAULTS.baseUrl
     const dto = await claudeStore.saveConfig({
       runtimeMode: formRuntimeMode.value,
-      baseUrl: formBaseUrl.value.trim() || CLAUDE_DEFAULTS.baseUrl,
+      apiFormat: formApiFormat.value,
+      baseUrl: formBaseUrl.value.trim() || defaultBaseUrl,
       apiKey: formApiKey.value.trim() || undefined,
       clearApiKey: formClearApiKey.value || undefined,
       authHeaderMode: formAuthHeaderMode.value,
@@ -246,11 +279,13 @@ async function handleTestConnection() {
   testError.value = null
   try {
     const override: {
+      apiFormat?: ClaudeAPIFormat
       baseUrl?: string
       apiKey?: string
       authHeaderMode?: ClaudeAuthHeaderMode
       model?: string
     } = {
+      apiFormat: formApiFormat.value,
       baseUrl: formBaseUrl.value.trim() || undefined,
       authHeaderMode: formAuthHeaderMode.value,
       model: formCustomModels.value[0] || fetchedModels.value[0]?.id || undefined,
@@ -474,7 +509,7 @@ onMounted(() => {
               </span>
             </div>
             <p class="text-[11px] leading-snug text-ink-muted">
-              独立容器运行官方 Claude Code，原生会话续聊、Prompt 缓存与自动压缩，零私钥隔离
+              独立容器运行官方 Claude Code，原生会话续聊、Prompt 缓存与自动压缩，零私钥隔离（内置本地 OpenAI 协议桥）
             </p>
           </button>
 
@@ -503,7 +538,7 @@ onMounted(() => {
               />
             </div>
             <p class="text-[11px] leading-snug text-ink-muted">
-              由后端直接调 /v1/messages，适合切换非 Claude 中转模型或无容器环境
+              由后端直连 Anthropic / OpenAI 兼容接口，适合极低内存或无容器环境
             </p>
           </button>
         </div>
@@ -560,15 +595,71 @@ onMounted(() => {
       </div>
 
       <form class="space-y-4 text-xs" @submit.prevent="handleSaveConfig">
+        <!-- Row 0: Protocol Format Switcher (Anthropic / OpenAI-Compatible) -->
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[11.5px] font-medium text-ink">接口协议</span>
+            <div
+              role="radiogroup"
+              aria-label="选择模型接口协议"
+              class="inline-grid grid-cols-2 gap-1 rounded-md border border-border bg-muted/40 p-0.5"
+            >
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="formApiFormat === 'anthropic'"
+                class="flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors"
+                :class="
+                  formApiFormat === 'anthropic'
+                    ? 'bg-card text-ink shadow-xs'
+                    : 'text-ink-muted hover:text-ink'
+                "
+                @click="handleSelectApiFormat('anthropic')"
+              >
+                <span>Anthropic</span>
+                <span class="font-mono-num text-[10px] opacity-70">/v1/messages</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="formApiFormat === 'openai'"
+                class="flex cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors"
+                :class="
+                  formApiFormat === 'openai'
+                    ? 'bg-card text-ink shadow-xs'
+                    : 'text-ink-muted hover:text-ink'
+                "
+                @click="handleSelectApiFormat('openai')"
+              >
+                <span>OpenAI 兼容</span>
+                <span class="font-mono-num text-[10px] opacity-70">/v1/chat/completions</span>
+              </button>
+            </div>
+          </div>
+
+          <p
+            v-if="formApiFormat === 'openai'"
+            class="rounded-md border border-[var(--ll-marker-border)]/70 bg-[var(--ll-marker-soft)]/35 px-2.5 py-1.5 text-[11px] leading-snug text-ink-2"
+          >
+            支持 GPT / DeepSeek / Gemini / Qwen / Ollama 等 OpenAI 兼容接口；选择「Claude Code 容器」时自动经容器内零端口本地协议桥驱动全部 MCP 工具、原生续聊与压缩。
+          </p>
+        </div>
+
         <!-- Row 1: Base URL + API Key + Auth Header Mode -->
         <div class="grid grid-cols-1 gap-3 md:grid-cols-12">
           <label class="space-y-1 md:col-span-5">
-            <span class="text-[11.5px] font-medium text-ink">Anthropic API Base URL</span>
+            <span class="text-[11.5px] font-medium text-ink">
+              {{ formApiFormat === 'openai' ? 'OpenAI API Base URL' : 'Anthropic API Base URL' }}
+            </span>
             <Input
               v-model="formBaseUrl"
               size="sm"
               mono
-              :placeholder="CLAUDE_DEFAULTS.baseUrl"
+              :placeholder="
+                formApiFormat === 'openai'
+                  ? CLAUDE_DEFAULTS.openaiBaseUrl
+                  : CLAUDE_DEFAULTS.baseUrl
+              "
             />
           </label>
 
@@ -589,7 +680,13 @@ onMounted(() => {
               mono
               autocomplete="off"
               :disabled="formClearApiKey"
-              :placeholder="config?.hasApiKey ? '留空保持当前加密密钥不变' : 'sk-ant-...'"
+              :placeholder="
+                config?.hasApiKey
+                  ? '留空保持当前加密密钥不变'
+                  : formApiFormat === 'openai'
+                    ? 'sk-...'
+                    : 'sk-ant-...'
+              "
             />
             <label
               v-if="config?.hasApiKey"
