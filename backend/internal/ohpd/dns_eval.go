@@ -55,15 +55,38 @@ func isPrivateOrNonPublicIP(raw string) bool {
 		cgnatPrefix.Contains(addr)
 }
 
+// isNonPublicHostname reports whether raw is a non-public/container/local hostname
+// alias (such as host.docker.internal, localhost, *.local, or a bare single-label
+// hostname) that must never be used as a public DNS expected value or host IP.
+func isNonPublicHostname(raw string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+	if h == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return false
+	}
+	if h == "localhost" || !strings.Contains(h, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".internal", ".local", ".lan", ".home.arpa", ".localdomain"} {
+		if strings.HasSuffix(h, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // isPrivateOrNonPublicTarget reports whether a comma-separated expected DNS target
-// consists solely of private/non-routable IP addresses (e.g. a host's LAN IP like 10.0.0.10).
+// consists solely of private/non-routable IP addresses or internal hostname aliases
+// (e.g. a host's LAN IP like 10.0.0.10 or Docker's host.docker.internal).
 func isPrivateOrNonPublicTarget(expected string) bool {
 	parts := splitObservedValues(expected)
 	if len(parts) == 0 {
 		return false
 	}
 	for _, p := range parts {
-		if !isPrivateOrNonPublicIP(p) {
+		if !isPrivateOrNonPublicIP(p) && !isNonPublicHostname(p) {
 			return false
 		}
 	}

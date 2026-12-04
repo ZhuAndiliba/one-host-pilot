@@ -689,7 +689,7 @@ func buildDiscoveryPlanWithProviders(
 		var observedVal *string
 		ips := dnsResults[fqdn]
 		expectedVal := strings.TrimSpace(host.IP)
-		if isPrivateOrNonPublicTarget(expectedVal) {
+		if isPrivateOrNonPublicTarget(expectedVal) || !allValuesAreIPs([]string{expectedVal}) {
 			expectedVal = ""
 		}
 

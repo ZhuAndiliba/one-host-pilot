@@ -2332,7 +2332,7 @@ func (s *PGStore) UpdateHostSSHTestResult(
 		return fmt.Errorf("upsert host ssh test result %s: %w", hostID, err)
 	}
 
-	if status == "ok" && strings.TrimSpace(sshHost) != "" {
+	if status == "ok" && strings.TrimSpace(sshHost) != "" && !isNonPublicHostname(sshHost) {
 		_, err = tx.Exec(ctx, `
 			UPDATE hosts
 			SET ip = $2, updated_at = $3

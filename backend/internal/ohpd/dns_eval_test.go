@@ -97,25 +97,32 @@ func TestEvaluateAndReconcileEndpointDNS(t *testing.T) {
 		}
 	})
 
-	t.Run("private expected IP does not trigger public mismatch", func(t *testing.T) {
-		for _, ip := range []string{"10.0.0.10", "192.168.1.10", "172.16.0.5", "100.64.1.2", "127.0.0.1"} {
-			if !isPrivateOrNonPublicTarget(ip) {
-				t.Fatalf("expected %s to be classified as private/non-public", ip)
+	t.Run("private expected IP or internal hostname does not trigger public mismatch", func(t *testing.T) {
+		for _, target := range []string{
+			"10.0.0.10", "192.168.1.10", "172.16.0.5", "100.64.1.2", "127.0.0.1",
+			"host.docker.internal", "gateway.docker.internal", "localhost", "mybox.local", "ubuntu",
+		} {
+			if !isPrivateOrNonPublicTarget(target) {
+				t.Fatalf("expected %s to be classified as private/non-public", target)
 			}
 		}
-		if isPrivateOrNonPublicTarget("203.0.113.10") {
-			t.Fatalf("expected public IP 203.0.113.10 NOT to be private")
+		for _, pub := range []string{"203.0.113.10", "edge.example.net.cdn.example-dns.net"} {
+			if isPrivateOrNonPublicTarget(pub) {
+				t.Fatalf("expected public target %s NOT to be private", pub)
+			}
 		}
-		ep := protocol.HostnameEndpoint{
-			FQDN:          "app.example.com",
-			RecordType:    "A",
-			ExpectedValue: "10.0.0.10",
-			ObservedValue: strPtr("203.0.113.10"),
-			ObservedAt:    "2026-12-02T15:54:47Z",
-		}
-		reconcileEndpointDNS(&ep, "")
-		if ep.DNSStatus != DNSStatusUnverified || !ep.DNSMatch {
-			t.Fatalf("expected unverified + dnsMatch=true for private expected IP, got status=%q match=%v", ep.DNSStatus, ep.DNSMatch)
+		for _, badExp := range []string{"10.0.0.10", "host.docker.internal"} {
+			ep := protocol.HostnameEndpoint{
+				FQDN:          "app.example.com",
+				RecordType:    "A",
+				ExpectedValue: badExp,
+				ObservedValue: strPtr("203.0.113.10"),
+				ObservedAt:    "2026-12-02T15:54:47Z",
+			}
+			reconcileEndpointDNS(&ep, "")
+			if ep.DNSStatus != DNSStatusUnverified || !ep.DNSMatch {
+				t.Fatalf("expected unverified + dnsMatch=true for non-public expected %q, got status=%q match=%v", badExp, ep.DNSStatus, ep.DNSMatch)
+			}
 		}
 	})
 
