@@ -756,6 +756,185 @@ func resolveAllowedBinaryName(raw string) (string, bool) {
 	return bin, true
 }
 
+// findForbiddenShellOperator scans a raw command string respecting POSIX single
+// and double quotes. Shell redirection, chaining, subshells, and backgrounding
+// are rejected outside quotes; command substitution ($(...) and backticks) is
+// additionally rejected inside double quotes.
+func findForbiddenShellOperator(cmd string) string {
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(cmd) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+				continue
+			}
+			if ch == '`' {
+				return "`"
+			}
+			if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '(' {
+				return "$("
+			}
+			continue
+		}
+		// Unquoted shell context
+		if ch == '\\' && i+1 < len(cmd) {
+			i++
+			continue
+		}
+		if ch == '\'' {
+			inSingle = true
+			continue
+		}
+		if ch == '"' {
+			inDouble = true
+			continue
+		}
+		switch ch {
+		case '>':
+			return ">"
+		case '`':
+			return "`"
+		case ';':
+			return ";"
+		case '&':
+			return "&"
+		case '(':
+			return "("
+		case ')':
+			return ")"
+		case '$':
+			if i+1 < len(cmd) && cmd[i+1] == '(' {
+				return "$("
+			}
+		case '<':
+			if i+1 < len(cmd) && (cmd[i+1] == '(' || cmd[i+1] == '<') {
+				return cmd[i : i+2]
+			}
+		case '|':
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				return "||"
+			}
+		}
+	}
+	return ""
+}
+
+// validateAwkReadOnlyProgram validates an inline awk program so safe read-only
+// relational comparisons (e.g. `n>0 && n<7{print;n++}`, `$3+0 >= 50 || $4+0 > 10`)
+// are allowed while ALL file-writing redirections (`print ... > file`, `>>`),
+// command pipes (`|`, `|&`), external execution (`system`, `getline`, `close`),
+// and gawk `@load`/`@include` directives remain strictly blocked.
+func validateAwkReadOnlyProgram(prog string) string {
+	lower := strings.ToLower(prog)
+	for _, kw := range []string{"system", "getline", "close(", "@load", "@include"} {
+		if strings.Contains(lower, kw) {
+			return fmt.Sprintf("只读命令拒绝：awk 仅允许纯只读字段处理，禁止包含 %q。", kw)
+		}
+	}
+
+	inStr := false
+	inRegex := false
+	inPrintStmt := false
+	prevSig := byte(0) // last significant non-space byte outside strings/regex to disambiguate regex `/` vs division
+
+	isIdentByte := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+
+	for i := 0; i < len(prog); i++ {
+		ch := prog[i]
+		if inStr {
+			if ch == '\\' && i+1 < len(prog) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inStr = false
+				prevSig = '"'
+			}
+			continue
+		}
+		if inRegex {
+			if ch == '\\' && i+1 < len(prog) {
+				i++
+				continue
+			}
+			if ch == '/' {
+				inRegex = false
+				prevSig = '/'
+			}
+			continue
+		}
+
+		if ch == ' ' || ch == '\t' {
+			continue
+		}
+		if ch == '"' {
+			inStr = true
+			continue
+		}
+		if ch == '/' {
+			// In awk, `/` starts a regex when it does not follow an operand (ident, digit, `)`, `]`, `"`).
+			if prevSig == 0 || (!isIdentByte(prevSig) && prevSig != ')' && prevSig != ']' && prevSig != '"') {
+				inRegex = true
+				continue
+			}
+			prevSig = '/'
+			continue
+		}
+
+		if ch == ';' || ch == '}' || ch == '\n' {
+			inPrintStmt = false
+			prevSig = ch
+			continue
+		}
+
+		// Always forbid append redirection `>>` and coprocess `|&` or single pipe `|` (allow logical `||`).
+		if ch == '>' && i+1 < len(prog) && prog[i+1] == '>' {
+			return "只读命令拒绝：awk 禁止使用 >> 追加写入文件。"
+		}
+		if ch == '|' {
+			if i+1 < len(prog) && prog[i+1] == '|' {
+				i++
+				prevSig = '|'
+				continue
+			}
+			return "只读命令拒绝：awk 禁止使用内部管道执行外部命令。"
+		}
+		if ch == '>' && inPrintStmt {
+			return "只读命令拒绝：awk 禁止在 print/printf 语句中使用 > 重定向写入文件。"
+		}
+
+		if isIdentByte(ch) {
+			start := i
+			for i+1 < len(prog) && isIdentByte(prog[i+1]) {
+				i++
+			}
+			word := strings.ToLower(prog[start : i+1])
+			if word == "print" || word == "printf" {
+				inPrintStmt = true
+			}
+			prevSig = prog[i]
+			continue
+		}
+
+		prevSig = ch
+	}
+	return ""
+}
+
 // validateReadOnlyInspectCommand enforces a strict, defense-in-depth read-only
 // command allowlist for ssh_readonly_inspect (zero write/chain/secret bypass).
 func validateReadOnlyInspectCommand(command string) string {
@@ -769,11 +948,10 @@ func validateReadOnlyInspectCommand(command string) string {
 	if strings.ContainsAny(cmd, "\r\n\x00") {
 		return "只读排查命令禁止包含换行或控制字符"
 	}
-	// Reject any write redirection, subshell, command substitution, chaining, or backgrounding.
-	for _, forbidden := range []string{">", "$(", "`", ";", "&", "<(", "||"} {
-		if strings.Contains(cmd, forbidden) {
-			return fmt.Sprintf("只读命令拦截：禁止包含写重定向、子 Shell 或链式符号 %q（仅允许单命令或安全管道 |）。", forbidden)
-		}
+	// Reject write redirection, subshell, command substitution, chaining, or backgrounding
+	// in shell context (respecting single quotes and blocking $( / ` inside double quotes).
+	if forbidden := findForbiddenShellOperator(cmd); forbidden != "" {
+		return fmt.Sprintf("只读命令拦截：禁止包含写重定向、子 Shell 或链式符号 %q（仅允许单命令或安全管道 |）。", forbidden)
 	}
 	// Unconditional sensitive secret path denylist across the raw command string.
 	if msg := checkSecretPathViolation(cmd); msg != "" {
@@ -893,10 +1071,44 @@ func validateReadOnlyInspectCommand(command string) string {
 			}
 
 		case "awk":
-			for _, a := range args {
+			hasProgram := false
+			for i := 0; i < len(args); i++ {
+				a := args[i]
 				la := strings.ToLower(a)
-				if strings.Contains(la, "system") || strings.Contains(la, "getline") || strings.Contains(la, ">") || strings.Contains(la, "|") || strings.Contains(la, "close(") {
-					return "只读命令拒绝：awk 仅允许纯只读字段处理，禁止 system/getline/重定向/管道。"
+				switch {
+				case a == "-f" || a == "--file" || strings.HasPrefix(a, "-f") || strings.HasPrefix(la, "--file="):
+					return "只读命令拒绝：awk 禁止使用 -f/--file 加载外部脚本文件。"
+				case a == "-i" || a == "--include" || strings.HasPrefix(a, "-i") || strings.HasPrefix(la, "--include="):
+					return "只读命令拒绝：awk 禁止使用 -i/--include（含 inplace 写文件扩展）。"
+				case a == "-l" || a == "--load" || strings.HasPrefix(a, "-l") || strings.HasPrefix(la, "--load="):
+					return "只读命令拒绝：awk 禁止使用 -l/--load 加载动态扩展。"
+				case a == "-F" || a == "-v":
+					i++ // skip field separator or variable assignment value
+					continue
+				case strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-v"):
+					continue
+				case a == "-e" || a == "--source":
+					if i+1 >= len(args) {
+						return "只读命令拒绝：awk -e 缺少脚本文本。"
+					}
+					i++
+					hasProgram = true
+					if reason := validateAwkReadOnlyProgram(args[i]); reason != "" {
+						return reason
+					}
+					continue
+				case strings.HasPrefix(a, "-"):
+					continue
+				}
+				if !hasProgram {
+					hasProgram = true
+					if reason := validateAwkReadOnlyProgram(a); reason != "" {
+						return reason
+					}
+					continue
+				}
+				if !isAllowedReadOnlyFilePath(a) {
+					return fmt.Sprintf("只读命令拒绝：awk 仅允许读取安全只读目录文件，拒绝 %q。", a)
 				}
 			}
 

@@ -948,6 +948,9 @@ func TestValidateReadOnlyInspectCommandAndStreamingTools(t *testing.T) {
 		"curl -sI -m 5 http://127.0.0.1:80",
 		"docker stats --no-stream | head -n 10",
 		"awk '{print $1, $2}' /proc/loadavg",
+		"top -b -n 5 -d 2 -o %CPU | awk '/^top -/{n=0} /^%Cpu/{print} /^ *PID /{n=1;next} n>0 && n<7{print;n++}'",
+		"ps aux | awk '$3+0 > 5.0 || $4+0 >= 10.0 {print $1,$2,$3,$11}' | head -n 10",
+		"grep -E 'error|warn' /var/log/syslog | head -n 20",
 		"ufw status verbose",
 		"nginx -t",
 	}
@@ -975,6 +978,18 @@ func TestValidateReadOnlyInspectCommandAndStreamingTools(t *testing.T) {
 		"curl -X POST http://127.0.0.1:80",
 		"curl -o /tmp/evil http://127.0.0.1:80",
 		"awk 'BEGIN { system(\"id\") }'",
+		"awk '{print \"pwn\" > \"/tmp/evil\"}'",
+		"awk 'BEGIN{f=\"/tmp/evil\"; print 1 > f}'",
+		"awk '{printf \"%s\" > \"/tmp/evil\", $1}'",
+		"awk '{print $1 >> \"/tmp/evil\"}'",
+		"awk '{print $1 | \"sh\"}'",
+		"awk -i inplace '{print}' /tmp/test",
+		"awk '{print}' /etc/passwd",
+		"echo \"$(id)\"",
+		"echo `id`",
+		"df -h > /tmp/out",
+		"df -h; id",
+		"df -h && id",
 		"sort -o /tmp/out /var/log/syslog",
 	}
 	for _, cmd := range rejected {
