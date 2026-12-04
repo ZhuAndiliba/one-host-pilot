@@ -121,15 +121,23 @@
 }
 
 .vp-doc table {
-  display: table;
-  width: 100%;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
-  font-size: 0.91rem;
+  font-size: 0.88rem;
+}
+
+.vp-doc th,
+.vp-doc td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .vp-doc th {
   font-weight: 600;
   background-color: var(--vp-c-bg-soft);
+  white-space: nowrap;
 }
 
 .vp-doc :not(pre) > code {
