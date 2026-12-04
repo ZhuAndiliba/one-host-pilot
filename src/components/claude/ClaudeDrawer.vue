@@ -635,6 +635,25 @@ function tableAlignClass(align?: TableAlign): string {
   return 'text-left'
 }
 
+const parsedBlocksCache = new Map<string, RenderBlock[]>()
+const MAX_PARSED_BLOCKS_CACHE = 240
+
+function parseMessageBlocksCached(content: string, isStreaming: boolean): RenderBlock[] {
+  if (!isStreaming) {
+    const hit = parsedBlocksCache.get(content)
+    if (hit) return hit
+  }
+  const parsed = parseMessageBlocks(content)
+  if (!isStreaming) {
+    if (parsedBlocksCache.size >= MAX_PARSED_BLOCKS_CACHE) {
+      const oldestKey = parsedBlocksCache.keys().next().value
+      if (oldestKey !== undefined) parsedBlocksCache.delete(oldestKey)
+    }
+    parsedBlocksCache.set(content, parsed)
+  }
+  return parsed
+}
+
 function parseMessageBlocks(content: string): RenderBlock[] {
   const rawLines = content.replace(/\r\n/g, '\n').split('\n')
   const blocks: RenderBlock[] = []
@@ -797,54 +816,155 @@ async function copyCodeBlock(code: string, key: string) {
  * ========================================================================== */
 
 type AssistantSegment =
+  | { kind: 'thinking'; key: string; content: string; isLatest: boolean }
   | { kind: 'text'; key: string; content: string }
   | { kind: 'tools'; key: string; toolCalls: ClaudeToolCallRecord[] }
 
 function buildAssistantSegments(msg: ClaudeMessageDTO): AssistantSegment[] {
   const content = msg.content ?? ''
+  const thinking = msg.thinkingText ?? ''
   const toolCalls = msg.toolCalls ?? []
+
   if (toolCalls.length === 0) {
-    return content ? [{ kind: 'text', key: `${msg.id}:txt:0`, content }] : []
+    const out: AssistantSegment[] = []
+    if (thinking.trim().length > 0) {
+      out.push({
+        kind: 'thinking',
+        key: `${msg.id}:think:0`,
+        content: thinking.trim(),
+        isLatest: true,
+      })
+    }
+    if (content) {
+      out.push({ kind: 'text', key: `${msg.id}:txt:0`, content })
+    }
+    return out
   }
 
-  const groups: Array<{ offset: number; toolCalls: ClaudeToolCallRecord[] }> = []
-  let prevOffset = 0
+  const hasThinkingOffsets = toolCalls.some(
+    (tc) => typeof tc.thinkingOffset === 'number' && Number.isFinite(tc.thinkingOffset),
+  )
+
+  const groups: Array<{
+    textOffset: number
+    thinkingOffset: number
+    toolCalls: ClaudeToolCallRecord[]
+  }> = []
+  let prevTextOffset = 0
+  let prevThinkingOffset = 0
   for (const tc of toolCalls) {
-    const raw =
+    const rawText =
       typeof tc.textOffset === 'number' && Number.isFinite(tc.textOffset) ? tc.textOffset : 0
-    const clamped = Math.max(prevOffset, Math.min(content.length, Math.max(0, Math.floor(raw))))
-    prevOffset = clamped
+    const clampedText = Math.max(
+      prevTextOffset,
+      Math.min(content.length, Math.max(0, Math.floor(rawText))),
+    )
+    prevTextOffset = clampedText
+
+    let clampedThink = prevThinkingOffset
+    if (hasThinkingOffsets) {
+      const rawThink =
+        typeof tc.thinkingOffset === 'number' && Number.isFinite(tc.thinkingOffset)
+          ? tc.thinkingOffset
+          : prevThinkingOffset
+      clampedThink = Math.max(
+        prevThinkingOffset,
+        Math.min(thinking.length, Math.max(0, Math.floor(rawThink))),
+      )
+      prevThinkingOffset = clampedThink
+    }
+
     const last = groups[groups.length - 1]
-    if (last && last.offset === clamped) {
+    if (
+      last &&
+      last.textOffset === clampedText &&
+      (!hasThinkingOffsets || last.thinkingOffset === clampedThink)
+    ) {
       last.toolCalls.push(tc)
     } else {
-      groups.push({ offset: clamped, toolCalls: [tc] })
+      groups.push({
+        textOffset: clampedText,
+        thinkingOffset: clampedThink,
+        toolCalls: [tc],
+      })
     }
   }
 
   const segments: AssistantSegment[] = []
-  let cursor = 0
+  let textCursor = 0
+  let thinkCursor = 0
+
+  // Legacy messages without thinkingOffset keep all thinking at top for backwards compatibility.
+  if (!hasThinkingOffsets && thinking.trim().length > 0) {
+    segments.push({
+      kind: 'thinking',
+      key: `${msg.id}:think:0`,
+      content: thinking.trim(),
+      isLatest: true,
+    })
+    thinkCursor = thinking.length
+  }
+
   for (let i = 0; i < groups.length; i += 1) {
     const g = groups[i]!
-    if (g.offset > cursor) {
-      const slice = content.slice(cursor, g.offset)
-      if (slice.trim().length > 0) {
-        segments.push({ kind: 'text', key: `${msg.id}:txt:${cursor}`, content: slice })
+    if (hasThinkingOffsets && g.thinkingOffset > thinkCursor) {
+      const thinkSlice = thinking.slice(thinkCursor, g.thinkingOffset).trim()
+      if (thinkSlice.length > 0) {
+        segments.push({
+          kind: 'thinking',
+          key: `${msg.id}:think:${thinkCursor}`,
+          content: thinkSlice,
+          isLatest: false,
+        })
       }
-      cursor = g.offset
+      thinkCursor = g.thinkingOffset
+    }
+    if (g.textOffset > textCursor) {
+      const slice = content.slice(textCursor, g.textOffset)
+      if (slice.trim().length > 0) {
+        segments.push({ kind: 'text', key: `${msg.id}:txt:${textCursor}`, content: slice })
+      }
+      textCursor = g.textOffset
     }
     segments.push({
       kind: 'tools',
-      key: `${msg.id}:tools:${i}:${g.offset}`,
+      key: `${msg.id}:tools:${i}:${g.textOffset}:${g.thinkingOffset}`,
       toolCalls: g.toolCalls,
     })
   }
-  if (cursor < content.length) {
-    const tail = content.slice(cursor)
-    if (tail.trim().length > 0) {
-      segments.push({ kind: 'text', key: `${msg.id}:txt:${cursor}`, content: tail })
+
+  if (hasThinkingOffsets && thinkCursor < thinking.length) {
+    const thinkTail = thinking.slice(thinkCursor).trim()
+    if (thinkTail.length > 0) {
+      segments.push({
+        kind: 'thinking',
+        key: `${msg.id}:think:${thinkCursor}`,
+        content: thinkTail,
+        isLatest: true,
+      })
     }
   }
+  if (textCursor < content.length) {
+    const tail = content.slice(textCursor)
+    if (tail.trim().length > 0) {
+      segments.push({ kind: 'text', key: `${msg.id}:txt:${textCursor}`, content: tail })
+    }
+  }
+
+  // Ensure exactly the last thinking segment carries isLatest=true.
+  let lastThinkIdx = -1
+  for (let i = 0; i < segments.length; i += 1) {
+    if (segments[i]!.kind === 'thinking') lastThinkIdx = i
+  }
+  if (lastThinkIdx >= 0) {
+    for (let i = 0; i < segments.length; i += 1) {
+      const seg = segments[i]!
+      if (seg.kind === 'thinking') {
+        seg.isLatest = i === lastThinkIdx
+      }
+    }
+  }
+
   return segments
 }
 
@@ -875,17 +995,16 @@ function toolStatusClass(status: ClaudeToolCallRecord['status']): string {
   }
 }
 
-function isThinkingExpanded(msg: ClaudeMessageDTO): boolean {
-  if (msg.id in thinkingExpandedMap.value) {
-    return Boolean(thinkingExpandedMap.value[msg.id])
+function isThinkingSegmentExpanded(
+  msg: ClaudeMessageDTO,
+  seg: Extract<AssistantSegment, { kind: 'thinking' }>,
+): boolean {
+  if (seg.key in thinkingExpandedMap.value) {
+    return Boolean(thinkingExpandedMap.value[seg.key])
   }
-  // Auto-open the top thinking block only during pre-tool thinking;
-  // post-tool live thinking renders inline right below the tool cards.
-  return (
-    msg.status === 'streaming' &&
-    msg.toolCalls.length === 0 &&
-    (msg.streamPhase === 'thinking' || !msg.content)
-  )
+  // Auto-open ONLY while this exact thinking segment is actively streaming;
+  // once tools or answer text start, it folds cleanly IN PLACE instead of disappearing.
+  return msg.status === 'streaming' && seg.isLatest && msg.streamPhase === 'thinking'
 }
 
 function hasActiveToolCall(msg: ClaudeMessageDTO): boolean {
@@ -1017,10 +1136,40 @@ function handleOpenToolInPip(tc: ClaudeToolCallRecord) {
  * Navigation, History & Composer Actions
  * ========================================================================== */
 
-async function scrollToBottom() {
+let scrollRafId: number | null = null
+
+function clearScrollRaf() {
+  if (scrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(scrollRafId)
+  }
+  scrollRafId = null
+}
+
+async function scrollToBottom(force = true) {
   await nextTick()
-  if (messagesEl.value) {
-    messagesEl.value.scrollTop = messagesEl.value.scrollHeight
+  const el = messagesEl.value
+  if (!el) return
+  if (!force) {
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distanceFromBottom > 160) return
+  }
+  el.scrollTop = el.scrollHeight
+}
+
+function scheduleScrollToBottom(force = false) {
+  if (force) {
+    clearScrollRaf()
+    void scrollToBottom(true)
+    return
+  }
+  if (scrollRafId !== null) return
+  if (typeof requestAnimationFrame === 'function') {
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = null
+      void scrollToBottom(false)
+    })
+  } else {
+    void scrollToBottom(false)
   }
 }
 
@@ -1029,16 +1178,25 @@ watch(
     claudeStore.isOpen.value,
     claudeStore.activeSessionId.value,
     activeSession.value?.messages.length ?? 0,
+  ],
+  () => {
+    if (claudeStore.isOpen.value) {
+      scheduleScrollToBottom(true)
+    }
+  },
+)
+
+watch(
+  () => [
     activeSession.value?.messages[activeSession.value.messages.length - 1]?.content.length ?? 0,
     activeSession.value?.messages[activeSession.value.messages.length - 1]?.thinkingText?.length ?? 0,
-    activeSession.value?.messages[activeSession.value.messages.length - 1]?.liveThinkingText?.length ?? 0,
     activeSession.value?.messages[activeSession.value.messages.length - 1]?.streamPhase ?? '',
     activeSession.value?.messages[activeSession.value.messages.length - 1]?.toolCalls.length ?? 0,
     activeSession.value?.pendingApprovals.length ?? 0,
   ],
   () => {
     if (claudeStore.isOpen.value) {
-      void scrollToBottom()
+      scheduleScrollToBottom(false)
     }
   },
 )
@@ -1243,6 +1401,7 @@ onBeforeUnmount(() => {
   clearThinkingEsc()
   clearDrawerEsc()
   clearStreamClock()
+  clearScrollRaf()
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', handleDocumentPointerDown)
     window.removeEventListener('pointermove', handleFloatPointerMove)
@@ -1959,49 +2118,67 @@ onBeforeUnmount(() => {
                     : 'w-full space-y-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-xs leading-relaxed text-ink-2 shadow-xs'
                 "
               >
-                <!-- 1. Collapsible Thinking Block -->
-                <div
-                  v-if="showThinkingSetting && msg.thinkingText"
-                  class="overflow-hidden rounded-md border border-border/80 bg-muted/35"
-                >
-                  <button
-                    type="button"
-                    class="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] font-medium text-ink-muted hover:text-ink"
-                    @click="toggleThinking(msg.id, isThinkingExpanded(msg))"
-                  >
-                    <span class="inline-flex items-center gap-1.5">
-                      <Brain class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
-                      <span>思考过程</span>
-                      <Loader2
-                        v-if="msg.status === 'streaming' && msg.streamPhase === 'thinking' && msg.toolCalls.length === 0"
-                        class="h-3 w-3 animate-spin text-[var(--ll-marker)]"
-                      />
-                      <span v-else class="font-mono-num text-[10px] text-ink-faint">
-                        ({{ msg.thinkingText.length }} 字)
-                      </span>
-                    </span>
-                    <ChevronDown
-                      v-if="isThinkingExpanded(msg)"
-                      class="h-3.5 w-3.5"
-                    />
-                    <ChevronRight v-else class="h-3.5 w-3.5" />
-                  </button>
-
-                  <div
-                    v-if="isThinkingExpanded(msg)"
-                    class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words border-t border-border/70 px-2.5 py-2 text-[11px] leading-relaxed text-ink-muted"
-                  >
-                    {{ msg.thinkingText }}
-                  </div>
-                </div>
-
-                <!-- 2. Interleaved Chronological Segments (Pre-tool text -> Tool Cards -> Post-tool text) -->
+                <!-- Chronological Interleaved Segments (Thinking -> Tool Cards -> Thinking -> Markdown Text) -->
                 <template
                   v-for="seg in buildAssistantSegments(msg)"
                   :key="seg.key"
                 >
+                  <!-- In-place Collapsible Thinking Segment (stays right where it happened; never teleports/disappears) -->
+                  <div
+                    v-if="seg.kind === 'thinking' && showThinkingSetting"
+                    class="overflow-hidden rounded-md border border-border/80 bg-muted/35"
+                  >
+                    <button
+                      type="button"
+                      class="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] font-medium text-ink-muted hover:text-ink"
+                      @click="toggleThinking(seg.key, isThinkingSegmentExpanded(msg, seg))"
+                    >
+                      <span class="inline-flex items-center gap-1.5">
+                        <Brain class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
+                        <span
+                          v-if="msg.status === 'streaming' && seg.isLatest && msg.streamPhase === 'thinking'"
+                        >
+                          正在思考…
+                        </span>
+                        <span v-else>思考过程</span>
+                        <Loader2
+                          v-if="msg.status === 'streaming' && seg.isLatest && msg.streamPhase === 'thinking'"
+                          class="h-3 w-3 animate-spin text-[var(--ll-marker)]"
+                        />
+                        <span v-else class="font-mono-num text-[10px] text-ink-faint">
+                          ({{ seg.content.length }} 字)
+                        </span>
+                      </span>
+                      <span class="inline-flex items-center gap-1.5">
+                        <span
+                          v-if="
+                            msg.status === 'streaming' &&
+                            seg.isLatest &&
+                            msg.streamPhase === 'thinking' &&
+                            formatPhaseElapsed(msg.streamPhaseStartedAt)
+                          "
+                          class="font-mono-num text-[10px] text-ink-faint"
+                        >
+                          {{ formatPhaseElapsed(msg.streamPhaseStartedAt) }}
+                        </span>
+                        <ChevronDown
+                          v-if="isThinkingSegmentExpanded(msg, seg)"
+                          class="h-3.5 w-3.5"
+                        />
+                        <ChevronRight v-else class="h-3.5 w-3.5" />
+                      </span>
+                    </button>
+
+                    <div
+                      v-if="isThinkingSegmentExpanded(msg, seg)"
+                      class="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-t border-border/70 px-2.5 py-2 text-[11px] leading-relaxed text-ink-muted"
+                    >
+                      {{ seg.content }}
+                    </div>
+                  </div>
+
                   <!-- Tool Call Group Segment -->
-                  <div v-if="seg.kind === 'tools'" class="space-y-2">
+                  <div v-else-if="seg.kind === 'tools'" class="space-y-2">
                     <div
                       v-for="tc in seg.toolCalls"
                       :key="tc.id"
@@ -2199,7 +2376,7 @@ onBeforeUnmount(() => {
                         <!-- Red / Green Unified Line Diff -->
                         <div
                           v-if="getToolDiff(tc, findApprovalForTool(tc))"
-                          class="max-h-56 overflow-auto rounded-md border border-white/12 bg-[#0a0a0a] font-mono-num text-[11px] leading-[1.45] text-[#ededed]"
+                          class="max-h-56 overflow-auto rounded-md border border-white/10 bg-[#131316] font-mono-num text-[11px] leading-[1.45] text-[#ededed]"
                         >
                           <div
                             v-for="(line, dIdx) in getToolDiff(tc, findApprovalForTool(tc))!.lines"
@@ -2301,7 +2478,7 @@ onBeforeUnmount(() => {
 
                         <pre
                           v-if="tc.output"
-                          class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-md border border-white/12 bg-[#0a0a0a] p-2 font-mono-num text-[11px] leading-snug text-[#ededed]"
+                          class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-md border border-white/10 bg-[#131316] p-2 font-mono-num text-[11px] leading-snug text-[#ededed]"
                         >{{ tc.output }}</pre>
                         <p v-else class="text-[11px] text-ink-faint">（暂无文本输出）</p>
 
@@ -2313,9 +2490,9 @@ onBeforeUnmount(() => {
                   </div>
 
                   <!-- Markdown Text Segment -->
-                  <div v-else class="space-y-1.5">
+                  <div v-else-if="seg.kind === 'text'" class="space-y-1.5">
                     <template
-                      v-for="(block, idx) in parseMessageBlocks(seg.content)"
+                      v-for="(block, idx) in parseMessageBlocksCached(seg.content, msg.status === 'streaming')"
                       :key="`${seg.key}:${idx}`"
                     >
                       <h4
@@ -2378,9 +2555,9 @@ onBeforeUnmount(() => {
 
                       <div
                         v-else-if="block.type === 'code'"
-                        class="overflow-hidden rounded-md border border-white/12 bg-[#0a0a0a] text-[#ededed]"
+                        class="overflow-hidden rounded-md border border-white/10 bg-[#131316] text-[#ededed]"
                       >
-                        <div class="flex items-center justify-between border-b border-white/12 bg-[#141414] px-2.5 py-1 text-[10px] text-[#a1a1a1]">
+                        <div class="flex items-center justify-between border-b border-white/10 bg-[#1b1b1f] px-2.5 py-1 text-[10px] text-[#a1a1a1]">
                           <span class="font-mono-num">{{ block.lang }}</span>
                           <button
                             type="button"
@@ -2430,43 +2607,14 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
 
-                <!-- Live post-tool thinking block (rendered right below completed tool cards while reasoning) -->
+                <!-- Live waiting / analyzing / connecting indicator (eliminates dead gap after tools complete) -->
                 <div
                   v-if="
                     msg.status === 'streaming' &&
                     !hasActiveToolCall(msg) &&
-                    msg.toolCalls.length > 0 &&
-                    msg.streamPhase === 'thinking' &&
-                    showThinkingSetting &&
-                    msg.liveThinkingText?.trim()
-                  "
-                  class="overflow-hidden rounded-md border border-border/80 bg-muted/35"
-                >
-                  <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-ink-muted">
-                    <span class="inline-flex items-center gap-1.5">
-                      <Brain class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
-                      <span>正在结合工具结果思考…</span>
-                      <Loader2 class="h-3 w-3 animate-spin text-[var(--ll-marker)]" />
-                    </span>
-                    <span
-                      v-if="formatPhaseElapsed(msg.streamPhaseStartedAt)"
-                      class="font-mono-num text-[10px] text-ink-faint"
-                    >
-                      {{ formatPhaseElapsed(msg.streamPhaseStartedAt) }}
-                    </span>
-                  </div>
-                  <div class="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-t border-border/70 px-2.5 py-2 text-[11px] leading-relaxed text-ink-muted">
-                    {{ msg.liveThinkingText.trim() }}
-                  </div>
-                </div>
-
-                <!-- Live waiting / analyzing / connecting indicator (eliminates dead gap after tools complete) -->
-                <div
-                  v-else-if="
-                    msg.status === 'streaming' &&
-                    !hasActiveToolCall(msg) &&
                     (
-                      (msg.toolCalls.length > 0 && (msg.streamPhase === 'analyzing' || msg.streamPhase === 'thinking')) ||
+                      (msg.toolCalls.length > 0 && msg.streamPhase === 'analyzing') ||
+                      (msg.streamPhase === 'thinking' && !showThinkingSetting) ||
                       (!msg.content && msg.toolCalls.length === 0 && !msg.thinkingText)
                     )
                   "
@@ -2474,7 +2622,7 @@ onBeforeUnmount(() => {
                 >
                   <span class="inline-flex items-center gap-2">
                     <Loader2 class="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ll-marker)]" />
-                    <span v-if="msg.toolCalls.length > 0 && msg.streamPhase === 'thinking'">
+                    <span v-if="msg.streamPhase === 'thinking'">
                       正在深度思考…
                     </span>
                     <span v-else-if="msg.toolCalls.length > 0">

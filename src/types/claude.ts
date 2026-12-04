@@ -239,6 +239,7 @@ export interface ClaudeToolCallRecord {
   backupPath?: string
   auditId?: string
   textOffset?: number
+  thinkingOffset?: number
   uiAction?: ClaudeToolUIAction
   startedAt: string
   finishedAt?: string
@@ -298,7 +299,6 @@ export interface ClaudeMessageDTO {
   // Ephemeral client-side streaming state (not persisted)
   streamPhase?: ClaudeStreamPhase
   streamPhaseStartedAt?: number
-  liveThinkingText?: string
 }
 
 export interface ClaudeSessionSummaryDTO {
@@ -423,6 +423,7 @@ export interface ClaudeSseToolStart {
   summary: string
   command?: string
   textOffset?: number
+  thinkingOffset?: number
 }
 
 export interface ClaudeSseToolChunk {

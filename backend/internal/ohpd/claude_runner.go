@@ -33,12 +33,13 @@ const (
 // POST /api/v1/mcp via ephemeral X-OHP-Run-Token) back to the active SSE chat
 // stream so tool cards, PiP terminal streaming, and Diff approvals work 1:1.
 type claudeRunBinding struct {
-	runID          string
-	sessionID      string
-	assistantMsgID string
-	interactive    bool
-	emitSSE        func(event string, payload any)
-	textOffsetFn   func() int
+	runID            string
+	sessionID        string
+	assistantMsgID   string
+	interactive      bool
+	emitSSE          func(event string, payload any)
+	textOffsetFn     func() int
+	thinkingOffsetFn func() int
 
 	mu        sync.Mutex
 	toolCalls []protocol.ClaudeToolCallRecord
@@ -49,6 +50,13 @@ func (b *claudeRunBinding) currentTextOffset() int {
 		return 0
 	}
 	return b.textOffsetFn()
+}
+
+func (b *claudeRunBinding) currentThinkingOffset() int {
+	if b == nil || b.thinkingOffsetFn == nil {
+		return 0
+	}
+	return b.thinkingOffsetFn()
 }
 
 func (b *claudeRunBinding) emit(event string, payload any) {

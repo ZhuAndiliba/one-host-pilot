@@ -176,17 +176,19 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				cmdPreview = strings.TrimSpace(rawCmd)
 			}
 			textOffset := binding.currentTextOffset()
+			thinkingOffset := binding.currentThinkingOffset()
 
 			binding.emit("tool_start", map[string]any{
-				"toolCallId":    tcID,
-				"toolName":      toolName,
-				"category":      cat,
-				"executionMode": execMode,
-				"hostId":        hostID,
-				"hostName":      hostName,
-				"summary":       fmt.Sprintf("正在执行 %s", toolName),
-				"command":       cmdPreview,
-				"textOffset":    textOffset,
+				"toolCallId":     tcID,
+				"toolName":       toolName,
+				"category":       cat,
+				"executionMode":  execMode,
+				"hostId":         hostID,
+				"hostName":       hostName,
+				"summary":        fmt.Sprintf("正在执行 %s", toolName),
+				"command":        cmdPreview,
+				"textOffset":     textOffset,
+				"thinkingOffset": thinkingOffset,
 			})
 
 			res = s.executeClaudeTool(r.Context(), toolName, params.Arguments, ClaudeToolExecContext{
@@ -247,9 +249,10 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				DiffBefore:    res.DiffBefore,
 				DiffAfter:     res.DiffAfter,
 				BackupPath:    res.BackupPath,
-				AuditID:       res.AuditID,
-				TextOffset:    textOffset,
-				UIAction:      res.UIAction,
+				AuditID:        res.AuditID,
+				TextOffset:     textOffset,
+				ThinkingOffset: &thinkingOffset,
+				UIAction:       res.UIAction,
 				StartedAt:     startedAt.Format(time.RFC3339),
 				FinishedAt:    finishedAt.Format(time.RFC3339),
 			}

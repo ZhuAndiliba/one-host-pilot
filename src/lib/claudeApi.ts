@@ -239,6 +239,12 @@ export function normalizeToolCall(
       typeof raw?.textOffset === 'number' && Number.isFinite(raw.textOffset) && raw.textOffset >= 0
         ? Math.floor(raw.textOffset)
         : undefined,
+    thinkingOffset:
+      typeof raw?.thinkingOffset === 'number' &&
+      Number.isFinite(raw.thinkingOffset) &&
+      raw.thinkingOffset >= 0
+        ? Math.floor(raw.thinkingOffset)
+        : undefined,
     uiAction: normalizeToolUIAction(raw?.uiAction),
     startedAt: typeof raw?.startedAt === 'string' ? raw.startedAt : new Date().toISOString(),
     finishedAt: typeof raw?.finishedAt === 'string' && raw.finishedAt ? raw.finishedAt : undefined,

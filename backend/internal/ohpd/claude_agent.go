@@ -198,6 +198,7 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 
 	var (
 		textBufMu         sync.Mutex
+		thinkingBufMu     sync.Mutex
 		thinkingBuf       strings.Builder
 		textBuf           strings.Builder
 		totalInTok        int64
@@ -231,6 +232,11 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 					textBufMu.Lock()
 					defer textBufMu.Unlock()
 					return utf16CodeUnitLen(textBuf.String())
+				},
+				thinkingOffsetFn: func() int {
+					thinkingBufMu.Lock()
+					defer thinkingBufMu.Unlock()
+					return utf16CodeUnitLen(thinkingBuf.String())
 				},
 			}
 			s.registerClaudeRunBinding(runToken, binding)
@@ -266,12 +272,17 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 						return
 					}
 					curToolCount := len(binding.snapshotToolCalls())
-					if curToolCount > lastThinkingToolCount && thinkingBuf.Len() > 0 && !strings.HasSuffix(thinkingBuf.String(), "\n") {
+					thinkingBufMu.Lock()
+					needSep := curToolCount > lastThinkingToolCount && thinkingBuf.Len() > 0 && !strings.HasSuffix(thinkingBuf.String(), "\n")
+					if needSep {
 						thinkingBuf.WriteString("\n\n")
-						emitSSE("thinking_delta", map[string]any{"delta": "\n\n"})
 					}
 					lastThinkingToolCount = curToolCount
 					thinkingBuf.WriteString(delta)
+					thinkingBufMu.Unlock()
+					if needSep {
+						emitSSE("thinking_delta", map[string]any{"delta": "\n\n"})
+					}
 					emitSSE("thinking_delta", map[string]any{"delta": delta})
 				},
 				OnTextDelta: func(delta string) {
@@ -457,17 +468,19 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 				}
 
 				textOffset := utf16CodeUnitLen(textBuf.String())
+				thinkingOffset := utf16CodeUnitLen(thinkingBuf.String())
 
 				emitSSE("tool_start", map[string]any{
-					"toolCallId":    tu.ID,
-					"toolName":      tu.Name,
-					"category":      cat,
-					"executionMode": execMode,
-					"hostId":        hostID,
-					"hostName":      hostName,
-					"summary":       fmt.Sprintf("正在执行 %s", tu.Name),
-					"command":       cmdPreview,
-					"textOffset":    textOffset,
+					"toolCallId":     tu.ID,
+					"toolName":       tu.Name,
+					"category":       cat,
+					"executionMode":  execMode,
+					"hostId":         hostID,
+					"hostName":       hostName,
+					"summary":        fmt.Sprintf("正在执行 %s", tu.Name),
+					"command":        cmdPreview,
+					"textOffset":     textOffset,
+					"thinkingOffset": thinkingOffset,
 				})
 
 				execRes := s.executeClaudeTool(agentCtx, tu.Name, tu.Input, ClaudeToolExecContext{
@@ -525,9 +538,10 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 					DiffBefore:    execRes.DiffBefore,
 					DiffAfter:     execRes.DiffAfter,
 					BackupPath:    execRes.BackupPath,
-					AuditID:       execRes.AuditID,
-					TextOffset:    textOffset,
-					UIAction:      execRes.UIAction,
+					AuditID:        execRes.AuditID,
+					TextOffset:     textOffset,
+					ThinkingOffset: &thinkingOffset,
+					UIAction:       execRes.UIAction,
 					StartedAt:     startedAt.Format(time.RFC3339),
 					FinishedAt:    finishedAt.Format(time.RFC3339),
 				}

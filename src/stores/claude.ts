@@ -1135,7 +1135,6 @@ async function sendMessage(
     createdAt: ts,
     streamPhase: 'connecting',
     streamPhaseStartedAt: Date.now(),
-    liveThinkingText: '',
   }
 
   mutateSessionDetail(targetSessionId, (detail) => ({
@@ -1160,6 +1159,93 @@ async function sendMessage(
       ...detail,
       messages: detail.messages.map((m) => (m.id === assistantMsgId ? updater(m) : m)),
     }))
+  }
+
+  // Smooth 60fps adaptive streaming buffer: coalesces multi-delta network bursts
+  // into fluid per-frame updates instead of synchronous Vue re-render spikes.
+  let pendingThinking = ''
+  let pendingText = ''
+  let streamDrainHandle: number | ReturnType<typeof setTimeout> | null = null
+  let streamDrainUsesRaf = false
+
+  const cancelStreamDrain = () => {
+    if (streamDrainHandle === null) return
+    if (streamDrainUsesRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamDrainHandle as number)
+    } else {
+      clearTimeout(streamDrainHandle as ReturnType<typeof setTimeout>)
+    }
+    streamDrainHandle = null
+  }
+
+  const takeSmoothSlice = (buf: string, flushAll: boolean): [string, string] => {
+    if (flushAll || buf.length <= 24) return [buf, '']
+    let step = Math.max(18, Math.ceil(buf.length / 4))
+    if (step < buf.length) {
+      const code = buf.charCodeAt(step - 1)
+      // Avoid splitting a UTF-16 surrogate pair (e.g. emoji) across frames.
+      if (code >= 0xd800 && code <= 0xdbff) {
+        step += 1
+      }
+    }
+    return [buf.slice(0, step), buf.slice(step)]
+  }
+
+  const drainStreamBuffers = (flushAll: boolean) => {
+    if (!pendingThinking && !pendingText) return
+
+    let thinkChunk = ''
+    let textChunk = ''
+    if (flushAll) {
+      thinkChunk = pendingThinking
+      textChunk = pendingText
+      pendingThinking = ''
+      pendingText = ''
+    } else if (pendingThinking) {
+      ;[thinkChunk, pendingThinking] = takeSmoothSlice(pendingThinking, false)
+    } else if (pendingText) {
+      ;[textChunk, pendingText] = takeSmoothSlice(pendingText, false)
+    }
+
+    if (thinkChunk || textChunk) {
+      updateAssistant((m) => {
+        const nextPhase: ClaudeMessageDTO['streamPhase'] = textChunk ? 'answering' : 'thinking'
+        return {
+          ...m,
+          thinkingText: thinkChunk ? (m.thinkingText ?? '') + thinkChunk : m.thinkingText,
+          content: textChunk ? m.content + textChunk : m.content,
+          streamPhase: nextPhase,
+          streamPhaseStartedAt:
+            m.streamPhase === nextPhase ? (m.streamPhaseStartedAt ?? Date.now()) : Date.now(),
+        }
+      })
+    }
+
+    if (!flushAll && (pendingThinking || pendingText)) {
+      scheduleStreamDrain()
+    }
+  }
+
+  const scheduleStreamDrain = () => {
+    if (streamDrainHandle !== null) return
+    if (typeof requestAnimationFrame === 'function') {
+      streamDrainUsesRaf = true
+      streamDrainHandle = requestAnimationFrame(() => {
+        streamDrainHandle = null
+        drainStreamBuffers(false)
+      })
+    } else {
+      streamDrainUsesRaf = false
+      streamDrainHandle = setTimeout(() => {
+        streamDrainHandle = null
+        drainStreamBuffers(false)
+      }, 16)
+    }
+  }
+
+  const flushStreamBuffersNow = () => {
+    cancelStreamDrain()
+    drainStreamBuffers(true)
   }
 
   const handleEvent = (ev: ClaudeSseEvent) => {
@@ -1198,31 +1284,23 @@ async function sendMessage(
 
       case 'thinking_delta': {
         if (!ev.data.delta) break
-        updateAssistant((m) => ({
-          ...m,
-          thinkingText: (m.thinkingText ?? '') + ev.data.delta,
-          liveThinkingText: (m.liveThinkingText ?? '') + ev.data.delta,
-          streamPhase: 'thinking',
-          streamPhaseStartedAt:
-            m.streamPhase === 'thinking' ? (m.streamPhaseStartedAt ?? Date.now()) : Date.now(),
-        }))
+        if (pendingText) {
+          flushStreamBuffersNow()
+        }
+        pendingThinking += ev.data.delta
+        scheduleStreamDrain()
         break
       }
 
       case 'text_delta': {
         if (!ev.data.delta) break
-        updateAssistant((m) => ({
-          ...m,
-          content: m.content + ev.data.delta,
-          liveThinkingText: '',
-          streamPhase: 'answering',
-          streamPhaseStartedAt:
-            m.streamPhase === 'answering' ? (m.streamPhaseStartedAt ?? Date.now()) : Date.now(),
-        }))
+        pendingText += ev.data.delta
+        scheduleStreamDrain()
         break
       }
 
       case 'tool_start': {
+        flushStreamBuffersNow()
         updateAssistant((m) => {
           const resolvedOffset =
             typeof ev.data.textOffset === 'number' &&
@@ -1230,6 +1308,12 @@ async function sendMessage(
             ev.data.textOffset >= 0
               ? Math.floor(ev.data.textOffset)
               : m.content.length
+          const resolvedThinkingOffset =
+            typeof ev.data.thinkingOffset === 'number' &&
+            Number.isFinite(ev.data.thinkingOffset) &&
+            ev.data.thinkingOffset >= 0
+              ? Math.floor(ev.data.thinkingOffset)
+              : (m.thinkingText ?? '').length
           const tc: ClaudeToolCallRecord = {
             id: ev.data.toolCallId,
             toolName: ev.data.toolName,
@@ -1242,12 +1326,12 @@ async function sendMessage(
             status: 'running',
             output: '',
             textOffset: resolvedOffset,
+            thinkingOffset: resolvedThinkingOffset,
             startedAt: nowIso(),
           }
           const exists = m.toolCalls.some((item) => item.id === tc.id)
           return {
             ...m,
-            liveThinkingText: '',
             streamPhase: 'tool',
             streamPhaseStartedAt:
               m.streamPhase === 'tool' ? (m.streamPhaseStartedAt ?? Date.now()) : Date.now(),
@@ -1259,6 +1343,7 @@ async function sendMessage(
                         ...tc,
                         executionMode: tc.executionMode ?? item.executionMode,
                         textOffset: item.textOffset ?? tc.textOffset,
+                        thinkingOffset: item.thinkingOffset ?? tc.thinkingOffset,
                       }
                     : item,
                 )
@@ -1384,6 +1469,7 @@ async function sendMessage(
       }
 
       case 'tool_done': {
+        flushStreamBuffersNow()
         const tc = ev.data.toolCall
         updateAssistant((m) => {
           const exists = m.toolCalls.some((item) => item.id === tc.id)
@@ -1394,6 +1480,7 @@ async function sendMessage(
                       ...tc,
                       executionMode: tc.executionMode ?? item.executionMode,
                       textOffset: tc.textOffset ?? item.textOffset,
+                      thinkingOffset: tc.thinkingOffset ?? item.thinkingOffset,
                     }
                   : item,
               )
@@ -1404,7 +1491,6 @@ async function sendMessage(
           return {
             ...m,
             toolCalls: nextToolCalls,
-            liveThinkingText: hasActiveTool ? (m.liveThinkingText ?? '') : '',
             streamPhase: hasActiveTool ? 'tool' : 'analyzing',
             streamPhaseStartedAt: hasActiveTool
               ? (m.streamPhaseStartedAt ?? Date.now())
@@ -1447,6 +1533,7 @@ async function sendMessage(
       }
 
       case 'done': {
+        flushStreamBuffersNow()
         finalAssistantMessage = ev.data.message
         mutateSessionDetail(targetSessionId, (detail) => ({
           ...detail,
@@ -1461,13 +1548,13 @@ async function sendMessage(
       }
 
       case 'error': {
+        flushStreamBuffersNow()
         updateAssistant((m) => ({
           ...m,
           status: 'error',
           errorMessage: ev.data.message || '执行过程中发生错误',
           streamPhase: undefined,
           streamPhaseStartedAt: undefined,
-          liveThinkingText: '',
         }))
         pipActiveCommand.value = ''
         pipActiveToolCallId.value = ''
@@ -1516,6 +1603,7 @@ async function sendMessage(
       }))
     }
   } finally {
+    flushStreamBuffersNow()
     activeAbortController = null
     isResponding.value = false
     streamingSessionId.value = null

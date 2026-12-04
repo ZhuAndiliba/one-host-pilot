@@ -1479,9 +1479,10 @@ type ClaudeToolCallRecord struct {
 	DiffBefore    string              `json:"diffBefore,omitempty"`
 	DiffAfter     string              `json:"diffAfter,omitempty"`
 	BackupPath    string              `json:"backupPath,omitempty"`
-	AuditID       string              `json:"auditId,omitempty"`
-	TextOffset    int                 `json:"textOffset,omitempty"`
-	UIAction      *ClaudeToolUIAction `json:"uiAction,omitempty"`
+	AuditID        string              `json:"auditId,omitempty"`
+	TextOffset     int                 `json:"textOffset,omitempty"`
+	ThinkingOffset *int                `json:"thinkingOffset,omitempty"`
+	UIAction       *ClaudeToolUIAction `json:"uiAction,omitempty"`
 	StartedAt     string              `json:"startedAt"`
 	FinishedAt    string              `json:"finishedAt,omitempty"`
 }
