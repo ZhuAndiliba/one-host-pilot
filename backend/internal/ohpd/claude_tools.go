@@ -113,6 +113,8 @@ var (
 	claudeProtectedSecretFragments = []string{
 		"/etc/ohp",
 		"ohp_ed25519",
+		"id_ed25519",
+		"id_rsa",
 		"docker.env",
 		"probe.env",
 		"ohpd.env",
@@ -120,6 +122,7 @@ var (
 		"/.ssh/",
 		"authorized_keys",
 		"/etc/shadow",
+		"/etc/gshadow",
 		"/www/server/panel/config/api.json",
 		"api.json",
 		".env",
@@ -127,17 +130,42 @@ var (
 		".pem",
 	}
 
-	// Safe read-only roots allowed for file-reading commands (cat/head/tail/grep) in ssh_readonly_inspect.
+	// Safe read-only roots allowed for file-reading commands (cat/head/tail/grep/awk/sed)
+	// in ssh_readonly_inspect (always combined with checkSecretPathViolation denylist).
 	claudeReadOnlyAllowedRoots = []string{
 		"/var/log",
 		"/proc",
 		"/sys",
+		"/tmp",
+		"/run",
+		"/opt",
+		"/srv",
+		"/home",
+		"/www",
+		"/usr/local",
 		"/etc/nginx",
 		"/etc/systemd",
+		"/etc/caddy",
+		"/etc/docker",
+		"/etc/fail2ban",
+		"/etc/ufw",
+		"/etc/ssh/sshd_config",
+		"/etc/ssh/sshd_config.d",
+		"/etc/sysctl.conf",
+		"/etc/sysctl.d",
+		"/etc/cron.d",
+		"/etc/crontab",
+		"/etc/logrotate.d",
+		"/etc/logrotate.conf",
+		"/etc/fstab",
+		"/etc/resolv.conf",
 		"/etc/hosts",
+		"/etc/hostname",
 		"/etc/os-release",
-		"/tmp",
-		"/www/wwwlogs",
+		"/etc/apt",
+		"/etc/netplan",
+		"/etc/security/limits.conf",
+		"/etc/security/limits.d",
 	}
 
 	claudeDangerousDebugPatterns = []*regexp.Regexp{
@@ -620,9 +648,14 @@ func validateDebugShellCommand(command string) string {
 var (
 	claudeReadOnlySimpleBins = map[string]bool{
 		"df": true, "du": true, "ls": true, "stat": true, "file": true,
-		"wc": true, "uniq": true, "cut": true, "tr": true,
-		"uptime": true, "free": true, "vmstat": true, "iostat": true,
-		"ps": true, "ss": true, "uname": true, "hostname": true, "date": true, "whoami": true, "id": true,
+		"wc": true, "uniq": true, "cut": true, "tr": true, "nl": true, "column": true, "paste": true,
+		"echo": true, "printf": true, "realpath": true, "readlink": true, "basename": true, "dirname": true,
+		"uptime": true, "free": true, "vmstat": true, "iostat": true, "mpstat": true, "pidstat": true, "sar": true,
+		"ps": true, "ss": true, "netstat": true, "lsof": true, "lsblk": true, "lscpu": true, "lsusb": true, "lspci": true, "lsmod": true,
+		"blkid": true, "mount": true, "findmnt": true, "swapon": true, "dmesg": true, "sensors": true, "ethtool": true,
+		"dig": true, "nslookup": true, "host": true, "whois": true, "traceroute": true, "tracepath": true, "route": true, "arp": true,
+		"uname": true, "hostname": true, "hostnamectl": true, "timedatectl": true, "date": true, "nproc": true, "arch": true,
+		"whoami": true, "id": true, "w": true, "who": true, "last": true, "lastb": true, "getent": true, "ipcs": true, "locale": true, "lsb_release": true,
 	}
 
 	claudeReadOnlySafePathRe = regexp.MustCompile(`^/[a-zA-Z0-9._/@+-]+$`)
@@ -756,10 +789,158 @@ func resolveAllowedBinaryName(raw string) (string, bool) {
 	return bin, true
 }
 
-// findForbiddenShellOperator scans a raw command string respecting POSIX single
-// and double quotes. Shell redirection, chaining, subshells, and backgrounding
-// are rejected outside quotes; command substitution ($(...) and backticks) is
-// additionally rejected inside double quotes.
+// stripSafeStderrRedirects strips exact harmless stderr redirections (`2>/dev/null`,
+// `2> /dev/null`, `2>&1`) outside quotes so read-only commands like
+// `find /var/log -size +20M 2>/dev/null` or `nginx -t 2>&1` pass cleanly while
+// ALL other file redirections remain strictly blocked.
+func stripSafeStderrRedirects(cmd string) string {
+	var out strings.Builder
+	out.Grow(len(cmd))
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			}
+			out.WriteByte(ch)
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(cmd) {
+				out.WriteByte(ch)
+				i++
+				out.WriteByte(cmd[i])
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '\\' && i+1 < len(cmd) {
+			out.WriteByte(ch)
+			i++
+			out.WriteByte(cmd[i])
+			continue
+		}
+		if ch == '\'' {
+			inSingle = true
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '"' {
+			inDouble = true
+			out.WriteByte(ch)
+			continue
+		}
+		// Match `2>&1` or `2>/dev/null` or `2> /dev/null` only at token boundary.
+		if ch == '2' && i+1 < len(cmd) && cmd[i+1] == '>' && (i == 0 || cmd[i-1] == ' ' || cmd[i-1] == '\t' || cmd[i-1] == '|' || cmd[i-1] == ';' || cmd[i-1] == '&') {
+			rest := cmd[i+2:]
+			if strings.HasPrefix(rest, "&1") && (len(rest) == 2 || rest[2] == ' ' || rest[2] == '\t' || rest[2] == '|' || rest[2] == ';' || rest[2] == '&') {
+				out.WriteByte(' ')
+				i += 3
+				continue
+			}
+			trimmedRest := strings.TrimLeft(rest, " \t")
+			spaces := len(rest) - len(trimmedRest)
+			if strings.HasPrefix(trimmedRest, "/dev/null") && (len(trimmedRest) == len("/dev/null") || trimmedRest[len("/dev/null")] == ' ' || trimmedRest[len("/dev/null")] == '\t' || trimmedRest[len("/dev/null")] == '|' || trimmedRest[len("/dev/null")] == ';' || trimmedRest[len("/dev/null")] == '&') {
+				out.WriteByte(' ')
+				i += 1 + spaces + len("/dev/null")
+				continue
+			}
+		}
+		out.WriteByte(ch)
+	}
+	return out.String()
+}
+
+// splitChainedClausesRespectingQuotes splits a command on unquoted `;` and `&&`
+// so chained read-only commands (e.g. `uptime && free -h && df -h`) are validated
+// clause-by-clause through the full read-only allowlist.
+func splitChainedClausesRespectingQuotes(cmd string) ([]string, error) {
+	var clauses []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			}
+			cur.WriteByte(ch)
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(cmd) {
+				cur.WriteByte(ch)
+				i++
+				cur.WriteByte(cmd[i])
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '\\' && i+1 < len(cmd) {
+			cur.WriteByte(ch)
+			i++
+			cur.WriteByte(cmd[i])
+			continue
+		}
+		if ch == '\'' {
+			inSingle = true
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '"' {
+			inDouble = true
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == ';' {
+			seg := strings.TrimSpace(cur.String())
+			if seg != "" {
+				clauses = append(clauses, seg)
+			}
+			cur.Reset()
+			continue
+		}
+		if ch == '&' && i+1 < len(cmd) && cmd[i+1] == '&' {
+			seg := strings.TrimSpace(cur.String())
+			if seg == "" {
+				return nil, errors.New("命令包含空 && 子句")
+			}
+			clauses = append(clauses, seg)
+			cur.Reset()
+			i++
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	if inSingle || inDouble {
+		return nil, errors.New("命令存在未闭合的引号")
+	}
+	if last := strings.TrimSpace(cur.String()); last != "" {
+		clauses = append(clauses, last)
+	}
+	if len(clauses) == 0 {
+		return nil, errors.New("命令为空")
+	}
+	return clauses, nil
+}
+
+// findForbiddenShellOperator scans a raw command string (after stripping safe
+// `2>/dev/null` / `2>&1` redirects) respecting POSIX single and double quotes.
+// Shell file redirection, subshells, backgrounding (`&`), `||`, and command
+// substitution are rejected outside quotes; `$(` and backticks are also rejected
+// inside double quotes. Chaining via `;` and `&&` is allowed ONLY so each clause
+// is independently validated against the read-only allowlist.
 func findForbiddenShellOperator(cmd string) string {
 	inSingle := false
 	inDouble := false
@@ -806,9 +987,11 @@ func findForbiddenShellOperator(cmd string) string {
 			return ">"
 		case '`':
 			return "`"
-		case ';':
-			return ";"
 		case '&':
+			if i+1 < len(cmd) && cmd[i+1] == '&' {
+				i++ // allow `&&` chaining; each clause is validated independently
+				continue
+			}
 			return "&"
 		case '(':
 			return "("
@@ -942,28 +1125,42 @@ func validateReadOnlyInspectCommand(command string) string {
 	if cmd == "" {
 		return "只读排查命令不能为空"
 	}
-	if len(cmd) > 1024 {
-		return "只读排查命令超过 1024 字节上限"
+	if len(cmd) > 2048 {
+		return "只读排查命令超过 2048 字节上限"
 	}
 	if strings.ContainsAny(cmd, "\r\n\x00") {
 		return "只读排查命令禁止包含换行或控制字符"
-	}
-	// Reject write redirection, subshell, command substitution, chaining, or backgrounding
-	// in shell context (respecting single quotes and blocking $( / ` inside double quotes).
-	if forbidden := findForbiddenShellOperator(cmd); forbidden != "" {
-		return fmt.Sprintf("只读命令拦截：禁止包含写重定向、子 Shell 或链式符号 %q（仅允许单命令或安全管道 |）。", forbidden)
 	}
 	// Unconditional sensitive secret path denylist across the raw command string.
 	if msg := checkSecretPathViolation(cmd); msg != "" {
 		return msg
 	}
+	// Strip only harmless `2>/dev/null` and `2>&1` redirects before operator & pipeline checks.
+	sanitized := stripSafeStderrRedirects(cmd)
+	// Reject write redirection, subshell, command substitution, backgrounding, or `||`
+	// in shell context (respecting single quotes and blocking $( / ` inside double quotes).
+	if forbidden := findForbiddenShellOperator(sanitized); forbidden != "" {
+		return fmt.Sprintf("只读命令拦截：禁止包含写重定向、子 Shell 或危险控制符 %q（仅允许只读命令、安全管道 |、&& / ; 串联与 2>/dev/null）。", forbidden)
+	}
 
-	segments, err := splitPipelineRespectingQuotes(cmd)
+	clauses, err := splitChainedClausesRespectingQuotes(sanitized)
 	if err != nil {
 		return "只读命令语法拒绝：" + err.Error()
 	}
-	if len(segments) > 8 {
-		return "只读命令管道段数超过上限（最多 8 段）"
+	if len(clauses) > 6 {
+		return "只读命令串联子句数超过上限（最多 6 条）"
+	}
+
+	var segments []string
+	for _, clause := range clauses {
+		segs, serr := splitPipelineRespectingQuotes(clause)
+		if serr != nil {
+			return "只读命令语法拒绝：" + serr.Error()
+		}
+		segments = append(segments, segs...)
+	}
+	if len(segments) > 12 {
+		return "只读命令总管道段数超过上限（最多 12 段）"
 	}
 
 	for _, seg := range segments {
@@ -1210,6 +1407,156 @@ func validateReadOnlyInspectCommand(command string) string {
 				default:
 					return fmt.Sprintf("只读命令拒绝：nginx 禁止参数 %q。", a)
 				}
+			}
+
+		case "sed":
+			hasExpr := false
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				la := strings.ToLower(a)
+				switch {
+				case a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(la, "--in-place="):
+					return "只读命令拒绝：sed 禁止使用 -i/--in-place 原地修改文件。"
+				case a == "-f" || a == "--file" || strings.HasPrefix(la, "--file="):
+					return "只读命令拒绝：sed 禁止使用 -f/--file 加载外部脚本。"
+				case a == "-e" || a == "--expression":
+					if i+1 >= len(args) {
+						return "只读命令拒绝：sed -e 缺少表达式。"
+					}
+					i++
+					hasExpr = true
+					expr := strings.ToLower(args[i])
+					if strings.Contains(expr, "w ") || strings.Contains(expr, "w/") || strings.HasSuffix(expr, "e") || strings.Contains(expr, ";e") {
+						return "只读命令拒绝：sed 禁止使用写文件或执行命令指令。"
+					}
+					continue
+				case strings.HasPrefix(a, "-"):
+					continue
+				}
+				if !hasExpr {
+					hasExpr = true
+					expr := strings.ToLower(a)
+					if strings.Contains(expr, "w ") || strings.Contains(expr, "w/") || strings.HasSuffix(expr, "e") || strings.Contains(expr, ";e") {
+						return "只读命令拒绝：sed 禁止使用写文件或执行命令指令。"
+					}
+					continue
+				}
+				if !isAllowedReadOnlyFilePath(a) {
+					return fmt.Sprintf("只读命令拒绝：sed 仅允许读取安全只读目录文件，拒绝 %q。", a)
+				}
+			}
+
+		case "ping", "ping6":
+			hasCount := false
+			for _, a := range args {
+				if a == "-c" || (strings.HasPrefix(a, "-c") && len(a) > 2) {
+					hasCount = true
+					break
+				}
+			}
+			if !hasCount {
+				return "只读命令拒绝：ping 必须携带 -c 次数上限（如 ping -c 3），防止无限阻塞。"
+			}
+
+		case "iotop":
+			hasBatch := false
+			for _, a := range args {
+				if a == "-b" || a == "--batch" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'b')) {
+					hasBatch = true
+					break
+				}
+			}
+			if !hasBatch {
+				return "只读命令拒绝：iotop 必须携带 -b 批处理参数，防止交互阻塞。"
+			}
+
+		case "mtr":
+			hasReport := false
+			for _, a := range args {
+				if a == "-r" || a == "--report" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'r')) {
+					hasReport = true
+					break
+				}
+			}
+			if !hasReport {
+				return "只读命令拒绝：mtr 必须携带 -r/--report 非交互参数。"
+			}
+
+		case "crontab":
+			hasList := false
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				switch a {
+				case "-l":
+					hasList = true
+				case "-u":
+					i++ // allow viewing specific user's crontab
+				default:
+					return fmt.Sprintf("只读命令拒绝：crontab 仅允许 -l 只读查看，拒绝 %q。", a)
+				}
+			}
+			if !hasList {
+				return "只读命令拒绝：crontab 仅允许 -l 只读查看。"
+			}
+
+		case "openssl":
+			if len(args) == 0 {
+				return "只读命令拒绝：openssl 缺少只读子命令。"
+			}
+			switch strings.ToLower(args[0]) {
+			case "x509", "s_client", "version", "ciphers", "verify":
+				for _, a := range args[1:] {
+					if a == "-out" || a == "-keyout" || strings.HasPrefix(a, "-out=") {
+						return "只读命令拒绝：openssl 禁止写入输出文件。"
+					}
+				}
+			default:
+				return fmt.Sprintf("只读命令拒绝：openssl 仅允许 x509/s_client/version/ciphers/verify 只读排查，拒绝 %q。", args[0])
+			}
+
+		case "sysctl":
+			for _, a := range args {
+				la := strings.ToLower(a)
+				if la == "-w" || la == "--write" || la == "-p" || la == "--load" || la == "--system" || strings.Contains(a, "=") {
+					return fmt.Sprintf("只读命令拒绝：sysctl 仅允许只读查询，拒绝修改参数 %q。", a)
+				}
+			}
+
+		case "fail2ban-client":
+			if len(args) == 0 {
+				return "只读命令拒绝：fail2ban-client 缺少只读子命令。"
+			}
+			switch strings.ToLower(args[0]) {
+			case "status", "get", "version", "ping":
+			default:
+				return fmt.Sprintf("只读命令拒绝：fail2ban-client 仅允许 status/get/version/ping，拒绝 %q。", args[0])
+			}
+
+		case "dpkg":
+			if len(args) == 0 {
+				return "只读命令拒绝：dpkg 缺少只读查询参数。"
+			}
+			allowedDpkg := false
+			for _, a := range args {
+				switch a {
+				case "-l", "--list", "-s", "--status", "-L", "--listfiles", "-S", "--search", "--print-architecture":
+					allowedDpkg = true
+				case "-i", "--install", "-r", "--remove", "-P", "--purge", "--configure", "--unpack":
+					return fmt.Sprintf("只读命令拒绝：dpkg 禁止变更参数 %q。", a)
+				}
+			}
+			if !allowedDpkg {
+				return "只读命令拒绝：dpkg 仅允许 -l/-s/-L/-S 只读查询。"
+			}
+
+		case "apt", "apt-cache":
+			if len(args) == 0 {
+				return fmt.Sprintf("只读命令拒绝：%s 缺少只读子命令。", bin)
+			}
+			switch strings.ToLower(args[0]) {
+			case "list", "show", "policy", "search", "depends", "rdepends", "stats":
+			default:
+				return fmt.Sprintf("只读命令拒绝：%s 仅允许 list/show/policy/search 等只读子命令，拒绝 %q。", bin, args[0])
 			}
 
 		case "ufw":
@@ -2198,16 +2545,31 @@ func (s *Server) executeClaudeToolInner(
 		}
 		_ = json.Unmarshal(rawArgs, &a)
 		cmd := strings.TrimSpace(a.Command)
-		if reason := validateReadOnlyInspectCommand(cmd); reason != "" {
-			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("只读白名单拦截命令（%s）：%s", truncateString(cmd, 120), reason), false)
+		// On full_access hosts (when global write kill switch is OFF), honor the admin's
+		// explicit full authorization and enforce the kernel hard guardrails instead of
+		// the narrow read-only whitelist; keep strict read-only whitelist on read_only /
+		// confirm_write hosts or whenever global kill switch is active.
+		useFullAccessGuard := policy.PermissionTier == "full_access" && !cfg.GlobalWriteKillSwitch
+		var blockReason string
+		if useFullAccessGuard {
+			blockReason = validateDebugShellCommand(cmd)
+		} else {
+			blockReason = validateReadOnlyInspectCommand(cmd)
+		}
+		if blockReason != "" {
+			label := "只读白名单拦截"
+			if useFullAccessGuard {
+				label = "内核硬护栏拦截"
+			}
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("%s命令（%s）：%s", label, truncateString(cmd, 120), blockReason), false)
 			return ClaudeToolExecResult{
 				Status:   "blocked",
 				Category: spec.Category,
 				HostID:   hostID,
 				HostName: hostName,
-				Summary:  "ssh_readonly_inspect（只读白名单拦截）",
+				Summary:  fmt.Sprintf("ssh_readonly_inspect（%s）", label),
 				Command:  cmd,
-				Output:   reason,
+				Output:   blockReason,
 				AuditID:  aid,
 				IsError:  true,
 			}

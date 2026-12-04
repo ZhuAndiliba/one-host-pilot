@@ -951,6 +951,20 @@ func TestValidateReadOnlyInspectCommandAndStreamingTools(t *testing.T) {
 		"top -b -n 5 -d 2 -o %CPU | awk '/^top -/{n=0} /^%Cpu/{print} /^ *PID /{n=1;next} n>0 && n<7{print;n++}'",
 		"ps aux | awk '$3+0 > 5.0 || $4+0 >= 10.0 {print $1,$2,$3,$11}' | head -n 10",
 		"grep -E 'error|warn' /var/log/syslog | head -n 20",
+		"uptime && free -h && df -h",
+		"echo '=== CPU ==='; mpstat 1 1",
+		"find /var/log -type f -size +10M 2>/dev/null | head -n 10",
+		"nginx -t 2>&1",
+		"lsof -i :80 2>/dev/null | head -n 10",
+		"sed -n '1,20p' /etc/ssh/sshd_config",
+		"cat /etc/fail2ban/jail.local",
+		"cat /opt/one-host-pilot/docker-compose.yml",
+		"crontab -l",
+		"fail2ban-client status",
+		"openssl x509 -noout -dates -in /etc/nginx/cert.crt",
+		"ping -c 2 127.0.0.1",
+		"sysctl net.ipv4.ip_forward",
+		"dpkg -l | head -n 20",
 		"ufw status verbose",
 		"nginx -t",
 	}
@@ -988,8 +1002,16 @@ func TestValidateReadOnlyInspectCommandAndStreamingTools(t *testing.T) {
 		"echo \"$(id)\"",
 		"echo `id`",
 		"df -h > /tmp/out",
-		"df -h; id",
-		"df -h && id",
+		"df -h; rm -rf /tmp/x",
+		"df -h && touch /tmp/x",
+		"sed -i 's/a/b/' /tmp/test",
+		"crontab -r",
+		"sysctl -w net.ipv4.ip_forward=1",
+		"fail2ban-client set sshd banip 1.2.3.4",
+		"ping 127.0.0.1",
+		"cat /opt/app/.env",
+		"cat /home/user/.ssh/id_rsa",
+		"cat /etc/gshadow",
 		"sort -o /tmp/out /var/log/syslog",
 	}
 	for _, cmd := range rejected {
@@ -1058,6 +1080,30 @@ func TestValidateReadOnlyInspectCommandAndStreamingTools(t *testing.T) {
 	}
 	if r := srv.executeClaudeTool(context.Background(), "ssh_readonly_inspect", json.RawMessage(`{"hostId":"host-ro-off","command":"df -h"}`), ClaudeToolExecContext{}); r.Status != "blocked" {
 		t.Fatalf("expected disconnected host blocked on ssh_readonly_inspect, got %+v", r)
+	}
+
+	// Tiered relaxation: on full_access host (when kill switch is OFF), ssh_readonly_inspect uses
+	// kernel hard guardrails (allowing non-allowlisted diagnostic commands while STILL blocking secrets/destructive cmds);
+	// when global kill switch is ON, even full_access falls back to strict read-only allowlist!
+	ksOff := false
+	_ = doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{GlobalWriteKillSwitch: &ksOff}, nil)
+	_, _ = store.UpsertClaudeHostPolicy(context.Background(), ClaudeHostPolicyRecord{
+		HostID: "host-ro-1", PermissionTier: "full_access",
+	}, now)
+	if r := srv.executeClaudeTool(context.Background(), "ssh_readonly_inspect", json.RawMessage(`{"hostId":"host-ro-1","command":"python3 --version"}`), ClaudeToolExecContext{}); r.Status != "success" {
+		t.Fatalf("expected full_access host to allow non-whitelist command via kernel guardrails, got %+v", r)
+	}
+	if r := srv.executeClaudeTool(context.Background(), "ssh_readonly_inspect", json.RawMessage(`{"hostId":"host-ro-1","command":"cat /etc/ohp/docker.env"}`), ClaudeToolExecContext{}); r.Status != "blocked" {
+		t.Fatalf("full_access MUST still block secret paths, got %+v", r)
+	}
+	if r := srv.executeClaudeTool(context.Background(), "ssh_readonly_inspect", json.RawMessage(`{"hostId":"host-ro-1","command":"rm -rf /"}`), ClaudeToolExecContext{}); r.Status != "blocked" {
+		t.Fatalf("full_access MUST still block destructive rm -rf /, got %+v", r)
+	}
+	// Enable global kill switch -> full_access immediately drops back to strict read-only whitelist!
+	ksOn := true
+	_ = doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{GlobalWriteKillSwitch: &ksOn}, nil)
+	if r := srv.executeClaudeTool(context.Background(), "ssh_readonly_inspect", json.RawMessage(`{"hostId":"host-ro-1","command":"python3 --version"}`), ClaudeToolExecContext{}); r.Status != "blocked" {
+		t.Fatalf("when global kill switch is ON, full_access MUST fall back to strict read-only whitelist, got %+v", r)
 	}
 }
 
