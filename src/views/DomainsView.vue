@@ -25,6 +25,7 @@ import {
   formatTlsDaysLeft,
   getDnsProviderBadgeClass,
   getDomainDnsStatus,
+  getEndpointDnsStatusMeta,
   getEndpointHealthMeta,
   hasKnownDomainExpiry,
   isDnsOkButSiteError,
@@ -142,7 +143,8 @@ const filteredEndpoints = computed<HostnameEndpoint[]>(() => {
     if (kw) {
       const dom = opsStore.registeredDomainById(ep.registeredDomainId)
       const host = ep.linkedHostId ? opsStore.serverById(ep.linkedHostId) : undefined
-      const hay = `${ep.fqdn} ${ep.expectedValue} ${ep.observedValue ?? ''} ${dom?.domain ?? ''} ${host?.name ?? ''}`.toLowerCase()
+      const dnsLabel = getEndpointDnsStatusMeta(ep).badgeLabel
+      const hay = `${ep.fqdn} ${ep.expectedValue} ${ep.observedValue ?? ''} ${dnsLabel} ${dom?.domain ?? ''} ${host?.name ?? ''}`.toLowerCase()
       if (!hay.includes(kw)) return false
     }
     return true
@@ -745,8 +747,8 @@ function formatNsCompact(nameservers: string[]): string {
                       </h3>
                       <div class="mt-1 flex flex-wrap items-center gap-1">
                         <Badge variant="outline" size="xs" mono>{{ ep.recordType }}</Badge>
-                        <Badge :variant="ep.dnsMatch ? 'ok' : 'danger'" size="xs">
-                          DNS {{ ep.dnsMatch ? '一致' : '偏差' }}
+                        <Badge :variant="getEndpointDnsStatusMeta(ep).badgeVariant" size="xs">
+                          {{ getEndpointDnsStatusMeta(ep).badgeLabel }}
                         </Badge>
                         <Badge v-if="isDnsOkButSiteError(ep)" variant="danger" size="xs">
                           源站异常

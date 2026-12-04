@@ -1526,14 +1526,21 @@ func (s *PGStore) ListDomains(ctx context.Context, now time.Time) (protocol.Doma
 			COALESCE(e.linked_service_id, ''),
 			COALESCE(e.linked_host_id, ''),
 			COALESCE(e.linked_nginx_site_id, ''),
-			o.observed_value, COALESCE(o.dns_match, FALSE),
+			o.observed_value, COALESCE(o.dns_match, FALSE), COALESCE(o.dns_status, ''),
+			EXISTS (
+				SELECT 1 FROM domain_dns_records r
+				WHERE r.registered_domain_id = e.registered_domain_id
+				  AND LOWER(RTRIM(r.fqdn, '.')) = LOWER(RTRIM(e.fqdn, '.'))
+				  AND LOWER(r.status) <> 'paused'
+				  AND r.proxied IS TRUE
+			) AS is_proxied,
 			COALESCE(o.observed_from, ''), o.observed_at,
 			COALESCE(o.tls_status, 'none'), COALESCE(o.tls_issuer, ''),
 			o.tls_expires_at, o.tls_days_left, o.http_status, o.http_latency_ms,
 			COALESCE(o.endpoint_health, 'unknown')
 		FROM hostname_endpoints e
 		LEFT JOIN LATERAL (
-			SELECT observed_value, dns_match, observed_from, observed_at,
+			SELECT observed_value, dns_match, dns_status, observed_from, observed_at,
 			       tls_status, tls_issuer, tls_expires_at, tls_days_left,
 			       http_status, http_latency_ms, endpoint_health
 			FROM endpoint_observations obs
@@ -1550,15 +1557,16 @@ func (s *PGStore) ListDomains(ctx context.Context, now time.Time) (protocol.Doma
 
 	for epRows.Next() {
 		var (
-			ep           protocol.HostnameEndpoint
-			observedAt   *time.Time
-			tlsExpiresAt *time.Time
+			ep              protocol.HostnameEndpoint
+			storedDNSStatus string
+			observedAt      *time.Time
+			tlsExpiresAt    *time.Time
 		)
 		if err := epRows.Scan(
 			&ep.ID, &ep.FQDN, &ep.RegisteredDomainID, &ep.RecordType, &ep.ExpectedValue,
 			&ep.SinglePointDisclaimer, &ep.DiagnosticNote,
 			&ep.LinkedServiceID, &ep.LinkedHostID, &ep.LinkedNginxSiteID,
-			&ep.ObservedValue, &ep.DNSMatch,
+			&ep.ObservedValue, &ep.DNSMatch, &storedDNSStatus, &ep.Proxied,
 			&ep.ObservedFrom, &observedAt,
 			&ep.TLSStatus, &ep.TLSIssuer,
 			&tlsExpiresAt, &ep.TLSDaysLeft, &ep.HTTPStatus, &ep.HTTPLatencyMs,
@@ -1571,6 +1579,7 @@ func (s *PGStore) ListDomains(ctx context.Context, now time.Time) (protocol.Doma
 			s := tlsExpiresAt.UTC().Format(time.RFC3339)
 			ep.TLSExpiresAt = &s
 		}
+		reconcileEndpointDNS(&ep, storedDNSStatus)
 		payload.Endpoints = append(payload.Endpoints, ep)
 	}
 	if err := epRows.Err(); err != nil {
@@ -1879,12 +1888,12 @@ func (s *PGStore) ApplyDiscoveryPlan(ctx context.Context, hostID string, plan Di
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO endpoint_observations (
-				endpoint_id, observed_value, dns_match, observed_from, observed_at,
+				endpoint_id, observed_value, dns_match, dns_status, observed_from, observed_at,
 				tls_status, tls_issuer, tls_expires_at, tls_days_left,
 				http_status, http_latency_ms, endpoint_health
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, NULL, $10)
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10, NULL, $11)
 		`,
-			epID, obs.ObservedValue, obs.DNSMatch, obs.ObservedFrom, obs.ObservedAt.UTC(),
+			epID, obs.ObservedValue, obs.DNSMatch, obs.DNSStatus, obs.ObservedFrom, obs.ObservedAt.UTC(),
 			tlsStatus, obs.TLSIssuer, obs.TLSDaysLeft, obs.HTTPStatus, health,
 		)
 		if err != nil {
@@ -2795,9 +2804,10 @@ func (s *PGStore) DeleteDomainDNSRecord(ctx context.Context, domainID, recordID 
 
 func (s *PGStore) GetHostnameEndpoint(ctx context.Context, endpointID string, now time.Time) (*protocol.HostnameEndpoint, error) {
 	var (
-		ep           protocol.HostnameEndpoint
-		observedAt   *time.Time
-		tlsExpiresAt *time.Time
+		ep              protocol.HostnameEndpoint
+		storedDNSStatus string
+		observedAt      *time.Time
+		tlsExpiresAt    *time.Time
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT
@@ -2806,14 +2816,21 @@ func (s *PGStore) GetHostnameEndpoint(ctx context.Context, endpointID string, no
 			COALESCE(e.linked_service_id, ''),
 			COALESCE(e.linked_host_id, ''),
 			COALESCE(e.linked_nginx_site_id, ''),
-			o.observed_value, COALESCE(o.dns_match, FALSE),
+			o.observed_value, COALESCE(o.dns_match, FALSE), COALESCE(o.dns_status, ''),
+			EXISTS (
+				SELECT 1 FROM domain_dns_records r
+				WHERE r.registered_domain_id = e.registered_domain_id
+				  AND LOWER(RTRIM(r.fqdn, '.')) = LOWER(RTRIM(e.fqdn, '.'))
+				  AND LOWER(r.status) <> 'paused'
+				  AND r.proxied IS TRUE
+			) AS is_proxied,
 			COALESCE(o.observed_from, ''), o.observed_at,
 			COALESCE(o.tls_status, 'none'), COALESCE(o.tls_issuer, ''),
 			o.tls_expires_at, o.tls_days_left, o.http_status, o.http_latency_ms,
 			COALESCE(o.endpoint_health, 'unknown')
 		FROM hostname_endpoints e
 		LEFT JOIN LATERAL (
-			SELECT observed_value, dns_match, observed_from, observed_at,
+			SELECT observed_value, dns_match, dns_status, observed_from, observed_at,
 			       tls_status, tls_issuer, tls_expires_at, tls_days_left,
 			       http_status, http_latency_ms, endpoint_health
 			FROM endpoint_observations obs
@@ -2826,7 +2843,7 @@ func (s *PGStore) GetHostnameEndpoint(ctx context.Context, endpointID string, no
 		&ep.ID, &ep.FQDN, &ep.RegisteredDomainID, &ep.RecordType, &ep.ExpectedValue,
 		&ep.SinglePointDisclaimer, &ep.DiagnosticNote,
 		&ep.LinkedServiceID, &ep.LinkedHostID, &ep.LinkedNginxSiteID,
-		&ep.ObservedValue, &ep.DNSMatch,
+		&ep.ObservedValue, &ep.DNSMatch, &storedDNSStatus, &ep.Proxied,
 		&ep.ObservedFrom, &observedAt,
 		&ep.TLSStatus, &ep.TLSIssuer,
 		&tlsExpiresAt, &ep.TLSDaysLeft, &ep.HTTPStatus, &ep.HTTPLatencyMs,
@@ -2843,6 +2860,7 @@ func (s *PGStore) GetHostnameEndpoint(ctx context.Context, endpointID string, no
 		s := tlsExpiresAt.UTC().Format(time.RFC3339)
 		ep.TLSExpiresAt = &s
 	}
+	reconcileEndpointDNS(&ep, storedDNSStatus)
 	return &ep, nil
 }
 
@@ -2862,12 +2880,12 @@ func (s *PGStore) RecordEndpointObservation(ctx context.Context, obs EndpointPro
 
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO endpoint_observations (
-			endpoint_id, observed_value, dns_match, observed_from, observed_at,
+			endpoint_id, observed_value, dns_match, dns_status, observed_from, observed_at,
 			tls_status, tls_issuer, tls_expires_at, tls_days_left,
 			http_status, http_latency_ms, endpoint_health
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`,
-		obs.EndpointID, obs.ObservedValue, obs.DNSMatch, obs.ObservedFrom, obsAt,
+		obs.EndpointID, obs.ObservedValue, obs.DNSMatch, obs.DNSStatus, obs.ObservedFrom, obsAt,
 		tlsStatus, obs.TLSIssuer, obs.TLSExpiresAt, obs.TLSDaysLeft,
 		obs.HTTPStatus, obs.HTTPLatencyMs, health,
 	)

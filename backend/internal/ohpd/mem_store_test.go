@@ -829,6 +829,25 @@ func (m *MemStore) ListServices(_ context.Context) (protocol.ServicesPayload, er
 	}, nil
 }
 
+func (m *MemStore) isEndpointProxiedLocked(domainID, fqdn string) bool {
+	target := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
+	if target == "" {
+		return false
+	}
+	for _, r := range m.dnsRecords[domainID] {
+		if strings.EqualFold(strings.TrimSpace(r.Status), "paused") {
+			continue
+		}
+		if r.Proxied == nil || !*r.Proxied {
+			continue
+		}
+		if strings.TrimSuffix(strings.ToLower(strings.TrimSpace(r.FQDN)), ".") == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *MemStore) ListDomains(_ context.Context, _ time.Time) (protocol.DomainsPayload, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -841,6 +860,8 @@ func (m *MemStore) ListDomains(_ context.Context, _ time.Time) (protocol.Domains
 
 	endpoints := make([]protocol.HostnameEndpoint, 0, len(m.endpoints))
 	for _, ep := range m.endpoints {
+		ep.Proxied = m.isEndpointProxiedLocked(ep.RegisteredDomainID, ep.FQDN)
+		reconcileEndpointDNS(&ep, ep.DNSStatus)
 		endpoints = append(endpoints, ep)
 	}
 	sort.Slice(endpoints, func(i, j int) bool { return endpoints[i].FQDN < endpoints[j].FQDN })
@@ -902,13 +923,20 @@ func (m *MemStore) ApplyDiscoveryPlan(_ context.Context, _ string, plan Discover
 		stats.DomainsUpserted++
 	}
 	for _, ep := range plan.Endpoints {
-		// Mirror PG ON CONFLICT (fqdn) semantics when migrating legacy linked_service_id.
+		// Mirror PG ON CONFLICT (fqdn) semantics when migrating legacy linked_service_id
+		// and preserving provider-aligned recordType / expectedValue.
 		existingKey := ep.ID
 		for id, prev := range m.endpoints {
 			if prev.FQDN == ep.FQDN {
 				existingKey = id
 				if ep.LinkedServiceID == "" {
 					ep.LinkedServiceID = prev.LinkedServiceID
+				}
+				if prev.RecordType != "" {
+					ep.RecordType = prev.RecordType
+				}
+				if prev.ExpectedValue != "" {
+					ep.ExpectedValue = prev.ExpectedValue
 				}
 				ep.ID = id
 				break
@@ -1420,6 +1448,8 @@ func (m *MemStore) GetHostnameEndpoint(_ context.Context, endpointID string, _ t
 		return nil, ErrNotFound
 	}
 	cp := ep
+	cp.Proxied = m.isEndpointProxiedLocked(cp.RegisteredDomainID, cp.FQDN)
+	reconcileEndpointDNS(&cp, cp.DNSStatus)
 	return &cp, nil
 }
 
@@ -1432,6 +1462,7 @@ func (m *MemStore) RecordEndpointObservation(_ context.Context, obs EndpointProb
 	}
 	ep.ObservedValue = obs.ObservedValue
 	ep.DNSMatch = obs.DNSMatch
+	ep.DNSStatus = obs.DNSStatus
 	ep.ObservedFrom = obs.ObservedFrom
 	obsAt := obs.ObservedAt.UTC()
 	if obsAt.IsZero() {
@@ -1452,6 +1483,8 @@ func (m *MemStore) RecordEndpointObservation(_ context.Context, obs EndpointProb
 	ep.EndpointHealth = obs.EndpointHealth
 	m.endpoints[obs.EndpointID] = ep
 	cp := ep
+	cp.Proxied = m.isEndpointProxiedLocked(cp.RegisteredDomainID, cp.FQDN)
+	reconcileEndpointDNS(&cp, cp.DNSStatus)
 	return &cp, nil
 }
 

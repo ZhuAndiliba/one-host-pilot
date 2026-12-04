@@ -472,6 +472,15 @@ export interface RegisteredDomain {
   recordCount?: number
 }
 
+export type EndpointDnsStatus =
+  | 'matched'
+  | 'proxied'
+  | 'origin_exposed'
+  | 'unverified'
+  | 'mismatch'
+  | 'unresolved'
+  | 'unknown'
+
 export interface HostnameEndpoint {
   id: string
   fqdn: string
@@ -480,6 +489,8 @@ export interface HostnameEndpoint {
   expectedValue: string
   observedValue: string | null
   dnsMatch: boolean
+  dnsStatus?: EndpointDnsStatus
+  proxied?: boolean
   observedFrom: string
   observedAt: string
   singlePointDisclaimer: string

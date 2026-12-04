@@ -21,7 +21,7 @@ import {
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
-import { formatTlsDaysLeft } from '@/components/domains/domainFormat'
+import { formatTlsDaysLeft, getEndpointDnsStatusMeta } from '@/components/domains/domainFormat'
 import {
   formatFullLocalTime,
   type HostDetailTabId,
@@ -433,7 +433,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
                   <div class="min-w-0">
                     <div class="font-mono-num truncate text-xs font-medium text-ink">{{ ep.fqdn }}</div>
                     <div class="font-mono-num text-[10px] text-ink-muted">
-                      {{ ep.recordType }} · DNS {{ ep.dnsMatch ? '匹配' : '偏差' }} · TLS
+                      {{ ep.recordType }} · {{ getEndpointDnsStatusMeta(ep).inlineLabel }} · TLS
                       {{ formatTlsDaysLeft(ep.tlsDaysLeft) }}
                     </div>
                   </div>

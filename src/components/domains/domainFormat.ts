@@ -1,5 +1,11 @@
 import type { InkBadgeStatus, InkCardStatus } from '@/components/looseleaf'
-import type { DNSProviderKind, HostnameEndpoint, RegisteredDomain } from '@/types/domain'
+import type { BadgeVariant } from '@/components/ui'
+import type {
+  DNSProviderKind,
+  EndpointDnsStatus,
+  HostnameEndpoint,
+  RegisteredDomain,
+} from '@/types/domain'
 
 export const PENDING_REGISTRAR_HINT = '到期日未同步'
 
@@ -243,10 +249,217 @@ export function getRegisteredDomainMeta(dom: RegisteredDomain): {
   }
 }
 
-/** 识别「DNS 指向正确但源站异常（如 502）」 */
+export interface EndpointDnsStatusMeta {
+  status: EndpointDnsStatus
+  badgeLabel: string
+  inlineLabel: string
+  detailLabel: string
+  badgeVariant: BadgeVariant
+  cardStatus: InkCardStatus
+  toneClass: string
+  valueClass: string
+  dnsReachable: boolean
+  isIssue: boolean
+  expectedLabel: string
+  observedLabel: string
+  expectedHint?: string
+  alertBanner?: {
+    tone: 'warn' | 'danger'
+    text: string
+  }
+}
+
+function isPrivateOrNonPublicIp(raw: string): boolean {
+  const s = raw.trim().toLowerCase()
+  if (!s) return false
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s)
+  if (v4) {
+    const a = Number(v4[1])
+    const b = Number(v4[2])
+    const c = Number(v4[3])
+    const d = Number(v4[4])
+    if (a > 255 || b > 255 || c > 255 || d > 255) return false
+    if (a === 10 || a === 127 || a === 0) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 169 && b === 254) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (s === '::1' || s === '::' || s.startsWith('fc') || s.startsWith('fd') || s.startsWith('fe80:')) {
+    return true
+  }
+  return false
+}
+
+export function isPrivateExpectedTarget(expected?: string | null): boolean {
+  if (!expected) return false
+  const parts = expected
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+  return parts.length > 0 && parts.every((p) => isPrivateOrNonPublicIp(p))
+}
+
+export function resolveEndpointDnsStatus(ep: HostnameEndpoint): EndpointDnsStatus {
+  if (ep.dnsStatus) return ep.dnsStatus
+  const obs = ep.observedValue?.trim() ?? ''
+  if (!obs) {
+    return ep.observedAt?.trim() ? 'unresolved' : 'unknown'
+  }
+  if (ep.proxied) {
+    return ep.dnsMatch ? 'proxied' : 'origin_exposed'
+  }
+  if (!ep.expectedValue?.trim() || isPrivateExpectedTarget(ep.expectedValue)) {
+    return 'unverified'
+  }
+  return ep.dnsMatch ? 'matched' : 'mismatch'
+}
+
+export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatusMeta {
+  const status = resolveEndpointDnsStatus(ep)
+  const expectedIsPrivate = isPrivateExpectedTarget(ep.expectedValue)
+  const expectedLabel = ep.proxied ? '源站期望值（已开启代理）' : '期望值'
+  const observedLabel = ep.proxied ? '单点观测值（代理边缘）' : '单点观测值'
+
+  switch (status) {
+    case 'proxied':
+      return {
+        status,
+        badgeLabel: 'CDN 代理',
+        inlineLabel: 'CDN 代理',
+        detailLabel: '代理已生效',
+        badgeVariant: 'ok',
+        cardStatus: 'ok',
+        toneClass: 'text-status-ok',
+        valueClass: 'text-status-ok',
+        dnsReachable: true,
+        isIssue: false,
+        expectedLabel,
+        observedLabel,
+        expectedHint: '已开启云商代理，公网返回边缘节点 IP 属正常现象',
+      }
+    case 'matched':
+      return {
+        status,
+        badgeLabel: 'DNS 一致',
+        inlineLabel: 'DNS 一致',
+        detailLabel: '解析一致',
+        badgeVariant: 'ok',
+        cardStatus: 'ok',
+        toneClass: 'text-status-ok',
+        valueClass: 'text-status-ok',
+        dnsReachable: true,
+        isIssue: false,
+        expectedLabel,
+        observedLabel,
+      }
+    case 'unverified': {
+      let expectedHint = '尚未绑定公网权威期望值，仅观测可达性'
+      if (expectedIsPrivate) {
+        expectedHint = '宿主机内网 IP，不作为公网 DNS 偏差判定依据'
+      } else if (ep.recordType === 'CNAME' && ep.expectedValue?.trim()) {
+        expectedHint = '当前观测值为 IP，点击「立即刷新观测」可执行 CNAME 目标校验'
+      }
+      return {
+        status,
+        badgeLabel: '已解析',
+        inlineLabel: 'DNS 已解析',
+        detailLabel: '已解析（未校验期望）',
+        badgeVariant: 'outline',
+        cardStatus: 'none',
+        toneClass: 'text-ink-2',
+        valueClass: 'text-ink',
+        dnsReachable: true,
+        isIssue: false,
+        expectedLabel,
+        observedLabel,
+        expectedHint,
+      }
+    }
+    case 'origin_exposed':
+      return {
+        status,
+        badgeLabel: '源站直连',
+        inlineLabel: '代理未生效',
+        detailLabel: '代理未生效（直连源站）',
+        badgeVariant: 'warn',
+        cardStatus: 'warn',
+        toneClass: 'text-status-warn',
+        valueClass: 'text-status-warn',
+        dnsReachable: false,
+        isIssue: true,
+        expectedLabel,
+        observedLabel,
+        expectedHint: '已开启云商代理，但公网直接解析到了源站 IP',
+        alertBanner: {
+          tone: 'warn',
+          text: '已开启云商代理，但公网仍直接解析到源站 IP，请检查 DNS 缓存或权威 NS 托管状态',
+        },
+      }
+    case 'unresolved':
+      return {
+        status,
+        badgeLabel: '未解析',
+        inlineLabel: 'DNS 未解析',
+        detailLabel: '未解析到记录',
+        badgeVariant: 'danger',
+        cardStatus: 'danger',
+        toneClass: 'text-status-danger',
+        valueClass: 'text-status-danger',
+        dnsReachable: false,
+        isIssue: true,
+        expectedLabel,
+        observedLabel,
+        expectedHint: expectedIsPrivate ? '宿主机内网 IP，云商尚未同步公网解析记录' : undefined,
+        alertBanner: {
+          tone: 'danger',
+          text: '未解析到公网 DNS 记录，域名可能尚未配置解析或记录已删除',
+        },
+      }
+    case 'unknown':
+      return {
+        status,
+        badgeLabel: '未探测',
+        inlineLabel: 'DNS 未探测',
+        detailLabel: '尚未探测',
+        badgeVariant: 'muted',
+        cardStatus: 'none',
+        toneClass: 'text-ink-muted',
+        valueClass: 'text-ink-faint',
+        dnsReachable: false,
+        isIssue: false,
+        expectedLabel,
+        observedLabel,
+        expectedHint: expectedIsPrivate ? '宿主机内网 IP，不作为公网 DNS 偏差判定依据' : undefined,
+      }
+    case 'mismatch':
+    default:
+      return {
+        status: 'mismatch',
+        badgeLabel: 'DNS 偏差',
+        inlineLabel: 'DNS 偏差',
+        detailLabel: '解析不符',
+        badgeVariant: 'danger',
+        cardStatus: 'danger',
+        toneClass: 'text-status-danger',
+        valueClass: 'text-status-danger',
+        dnsReachable: false,
+        isIssue: true,
+        expectedLabel,
+        observedLabel,
+        alertBanner: {
+          tone: 'warn',
+          text: '公网 DNS 解析值与期望值不一致',
+        },
+      }
+  }
+}
+
+/** 识别「DNS 解析可达（含代理）但源站异常（如 502）」 */
 export function isDnsOkButSiteError(ep: HostnameEndpoint): boolean {
   return (
-    ep.dnsMatch &&
+    getEndpointDnsStatusMeta(ep).dnsReachable &&
     (ep.endpointHealth === 'error' ||
       (ep.httpStatus !== null && ep.httpStatus >= 500))
   )

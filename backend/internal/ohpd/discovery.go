@@ -732,10 +732,32 @@ func BuildDiscoveryPlan(
 
 		var observedVal *string
 		ips := dnsResults[fqdn]
-		dnsMatch := len(ips) > 0
-		if dnsMatch {
+		expectedVal := strings.TrimSpace(host.IP)
+		if isPrivateOrNonPublicTarget(expectedVal) {
+			expectedVal = ""
+		}
+
+		var dnsStatus string
+		var dnsMatch bool
+		if len(ips) > 0 {
 			joined := strings.Join(ips, ", ")
 			observedVal = &joined
+			switch {
+			case expectedVal == "":
+				dnsStatus = DNSStatusUnverified
+				dnsMatch = true
+			case matchExpectedDNS(expectedVal, ips):
+				dnsStatus = DNSStatusMatched
+				dnsMatch = true
+			default:
+				// Defer strict mismatch decision to store-level reconcileEndpointDNS,
+				// which has authoritative provider Proxied / CNAME metadata.
+				dnsStatus = ""
+				dnsMatch = false
+			}
+		} else {
+			dnsStatus = DNSStatusUnresolved
+			dnsMatch = false
 		}
 
 		tlsStatus := "none"
@@ -763,7 +785,7 @@ func BuildDiscoveryPlan(
 			health = "error"
 			diagNote = "宿主机 Nginx 站点状态异常。"
 		default:
-			if dnsMatch {
+			if len(ips) > 0 {
 				if tlsStatus == "expiring" || tlsStatus == "error" {
 					health = "degraded"
 					diagNote = "TLS 证书临近过期或异常，请及时续签。"
@@ -786,9 +808,10 @@ func BuildDiscoveryPlan(
 			FQDN:                  fqdn,
 			RegisteredDomainID:    domID,
 			RecordType:            "A",
-			ExpectedValue:         host.IP,
+			ExpectedValue:         expectedVal,
 			ObservedValue:         observedVal,
 			DNSMatch:              dnsMatch,
+			DNSStatus:             dnsStatus,
 			ObservedFrom:          observedFrom,
 			ObservedAt:            ts,
 			SinglePointDisclaimer: singlePointDisclaimerText,
@@ -807,6 +830,7 @@ func BuildDiscoveryPlan(
 			EndpointID:     epID,
 			ObservedValue:  observedVal,
 			DNSMatch:       dnsMatch,
+			DNSStatus:      dnsStatus,
 			ObservedFrom:   observedFrom,
 			ObservedAt:     now.UTC(),
 			TLSStatus:      tlsStatus,

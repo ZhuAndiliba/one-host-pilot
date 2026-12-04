@@ -32,6 +32,7 @@ import type {
   DockerInspectSummary,
   DockerLogsResponse,
   DomainDNSRecordsResponse,
+  EndpointDnsStatus,
   FirewallRule,
   HostAnomaly,
   HostCredentialSummary,
@@ -482,10 +483,28 @@ function normalizeDnsProviderAccount(raw: DNSProviderAccountDTO): DNSProviderAcc
   }
 }
 
+const VALID_ENDPOINT_DNS_STATUSES = new Set<EndpointDnsStatus>([
+  'matched',
+  'proxied',
+  'origin_exposed',
+  'unverified',
+  'mismatch',
+  'unresolved',
+  'unknown',
+])
+
+function normalizeEndpointDnsStatus(raw: unknown): EndpointDnsStatus | undefined {
+  if (typeof raw !== 'string') return undefined
+  const v = raw.trim().toLowerCase() as EndpointDnsStatus
+  return VALID_ENDPOINT_DNS_STATUSES.has(v) ? v : undefined
+}
+
 function normalizeHostnameEndpoint(raw: HostnameEndpoint): HostnameEndpoint {
   return {
     ...raw,
     observedValue: raw.observedValue ?? null,
+    dnsStatus: normalizeEndpointDnsStatus(raw.dnsStatus),
+    proxied: Boolean(raw.proxied),
     tlsExpiresAt: raw.tlsExpiresAt ?? null,
     tlsDaysLeft: nullableNumber(raw.tlsDaysLeft),
     httpStatus: nullableNumber(raw.httpStatus),

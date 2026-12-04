@@ -1374,12 +1374,103 @@ func (s *Server) handleDeleteDomainRecord(w http.ResponseWriter, r *http.Request
 // 7. POST /api/v1/domains/endpoints/{id}/probe
 // ============================================================================
 
+// CNAMELookupFunc resolves the canonical name for an FQDN (mockable in tests).
+type CNAMELookupFunc func(ctx context.Context, host string) (string, error)
+
+func defaultCNAMELookup(ctx context.Context, host string) (string, error) {
+	return net.DefaultResolver.LookupCNAME(ctx, host)
+}
+
+// probeEndpointDNS performs the bounded single-point DNS/CNAME resolution step
+// for an endpoint and evaluates its semantic (observedValue, dnsStatus, dnsMatch).
+func (s *Server) probeEndpointDNS(ctx context.Context, ep protocol.HostnameEndpoint) (*string, string, bool) {
+	fqdn := strings.TrimSuffix(strings.TrimSpace(ep.FQDN), ".")
+	if fqdn == "" {
+		return nil, DNSStatusUnresolved, false
+	}
+
+	dnsCtx, cancelDNS := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelDNS()
+
+	lookup := s.dnsLookup
+	if lookup == nil {
+		lookup = defaultDNSLookup
+	}
+	cnameLookup := s.cnameLookup
+	if cnameLookup == nil {
+		cnameLookup = defaultCNAMELookup
+	}
+
+	var observedVals []string
+	cnameMatched := false
+	if strings.EqualFold(strings.TrimSpace(ep.RecordType), "CNAME") && !ep.Proxied {
+		cname, cnameErr := cnameLookup(dnsCtx, fqdn)
+		cname = strings.TrimSuffix(strings.TrimSpace(cname), ".")
+		if cnameErr == nil && cname != "" && !strings.EqualFold(cname, fqdn) {
+			observedVals = []string{cname}
+			if matchExpectedDNS(ep.ExpectedValue, observedVals) {
+				cnameMatched = true
+			} else if expTarget := cleanSingleExpectedTarget(ep.ExpectedValue); expTarget != "" {
+				// Multi-hop CNAME chains (e.g. CDN/ESA): compare canonical target of expected CNAME.
+				if expCNAME, err2 := cnameLookup(dnsCtx, expTarget); err2 == nil {
+					expCNAME = strings.TrimSuffix(strings.TrimSpace(expCNAME), ".")
+					if expCNAME != "" && strings.EqualFold(expCNAME, cname) {
+						cnameMatched = true
+					}
+				}
+				// Fallback: compare resolved edge/origin IP sets.
+				if !cnameMatched {
+					if fqdnIPs, err1 := lookup(dnsCtx, fqdn); err1 == nil && len(fqdnIPs) > 0 {
+						if expIPs, err2 := lookup(dnsCtx, expTarget); err2 == nil && slicesIntersectFold(fqdnIPs, expIPs) {
+							cnameMatched = true
+						}
+					}
+				}
+			}
+		} else if addrs, err := lookup(dnsCtx, fqdn); err == nil && len(addrs) > 0 {
+			// Flattened CNAME or direct A/AAAA response.
+			observedVals = addrs
+			if expTarget := cleanSingleExpectedTarget(ep.ExpectedValue); expTarget != "" {
+				if expIPs, err2 := lookup(dnsCtx, expTarget); err2 == nil && slicesIntersectFold(addrs, expIPs) {
+					cnameMatched = true
+				}
+			}
+		}
+	} else {
+		if addrs, err := lookup(dnsCtx, fqdn); err == nil && len(addrs) > 0 {
+			observedVals = addrs
+		}
+	}
+
+	var observedVal *string
+	if len(observedVals) > 0 {
+		sort.Strings(observedVals)
+		joined := strings.Join(observedVals, ", ")
+		observedVal = &joined
+	}
+	status, match := evaluateProbedDNS(ep, observedVals, cnameMatched)
+	return observedVal, status, match
+}
+
+func rollupEndpointHealth(obs EndpointProbeObservation) string {
+	dnsDegraded := obs.DNSStatus == DNSStatusMismatch || obs.DNSStatus == DNSStatusOriginExposed
+	switch {
+	case obs.ObservedValue == nil || obs.HTTPStatus == nil || *obs.HTTPStatus >= 500:
+		return "error"
+	case obs.TLSStatus == "error" || obs.TLSStatus == "expiring" || (*obs.HTTPStatus >= 400) || dnsDegraded:
+		return "degraded"
+	default:
+		return "ok"
+	}
+}
+
 func (s *Server) defaultEndpointProber(parentCtx context.Context, ep protocol.HostnameEndpoint, now time.Time) EndpointProbeObservation {
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	defer cancel()
 
 	obs := EndpointProbeObservation{
 		EndpointID:     ep.ID,
+		DNSStatus:      DNSStatusUnresolved,
 		ObservedFrom:   "ohpd-master",
 		ObservedAt:     now.UTC(),
 		TLSStatus:      "none",
@@ -1391,30 +1482,8 @@ func (s *Server) defaultEndpointProber(parentCtx context.Context, ep protocol.Ho
 		return obs
 	}
 
-	// 1. Single-point DNS lookup.
-	dnsCtx, cancelDNS := context.WithTimeout(ctx, 4*time.Second)
-	var observedVals []string
-	if strings.EqualFold(strings.TrimSpace(ep.RecordType), "CNAME") {
-		if cname, err := net.DefaultResolver.LookupCNAME(dnsCtx, fqdn); err == nil && strings.TrimSpace(cname) != "" {
-			observedVals = []string{strings.TrimSuffix(strings.TrimSpace(cname), ".")}
-		}
-	} else {
-		lookup := s.dnsLookup
-		if lookup == nil {
-			lookup = defaultDNSLookup
-		}
-		if addrs, err := lookup(dnsCtx, fqdn); err == nil && len(addrs) > 0 {
-			observedVals = addrs
-		}
-	}
-	cancelDNS()
-
-	if len(observedVals) > 0 {
-		sort.Strings(observedVals)
-		joined := strings.Join(observedVals, ", ")
-		obs.ObservedValue = &joined
-		obs.DNSMatch = matchExpectedDNS(ep.ExpectedValue, observedVals)
-	}
+	// 1. Single-point DNS lookup (proxy-aware & multi-hop CNAME-aware).
+	obs.ObservedValue, obs.DNSStatus, obs.DNSMatch = s.probeEndpointDNS(ctx, ep)
 
 	// 2. Real TLS certificate check on :443 (4s timeout).
 	tlsDialer := &net.Dialer{Timeout: 4 * time.Second}
@@ -1488,15 +1557,8 @@ func (s *Server) defaultEndpointProber(parentCtx context.Context, ep protocol.Ho
 	}
 	cancelHTTP()
 
-	// 4. Honest endpointHealth rollup (缺测 != ok).
-	switch {
-	case obs.ObservedValue == nil || obs.HTTPStatus == nil || *obs.HTTPStatus >= 500:
-		obs.EndpointHealth = "error"
-	case obs.TLSStatus == "error" || obs.TLSStatus == "expiring" || (*obs.HTTPStatus >= 400) || (strings.TrimSpace(ep.ExpectedValue) != "" && !obs.DNSMatch):
-		obs.EndpointHealth = "degraded"
-	default:
-		obs.EndpointHealth = "ok"
-	}
+	// 4. Honest endpointHealth rollup (缺测 != ok; proxied/unverified != mismatch).
+	obs.EndpointHealth = rollupEndpointHealth(obs)
 
 	return obs
 }

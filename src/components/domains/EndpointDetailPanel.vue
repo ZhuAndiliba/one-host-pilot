@@ -7,11 +7,13 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Globe,
+  Info,
   Layers,
   Lock,
   MessageSquareText,
   RefreshCw,
   Server,
+  ShieldCheck,
   XCircle,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
@@ -23,6 +25,7 @@ import {
   cleanRegistrarDisplay,
   formatObservedTime,
   formatTlsDaysLeft,
+  getEndpointDnsStatusMeta,
   getEndpointHealthMeta,
   getTlsStatusMeta,
   hasKnownDomainExpiry,
@@ -60,6 +63,7 @@ const linkedHost = computed(() =>
 
 const healthMeta = computed(() => getEndpointHealthMeta(props.endpoint.endpointHealth))
 const tlsMeta = computed(() => getTlsStatusMeta(props.endpoint.tlsStatus))
+const dnsMeta = computed(() => getEndpointDnsStatusMeta(props.endpoint))
 const dnsOkServiceBroken = computed(() => isDnsOkButSiteError(props.endpoint))
 
 const isRefreshing = ref(false)
@@ -180,11 +184,19 @@ function goToHostNginx() {
     </div>
 
     <div
-      v-else-if="!endpoint.dnsMatch && endpoint.observedValue"
-      class="flex items-center gap-2 rounded-md border border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-2 text-xs text-ink"
+      v-else-if="dnsMeta.alertBanner"
+      class="flex items-center gap-2 rounded-md border px-2.5 py-2 text-xs"
+      :class="
+        dnsMeta.alertBanner.tone === 'danger'
+          ? 'border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
+          : 'border-[var(--ll-warn-border)] bg-status-warn-bg text-ink'
+      "
     >
-      <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-status-warn" />
-      <span>DNS 解析值与期望值不一致</span>
+      <AlertTriangle
+        class="h-3.5 w-3.5 shrink-0"
+        :class="dnsMeta.alertBanner.tone === 'danger' ? 'text-status-danger' : 'text-status-warn'"
+      />
+      <span>{{ dnsMeta.alertBanner.text }}</span>
     </div>
 
     <!-- DNS 观测 -->
@@ -192,7 +204,7 @@ function goToHostNginx() {
 
     <InkCard
       :seed="`ep-dns-card-${endpoint.id}`"
-      :status="endpoint.dnsMatch ? 'ok' : 'danger'"
+      :status="dnsMeta.cardStatus"
       padding="sm"
     >
       <div class="flex flex-col gap-2.5">
@@ -201,11 +213,14 @@ function goToHostNginx() {
             <Badge variant="outline" size="xs" mono>{{ endpoint.recordType }}</Badge>
             <span
               class="inline-flex items-center gap-1 text-xs font-medium"
-              :class="endpoint.dnsMatch ? 'text-status-ok' : 'text-status-danger'"
+              :class="dnsMeta.toneClass"
             >
-              <CheckCircle2 v-if="endpoint.dnsMatch" class="h-3.5 w-3.5" />
+              <ShieldCheck v-if="dnsMeta.status === 'proxied'" class="h-3.5 w-3.5" />
+              <CheckCircle2 v-else-if="dnsMeta.status === 'matched'" class="h-3.5 w-3.5" />
+              <AlertTriangle v-else-if="dnsMeta.status === 'origin_exposed'" class="h-3.5 w-3.5" />
+              <Info v-else-if="dnsMeta.status === 'unverified' || dnsMeta.status === 'unknown'" class="h-3.5 w-3.5" />
               <XCircle v-else class="h-3.5 w-3.5" />
-              {{ endpoint.dnsMatch ? '解析一致' : '解析不符' }}
+              {{ dnsMeta.detailLabel }}
             </span>
           </div>
 
@@ -230,16 +245,19 @@ function goToHostNginx() {
 
         <div class="grid grid-cols-1 gap-1.5 rounded bg-paper-2/60 p-2 sm:grid-cols-2">
           <div class="min-w-0">
-            <div class="text-[10px] text-ink-muted">期望值</div>
+            <div class="text-[10px] text-ink-muted">{{ dnsMeta.expectedLabel }}</div>
             <div class="font-mono-num mt-0.5 break-all text-xs font-medium text-ink">
               {{ endpoint.expectedValue || '—' }}
             </div>
+            <div v-if="dnsMeta.expectedHint" class="mt-0.5 text-[10px] text-ink-muted">
+              {{ dnsMeta.expectedHint }}
+            </div>
           </div>
           <div class="min-w-0">
-            <div class="text-[10px] text-ink-muted">单点观测值</div>
+            <div class="text-[10px] text-ink-muted">{{ dnsMeta.observedLabel }}</div>
             <div
               class="font-mono-num mt-0.5 break-all text-xs font-medium"
-              :class="endpoint.observedValue ? (endpoint.dnsMatch ? 'text-status-ok' : 'text-status-danger') : 'text-ink-faint'"
+              :class="endpoint.observedValue ? dnsMeta.valueClass : 'text-ink-faint'"
             >
               {{ endpoint.observedValue ?? '缺测' }}
             </div>

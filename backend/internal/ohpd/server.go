@@ -33,6 +33,7 @@ type Server struct {
 	portProcCache      *portProcessCache
 	loginLimiter       *loginRateLimiter
 	dnsLookup          DNSLookupFunc
+	cnameLookup        CNAMELookupFunc
 	nsLookup           NSLookupFunc
 	dnsProviderFactory DNSProviderFactory
 	endpointProber     EndpointProber
@@ -122,6 +123,7 @@ func NewServer(cfg Config, store Store) *Server {
 		portProcCache:      newPortProcessCache(),
 		loginLimiter:       newLoginRateLimiter(loginRateLimitMaxFailures, loginRateLimitWindow),
 		dnsLookup:          defaultDNSLookup,
+		cnameLookup:        defaultCNAMELookup,
 		nsLookup:           defaultNSLookup,
 		dnsProviderFactory:    defaultDNSProviderFactory,
 		claudeApprovalWaiters: make(map[string]chan string),
@@ -259,6 +261,13 @@ func (s *Server) SetSSHRunner(runner SSHRunner) {
 func (s *Server) SetDNSLookup(fn DNSLookupFunc) {
 	if fn != nil {
 		s.dnsLookup = fn
+	}
+}
+
+// SetCNAMELookup overrides the single-point CNAME resolver (used in unit tests).
+func (s *Server) SetCNAMELookup(fn CNAMELookupFunc) {
+	if fn != nil {
+		s.cnameLookup = fn
 	}
 }
 

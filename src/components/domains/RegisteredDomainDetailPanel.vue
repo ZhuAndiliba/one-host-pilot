@@ -34,6 +34,7 @@ import {
   getDnsProviderLabel,
   getDnsRecordTypeClass,
   getDomainDnsStatus,
+  getEndpointDnsStatusMeta,
   getEndpointHealthMeta,
   getRegisteredDomainMeta,
   hasKnownDomainExpiry,
@@ -810,7 +811,7 @@ function openClaudeForDomain() {
                 />
               </div>
               <div class="font-mono-num mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-ink-muted">
-                <span>DNS {{ ep.dnsMatch ? '匹配' : '偏差' }}</span>
+                <span>{{ getEndpointDnsStatusMeta(ep).inlineLabel }}</span>
                 <span>·</span>
                 <span>TLS {{ formatTlsDaysLeft(ep.tlsDaysLeft) }}</span>
                 <span>·</span>
