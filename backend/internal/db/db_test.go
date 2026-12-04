@@ -396,4 +396,25 @@ func TestMigrateLiveDatabase(t *testing.T) {
 		t.Fatalf("expected 018_plugin_settings.sql with scope_host_id, encrypted_config, and 2-col PK, got applied=%v scope=%v enc=%v pkCols=%d",
 			migration018Applied, scopeHostIDCol, encryptedConfigCol, pkColCount)
 	}
+
+	// Verify 019_claude_empty_default_model.sql sets column default to '' and clears unconfigured default model.
+	var migration019Applied bool
+	var colDefault, rowAPIKey, rowDefaultModel string
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '019_claude_empty_default_model.sql'),
+			COALESCE((SELECT column_default FROM information_schema.columns WHERE table_name='claude_config' AND column_name='default_model'), ''),
+			COALESCE((SELECT api_key_enc FROM claude_config WHERE id = 'default'), ''),
+			COALESCE((SELECT default_model FROM claude_config WHERE id = 'default'), '')
+	`).Scan(&migration019Applied, &colDefault, &rowAPIKey, &rowDefaultModel)
+	if err != nil {
+		t.Fatalf("check 019_claude_empty_default_model schema: %v", err)
+	}
+	if !migration019Applied || (colDefault != "''::text" && colDefault != "''") {
+		t.Fatalf("expected 019_claude_empty_default_model.sql with empty default_model column default, got applied=%v default=%q",
+			migration019Applied, colDefault)
+	}
+	if rowAPIKey == "" && rowDefaultModel != "" {
+		t.Fatalf("expected unconfigured default claude_config row to have empty default_model, got %q", rowDefaultModel)
+	}
 }

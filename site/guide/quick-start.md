@@ -76,10 +76,11 @@ docker compose --env-file .env pull && docker compose --env-file .env up -d
 :::
 
 ::: tip 需要用本地代码自行构建 Docker 镜像？
-克隆仓库后，在根目录使用源码版 `docker-compose.yml` 执行：
+克隆仓库后，在根目录使用源码版 `docker-compose.yml` 执行（同样兼容 `/etc/ohp/docker.env`）：
 ```bash
-sudo cp .env.docker.example /etc/ohp/docker.env && sudo chmod 600 /etc/ohp/docker.env
-docker compose --env-file /etc/ohp/docker.env up -d --build
+cp .env.docker.example .env && chmod 600 .env
+# 编辑 .env 填入强随机密钥后启动：
+docker compose --env-file .env up -d --build
 ```
 :::
 

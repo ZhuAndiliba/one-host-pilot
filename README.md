@@ -57,7 +57,14 @@ curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.en
 docker compose --env-file .env pull && docker compose --env-file .env up -d
 ```
 
-> 如需从仓库本地源码构建镜像，克隆后执行 `docker compose --env-file /etc/ohp/docker.env up -d --build` 即可。
+> 如需从仓库本地源码构建镜像，克隆后准备 `.env` 即可启动（同样兼容 `--env-file /etc/ohp/docker.env`）：
+>
+> ```bash
+> git clone https://github.com/ZhuAndiliba/one-host-pilot.git && cd one-host-pilot
+> cp .env.docker.example .env && chmod 600 .env
+> # 编辑 .env 填入强随机密钥后：
+> docker compose --env-file .env up -d --build
+> ```
 
 ### 方式二：源码直接运行（本地开发 / 无容器）
 

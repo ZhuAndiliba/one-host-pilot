@@ -5,10 +5,12 @@ services:
     image: postgres:18-alpine
     container_name: ohp-postgres
     env_file:
-      - ${OHP_ENV_FILE:-/etc/ohp/docker.env}
+      - path: ${OHP_ENV_FILE:-.env}
+        required: false
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ohp}
       POSTGRES_DB: ${POSTGRES_DB:-ohp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ohp-pgdata:/var/lib/postgresql
     networks:
@@ -28,8 +30,15 @@ services:
     image: ohp-api:local
     container_name: ohp-api
     env_file:
-      - ${OHP_ENV_FILE:-/etc/ohp/docker.env}
+      - path: ${OHP_ENV_FILE:-.env}
+        required: false
     environment:
+      OHP_DATABASE_URL: ${OHP_DATABASE_URL}
+      OHP_SECRET_KEY: ${OHP_SECRET_KEY}
+      OHP_ADMIN_KEY: ${OHP_ADMIN_KEY:-}
+      OHP_DEFAULT_PROBE_SERVER_URL: ${OHP_DEFAULT_PROBE_SERVER_URL:-}
+      OHP_CORS_ORIGINS: ${OHP_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      OHP_CLAUDE_RUNNER_SECRET: ${OHP_CLAUDE_RUNNER_SECRET:-}
       OHP_LISTEN_ADDR: 0.0.0.0:18090
       OHP_PROBE_LISTEN_ADDR: 0.0.0.0:19114
       OHP_LOCAL_HOST_ID: none
