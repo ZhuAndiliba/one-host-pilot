@@ -211,6 +211,7 @@ test('POST /v1/runs streams NDJSON, handles effort/auth modes, leading-dash prom
   assert.equal(init1.hasMcpRunToken, true);
   assert.equal(init1.prompt, '--leading-dash-prompt');
   assert.equal(init1.args.includes('--effort'), false);
+  assert.equal(init1.args.includes('--thinking-display'), false);
   assert.equal(init1.args.includes('--tools'), true);
   assert.equal(init1.args[init1.args.indexOf('--tools') + 1], '');
   assert.equal(init1.args[init1.args.indexOf('--max-turns') + 1], '7');
@@ -244,6 +245,7 @@ test('POST /v1/runs streams NDJSON, handles effort/auth modes, leading-dash prom
   assert.equal(init2.hasAuthToken, true);
   assert.equal(init2.maxThinkingTokens, null);
   assert.equal(init2.args[init2.args.indexOf('--effort') + 1], 'high');
+  assert.equal(init2.args[init2.args.indexOf('--thinking-display') + 1], 'summarized');
   assert.equal(init2.args[init2.args.indexOf('--resume') + 1], '003fa773-d8e8-4eea-8c58-8fa0809fe17d');
   assert.equal(init2.prompt, '/compact');
   assert.equal(fs.existsSync(path.join(tmpDir, 'mcp-run-high-2.json')), false);

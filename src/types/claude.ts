@@ -279,6 +279,8 @@ export interface ClaudeApprovalDTO {
   decidedAt?: string
 }
 
+export type ClaudeStreamPhase = 'connecting' | 'thinking' | 'tool' | 'analyzing' | 'answering'
+
 export interface ClaudeMessageDTO {
   id: string
   sessionId: string
@@ -293,6 +295,10 @@ export interface ClaudeMessageDTO {
   inputTokens?: number
   outputTokens?: number
   createdAt: string
+  // Ephemeral client-side streaming state (not persisted)
+  streamPhase?: ClaudeStreamPhase
+  streamPhaseStartedAt?: number
+  liveThinkingText?: string
 }
 
 export interface ClaudeSessionSummaryDTO {

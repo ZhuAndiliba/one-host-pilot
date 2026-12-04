@@ -220,6 +220,7 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 			finalErrMsg = "生成运行令牌失败: " + tokErr.Error()
 		} else {
 			lastToolCount := 0
+			lastThinkingToolCount := 0
 			binding := &claudeRunBinding{
 				runID:          runID,
 				sessionID:      sessionID,
@@ -264,6 +265,12 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 					if delta == "" {
 						return
 					}
+					curToolCount := len(binding.snapshotToolCalls())
+					if curToolCount > lastThinkingToolCount && thinkingBuf.Len() > 0 && !strings.HasSuffix(thinkingBuf.String(), "\n") {
+						thinkingBuf.WriteString("\n\n")
+						emitSSE("thinking_delta", map[string]any{"delta": "\n\n"})
+					}
+					lastThinkingToolCount = curToolCount
 					thinkingBuf.WriteString(delta)
 					emitSSE("thinking_delta", map[string]any{"delta": delta})
 				},
@@ -330,6 +337,7 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 		// ENGINE B: Lightweight Direct Anthropic Messages API (direct-api)
 		// =====================================================================
 		llmMessages := buildAnthropicHistory(detail.Messages, userContent, req.ContextHint)
+		lastThinkingStep := -1
 		for step := 0; step < maxToolSteps; step++ {
 			if agentCtx.Err() != nil {
 				finalStatus = "cancelled"
@@ -365,6 +373,11 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 					if delta == "" {
 						return
 					}
+					if step > lastThinkingStep && thinkingBuf.Len() > 0 && !strings.HasSuffix(thinkingBuf.String(), "\n") {
+						thinkingBuf.WriteString("\n\n")
+						emitSSE("thinking_delta", map[string]any{"delta": "\n\n"})
+					}
+					lastThinkingStep = step
 					thinkingBuf.WriteString(delta)
 					emitSSE("thinking_delta", map[string]any{"delta": delta})
 				},

@@ -1133,6 +1133,9 @@ async function sendMessage(
     model: requestModel,
     thinkingEffort: requestThinking ?? '',
     createdAt: ts,
+    streamPhase: 'connecting',
+    streamPhaseStartedAt: Date.now(),
+    liveThinkingText: '',
   }
 
   mutateSessionDetail(targetSessionId, (detail) => ({
@@ -1198,6 +1201,10 @@ async function sendMessage(
         updateAssistant((m) => ({
           ...m,
           thinkingText: (m.thinkingText ?? '') + ev.data.delta,
+          liveThinkingText: (m.liveThinkingText ?? '') + ev.data.delta,
+          streamPhase: 'thinking',
+          streamPhaseStartedAt:
+            m.streamPhase === 'thinking' ? (m.streamPhaseStartedAt ?? Date.now()) : Date.now(),
         }))
         break
       }
@@ -1207,6 +1214,10 @@ async function sendMessage(
         updateAssistant((m) => ({
           ...m,
           content: m.content + ev.data.delta,
+          liveThinkingText: '',
+          streamPhase: 'answering',
+          streamPhaseStartedAt:
+            m.streamPhase === 'answering' ? (m.streamPhaseStartedAt ?? Date.now()) : Date.now(),
         }))
         break
       }
@@ -1236,6 +1247,10 @@ async function sendMessage(
           const exists = m.toolCalls.some((item) => item.id === tc.id)
           return {
             ...m,
+            liveThinkingText: '',
+            streamPhase: 'tool',
+            streamPhaseStartedAt:
+              m.streamPhase === 'tool' ? (m.streamPhaseStartedAt ?? Date.now()) : Date.now(),
             toolCalls: exists
               ? m.toolCalls.map((item) =>
                   item.id === tc.id
@@ -1372,19 +1387,28 @@ async function sendMessage(
         const tc = ev.data.toolCall
         updateAssistant((m) => {
           const exists = m.toolCalls.some((item) => item.id === tc.id)
+          const nextToolCalls = exists
+            ? m.toolCalls.map((item) =>
+                item.id === tc.id
+                  ? {
+                      ...tc,
+                      executionMode: tc.executionMode ?? item.executionMode,
+                      textOffset: tc.textOffset ?? item.textOffset,
+                    }
+                  : item,
+              )
+            : [...m.toolCalls, tc]
+          const hasActiveTool = nextToolCalls.some(
+            (item) => item.status === 'running' || item.status === 'pending_approval',
+          )
           return {
             ...m,
-            toolCalls: exists
-              ? m.toolCalls.map((item) =>
-                  item.id === tc.id
-                    ? {
-                        ...tc,
-                        executionMode: tc.executionMode ?? item.executionMode,
-                        textOffset: tc.textOffset ?? item.textOffset,
-                      }
-                    : item,
-                )
-              : [...m.toolCalls, tc],
+            toolCalls: nextToolCalls,
+            liveThinkingText: hasActiveTool ? (m.liveThinkingText ?? '') : '',
+            streamPhase: hasActiveTool ? 'tool' : 'analyzing',
+            streamPhaseStartedAt: hasActiveTool
+              ? (m.streamPhaseStartedAt ?? Date.now())
+              : Date.now(),
           }
         })
 
@@ -1441,6 +1465,9 @@ async function sendMessage(
           ...m,
           status: 'error',
           errorMessage: ev.data.message || '执行过程中发生错误',
+          streamPhase: undefined,
+          streamPhaseStartedAt: undefined,
+          liveThinkingText: '',
         }))
         pipActiveCommand.value = ''
         pipActiveToolCallId.value = ''

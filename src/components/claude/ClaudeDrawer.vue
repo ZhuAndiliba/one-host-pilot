@@ -875,12 +875,56 @@ function toolStatusClass(status: ClaudeToolCallRecord['status']): string {
   }
 }
 
-function isThinkingExpanded(msgId: string, isStreaming: boolean, hasContent: boolean): boolean {
-  if (msgId in thinkingExpandedMap.value) {
-    return Boolean(thinkingExpandedMap.value[msgId])
+function isThinkingExpanded(msg: ClaudeMessageDTO): boolean {
+  if (msg.id in thinkingExpandedMap.value) {
+    return Boolean(thinkingExpandedMap.value[msg.id])
   }
-  // Auto-open while actively thinking before answer text begins
-  return isStreaming && !hasContent
+  // Auto-open the top thinking block only during pre-tool thinking;
+  // post-tool live thinking renders inline right below the tool cards.
+  return (
+    msg.status === 'streaming' &&
+    msg.toolCalls.length === 0 &&
+    (msg.streamPhase === 'thinking' || !msg.content)
+  )
+}
+
+function hasActiveToolCall(msg: ClaudeMessageDTO): boolean {
+  return msg.toolCalls.some(
+    (tc) => tc.status === 'running' || tc.status === 'pending_approval',
+  )
+}
+
+const streamClockMs = ref(Date.now())
+let streamClockTimer: ReturnType<typeof setInterval> | null = null
+
+function clearStreamClock() {
+  if (streamClockTimer) {
+    clearInterval(streamClockTimer)
+    streamClockTimer = null
+  }
+}
+
+watch(
+  () => claudeStore.isResponding.value,
+  (active) => {
+    clearStreamClock()
+    if (active) {
+      streamClockMs.value = Date.now()
+      streamClockTimer = setInterval(() => {
+        streamClockMs.value = Date.now()
+      }, 1000)
+    }
+  },
+  { immediate: true },
+)
+
+function formatPhaseElapsed(startedAt?: number): string {
+  if (!startedAt) return ''
+  const sec = Math.floor((streamClockMs.value - startedAt) / 1000)
+  if (sec < 1) return ''
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  return `${min}m ${sec % 60}s`
 }
 
 function toggleThinking(msgId: string, currentVal: boolean) {
@@ -986,6 +1030,9 @@ watch(
     claudeStore.activeSessionId.value,
     activeSession.value?.messages.length ?? 0,
     activeSession.value?.messages[activeSession.value.messages.length - 1]?.content.length ?? 0,
+    activeSession.value?.messages[activeSession.value.messages.length - 1]?.thinkingText?.length ?? 0,
+    activeSession.value?.messages[activeSession.value.messages.length - 1]?.liveThinkingText?.length ?? 0,
+    activeSession.value?.messages[activeSession.value.messages.length - 1]?.streamPhase ?? '',
     activeSession.value?.messages[activeSession.value.messages.length - 1]?.toolCalls.length ?? 0,
     activeSession.value?.pendingApprovals.length ?? 0,
   ],
@@ -1195,6 +1242,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearThinkingEsc()
   clearDrawerEsc()
+  clearStreamClock()
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', handleDocumentPointerDown)
     window.removeEventListener('pointermove', handleFloatPointerMove)
@@ -1919,18 +1967,13 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     class="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] font-medium text-ink-muted hover:text-ink"
-                    @click="
-                      toggleThinking(
-                        msg.id,
-                        isThinkingExpanded(msg.id, msg.status === 'streaming', Boolean(msg.content)),
-                      )
-                    "
+                    @click="toggleThinking(msg.id, isThinkingExpanded(msg))"
                   >
                     <span class="inline-flex items-center gap-1.5">
                       <Brain class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
                       <span>思考过程</span>
                       <Loader2
-                        v-if="msg.status === 'streaming' && !msg.content"
+                        v-if="msg.status === 'streaming' && msg.streamPhase === 'thinking' && msg.toolCalls.length === 0"
                         class="h-3 w-3 animate-spin text-[var(--ll-marker)]"
                       />
                       <span v-else class="font-mono-num text-[10px] text-ink-faint">
@@ -1938,14 +1981,14 @@ onBeforeUnmount(() => {
                       </span>
                     </span>
                     <ChevronDown
-                      v-if="isThinkingExpanded(msg.id, msg.status === 'streaming', Boolean(msg.content))"
+                      v-if="isThinkingExpanded(msg)"
                       class="h-3.5 w-3.5"
                     />
                     <ChevronRight v-else class="h-3.5 w-3.5" />
                   </button>
 
                   <div
-                    v-if="isThinkingExpanded(msg.id, msg.status === 'streaming', Boolean(msg.content))"
+                    v-if="isThinkingExpanded(msg)"
                     class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words border-t border-border/70 px-2.5 py-2 text-[11px] leading-relaxed text-ink-muted"
                   >
                     {{ msg.thinkingText }}
@@ -2387,13 +2430,66 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
 
-                <!-- Streaming placeholder before first token -->
+                <!-- Live post-tool thinking block (rendered right below completed tool cards while reasoning) -->
                 <div
-                  v-if="msg.status === 'streaming' && !msg.content && msg.toolCalls.length === 0 && !msg.thinkingText"
-                  class="flex items-center gap-2 text-[11.5px] text-ink-muted"
+                  v-if="
+                    msg.status === 'streaming' &&
+                    !hasActiveToolCall(msg) &&
+                    msg.toolCalls.length > 0 &&
+                    msg.streamPhase === 'thinking' &&
+                    showThinkingSetting &&
+                    msg.liveThinkingText?.trim()
+                  "
+                  class="overflow-hidden rounded-md border border-border/80 bg-muted/35"
                 >
-                  <Loader2 class="h-3.5 w-3.5 animate-spin text-[var(--ll-marker)]" />
-                  <span>正在连接 Claude 控制面并分析上下文…</span>
+                  <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-ink-muted">
+                    <span class="inline-flex items-center gap-1.5">
+                      <Brain class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
+                      <span>正在结合工具结果思考…</span>
+                      <Loader2 class="h-3 w-3 animate-spin text-[var(--ll-marker)]" />
+                    </span>
+                    <span
+                      v-if="formatPhaseElapsed(msg.streamPhaseStartedAt)"
+                      class="font-mono-num text-[10px] text-ink-faint"
+                    >
+                      {{ formatPhaseElapsed(msg.streamPhaseStartedAt) }}
+                    </span>
+                  </div>
+                  <div class="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-t border-border/70 px-2.5 py-2 text-[11px] leading-relaxed text-ink-muted">
+                    {{ msg.liveThinkingText.trim() }}
+                  </div>
+                </div>
+
+                <!-- Live waiting / analyzing / connecting indicator (eliminates dead gap after tools complete) -->
+                <div
+                  v-else-if="
+                    msg.status === 'streaming' &&
+                    !hasActiveToolCall(msg) &&
+                    (
+                      (msg.toolCalls.length > 0 && (msg.streamPhase === 'analyzing' || msg.streamPhase === 'thinking')) ||
+                      (!msg.content && msg.toolCalls.length === 0 && !msg.thinkingText)
+                    )
+                  "
+                  class="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/25 px-2.5 py-1.5 text-[11.5px] text-ink-muted"
+                >
+                  <span class="inline-flex items-center gap-2">
+                    <Loader2 class="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ll-marker)]" />
+                    <span v-if="msg.toolCalls.length > 0 && msg.streamPhase === 'thinking'">
+                      正在深度思考…
+                    </span>
+                    <span v-else-if="msg.toolCalls.length > 0">
+                      工具执行完毕，正在分析结果并思考…
+                    </span>
+                    <span v-else>
+                      正在连接 Claude 控制面并分析上下文…
+                    </span>
+                  </span>
+                  <span
+                    v-if="formatPhaseElapsed(msg.streamPhaseStartedAt)"
+                    class="shrink-0 font-mono-num text-[10.5px] text-ink-faint"
+                  >
+                    {{ formatPhaseElapsed(msg.streamPhaseStartedAt) }}
+                  </span>
                 </div>
 
                 <!-- Error / Cancelled Banner -->

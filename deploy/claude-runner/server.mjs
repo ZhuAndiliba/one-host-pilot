@@ -264,7 +264,9 @@ export function createRunnerServer(options = {}) {
         args.push('--model', model);
       }
       if (thinkingEffort !== 'off' && VALID_EFFORTS.has(thinkingEffort)) {
-        args.push('--effort', thinkingEffort);
+        // Explicit summarized display ensures Claude Code CLI 2.1.x streams visible
+        // thinking_delta summaries in non-interactive -p stream-json mode instead of empty updates/omitted blocks.
+        args.push('--effort', thinkingEffort, '--thinking-display', 'summarized');
       }
       if (appendSystemPrompt.trim()) {
         args.push('--append-system-prompt', appendSystemPrompt);
