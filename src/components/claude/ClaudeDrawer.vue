@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
@@ -15,14 +15,17 @@ import {
   Compass,
   Copy,
   Globe,
+  GripHorizontal,
   History,
   Layers,
   Loader2,
+  Maximize2,
   MessageSquarePlus,
   Minimize2,
   PanelRight,
   Pause,
   Pencil,
+  PictureInPicture2,
   RefreshCw,
   Search,
   SendHorizontal,
@@ -96,6 +99,205 @@ const isXlViewport = useViewportXl()
 const isDockedLayout = computed<boolean>(
   () => claudeStore.dockMode.value === 'docked' && isXlViewport.value,
 )
+
+const isFloatingLayout = computed<boolean>(
+  () => claudeStore.dockMode.value === 'floating',
+)
+
+// Floating window geometry, drag & resize state (persisted in localStorage)
+const FLOAT_RECT_STORAGE_KEY = 'ohp_claude_float_rect'
+const FLOAT_DEFAULT_W = 480
+const FLOAT_DEFAULT_H = 660
+const FLOAT_MIN_W = 360
+const FLOAT_MAX_W = 900
+const FLOAT_MIN_H = 380
+const FLOAT_MINIMIZED_W = 300
+const FLOAT_MINIMIZED_H = 54
+
+function loadInitialFloatRect(): { left: number; top: number; width: number; height: number } | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(FLOAT_RECT_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<{ left: number; top: number; width: number; height: number }>
+    if (
+      typeof parsed.left === 'number' &&
+      typeof parsed.top === 'number' &&
+      typeof parsed.width === 'number' &&
+      typeof parsed.height === 'number' &&
+      Number.isFinite(parsed.left) &&
+      Number.isFinite(parsed.top) &&
+      Number.isFinite(parsed.width) &&
+      Number.isFinite(parsed.height)
+    ) {
+      return {
+        left: parsed.left,
+        top: parsed.top,
+        width: Math.min(FLOAT_MAX_W, Math.max(FLOAT_MIN_W, parsed.width)),
+        height: Math.max(FLOAT_MIN_H, parsed.height),
+      }
+    }
+  } catch {
+    // ignore malformed saved rect
+  }
+  return null
+}
+
+const initialFloatRect = loadInitialFloatRect()
+const floatWidth = ref<number>(initialFloatRect?.width ?? FLOAT_DEFAULT_W)
+const floatHeight = ref<number>(initialFloatRect?.height ?? FLOAT_DEFAULT_H)
+const floatPos = ref<{ left: number; top: number } | null>(
+  initialFloatRect ? { left: initialFloatRect.left, top: initialFloatRect.top } : null,
+)
+const floatingMinimized = ref<boolean>(false)
+const isDraggingFloat = ref<boolean>(false)
+const isResizingFloat = ref<boolean>(false)
+
+let floatDragStartX = 0
+let floatDragStartY = 0
+let floatDragOriginLeft = 0
+let floatDragOriginTop = 0
+let floatResizeStartX = 0
+let floatResizeStartY = 0
+let floatResizeOriginW = FLOAT_DEFAULT_W
+let floatResizeOriginH = FLOAT_DEFAULT_H
+
+function clampFloatPosition(left: number, top: number, width: number, height: number) {
+  if (typeof window === 'undefined') return { left, top }
+  const margin = 8
+  const effW = Math.min(width, Math.max(260, window.innerWidth - margin * 2))
+  const effH = Math.min(height, Math.max(54, window.innerHeight - margin * 2))
+  const maxLeft = Math.max(margin, window.innerWidth - effW - margin)
+  const maxTop = Math.max(margin, window.innerHeight - effH - margin)
+  return {
+    left: Math.round(Math.min(Math.max(margin, left), maxLeft)),
+    top: Math.round(Math.min(Math.max(margin, top), maxTop)),
+  }
+}
+
+function saveFloatRect() {
+  if (typeof window === 'undefined' || !floatPos.value) return
+  try {
+    window.localStorage.setItem(
+      FLOAT_RECT_STORAGE_KEY,
+      JSON.stringify({
+        left: floatPos.value.left,
+        top: floatPos.value.top,
+        width: floatWidth.value,
+        height: floatHeight.value,
+      }),
+    )
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clampExistingFloatPos() {
+  if (!floatPos.value) return
+  const w = floatingMinimized.value ? FLOAT_MINIMIZED_W : floatWidth.value
+  const h = floatingMinimized.value ? FLOAT_MINIMIZED_H : floatHeight.value
+  floatPos.value = clampFloatPosition(floatPos.value.left, floatPos.value.top, w, h)
+}
+
+const floatingPanelStyle = computed<CSSProperties>(() => {
+  if (!isFloatingLayout.value) return {}
+  const width = floatingMinimized.value
+    ? `min(${FLOAT_MINIMIZED_W}px, 92vw)`
+    : `min(${floatWidth.value}px, 94vw)`
+  const height = floatingMinimized.value
+    ? 'auto'
+    : `min(${floatHeight.value}px, 88vh)`
+  if (floatPos.value) {
+    return {
+      left: `${floatPos.value.left}px`,
+      top: `${floatPos.value.top}px`,
+      width,
+      height,
+    }
+  }
+  return {
+    right: '20px',
+    bottom: '20px',
+    width,
+    height,
+  }
+})
+
+function startFloatDrag(event: PointerEvent) {
+  if (!isFloatingLayout.value) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a, select, input')) return
+  const panelEl = (event.currentTarget as HTMLElement)?.closest('[data-claude-panel]') as HTMLElement | null
+  if (!panelEl) return
+
+  event.preventDefault()
+  const rect = panelEl.getBoundingClientRect()
+  isDraggingFloat.value = true
+  floatDragStartX = event.clientX
+  floatDragStartY = event.clientY
+  floatDragOriginLeft = rect.left
+  floatDragOriginTop = rect.top
+  floatPos.value = { left: Math.round(rect.left), top: Math.round(rect.top) }
+}
+
+function startFloatResize(event: PointerEvent) {
+  if (!isFloatingLayout.value || floatingMinimized.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  const panelEl = (event.currentTarget as HTMLElement)?.closest('[data-claude-panel]') as HTMLElement | null
+  if (panelEl && !floatPos.value) {
+    const rect = panelEl.getBoundingClientRect()
+    floatPos.value = { left: Math.round(rect.left), top: Math.round(rect.top) }
+  }
+  isResizingFloat.value = true
+  floatResizeStartX = event.clientX
+  floatResizeStartY = event.clientY
+  floatResizeOriginW = floatWidth.value
+  floatResizeOriginH = floatHeight.value
+}
+
+function handleFloatPointerMove(event: PointerEvent) {
+  if (isDraggingFloat.value) {
+    const dx = event.clientX - floatDragStartX
+    const dy = event.clientY - floatDragStartY
+    const w = floatingMinimized.value ? FLOAT_MINIMIZED_W : floatWidth.value
+    const h = floatingMinimized.value ? FLOAT_MINIMIZED_H : floatHeight.value
+    floatPos.value = clampFloatPosition(floatDragOriginLeft + dx, floatDragOriginTop + dy, w, h)
+    return
+  }
+  if (isResizingFloat.value && typeof window !== 'undefined') {
+    const dx = event.clientX - floatResizeStartX
+    const dy = event.clientY - floatResizeStartY
+    const maxH = Math.max(FLOAT_MIN_H, Math.round(window.innerHeight * 0.92))
+    floatWidth.value = Math.min(FLOAT_MAX_W, Math.max(FLOAT_MIN_W, Math.round(floatResizeOriginW + dx)))
+    floatHeight.value = Math.min(maxH, Math.max(FLOAT_MIN_H, Math.round(floatResizeOriginH + dy)))
+    clampExistingFloatPos()
+  }
+}
+
+function handleFloatPointerUp() {
+  if (isDraggingFloat.value || isResizingFloat.value) {
+    isDraggingFloat.value = false
+    isResizingFloat.value = false
+    saveFloatRect()
+  }
+}
+
+function handleToggleFloating() {
+  floatingMinimized.value = false
+  claudeStore.toggleFloatingMode()
+  if (claudeStore.dockMode.value === 'floating') {
+    clampExistingFloatPos()
+  }
+}
+
+function handleToggleFloatMinimized() {
+  floatingMinimized.value = !floatingMinimized.value
+  if (!floatingMinimized.value) {
+    clampExistingFloatPos()
+    void scrollToBottom()
+  }
+}
 
 const SCOPE_TYPE_LABELS: Record<ChatScopeType, string> = {
   global: '全局',
@@ -944,7 +1146,7 @@ function clearThinkingEsc() {
 }
 
 watch(
-  () => claudeStore.isOpen.value && !isDockedLayout.value,
+  () => claudeStore.isOpen.value && !isDockedLayout.value && !isFloatingLayout.value,
   (active) => {
     clearDrawerEsc()
     if (active) {
@@ -959,6 +1161,14 @@ watch(
   },
   { immediate: true },
 )
+
+watch(isFloatingLayout, (floating) => {
+  if (!floating) {
+    floatingMinimized.value = false
+  } else {
+    clampExistingFloatPos()
+  }
+})
 
 watch(
   () => claudeStore.isOpen.value && showThinkingPopover.value,
@@ -976,6 +1186,9 @@ watch(
 onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('pointerdown', handleDocumentPointerDown)
+    window.addEventListener('pointermove', handleFloatPointerMove)
+    window.addEventListener('pointerup', handleFloatPointerUp)
+    window.addEventListener('resize', clampExistingFloatPos)
   }
 })
 
@@ -984,6 +1197,9 @@ onBeforeUnmount(() => {
   clearDrawerEsc()
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', handleDocumentPointerDown)
+    window.removeEventListener('pointermove', handleFloatPointerMove)
+    window.removeEventListener('pointerup', handleFloatPointerUp)
+    window.removeEventListener('resize', clampExistingFloatPos)
   }
   if (copiedCodeTimer) clearTimeout(copiedCodeTimer)
 })
@@ -1001,7 +1217,7 @@ onBeforeUnmount(() => {
       leave-to-class="opacity-0"
     >
       <div
-        v-if="claudeStore.isOpen.value && !isDockedLayout"
+        v-if="claudeStore.isOpen.value && !isDockedLayout && !isFloatingLayout"
         data-overlay-layer="true"
         class="fixed inset-0 z-[var(--z-assistant)] pointer-events-auto bg-black/35 backdrop-blur-[1px]"
         aria-hidden="true"
@@ -1009,39 +1225,62 @@ onBeforeUnmount(() => {
       />
     </Transition>
 
-    <!-- Main Unified Panel (Right Drawer Overlay OR Right Side-by-Side Docked Split Pane) -->
+    <!-- Main Unified Panel (Right Drawer Overlay, Right Docked Split Pane, OR Detachable Floating Window) -->
     <Transition
-      enter-active-class="transition duration-180 ease-out"
-      enter-from-class="translate-x-full"
-      enter-to-class="translate-x-0"
-      leave-active-class="transition duration-140 ease-in"
-      leave-from-class="translate-x-0"
-      leave-to-class="translate-x-full"
+      :enter-active-class="isFloatingLayout ? 'transition duration-150 ease-out' : 'transition duration-180 ease-out'"
+      :enter-from-class="isFloatingLayout ? 'scale-95 opacity-0' : 'translate-x-full'"
+      :enter-to-class="isFloatingLayout ? 'scale-100 opacity-100' : 'translate-x-0'"
+      :leave-active-class="isFloatingLayout ? 'transition duration-120 ease-in' : 'transition duration-140 ease-in'"
+      :leave-from-class="isFloatingLayout ? 'scale-100 opacity-100' : 'translate-x-0'"
+      :leave-to-class="isFloatingLayout ? 'scale-95 opacity-0' : 'translate-x-full'"
     >
       <aside
         v-if="claudeStore.isOpen.value"
         data-overlay-layer="true"
+        data-claude-panel="true"
         role="complementary"
         aria-label="Claude AI 运维助手"
+        :style="floatingPanelStyle"
         :class="[
-          'fixed inset-y-0 right-0 z-[var(--z-assistant)] pointer-events-auto flex h-dvh flex-col overflow-hidden',
-          isDockedLayout
-            ? 'w-[440px]'
-            : 'w-[500px] max-w-[95vw]',
-          isLooseleaf
-            ? 'border-l-[1.5px] border-[var(--ll-border-strong)] bg-paper text-ink shadow-[-4px_0_0_rgba(28,25,21,0.16)]'
-            : 'border-l border-border bg-card text-foreground shadow-2xl',
+          'fixed z-[var(--z-assistant)] pointer-events-auto flex flex-col overflow-hidden',
+          isFloatingLayout
+            ? [
+                'rounded-xl',
+                isDraggingFloat || isResizingFloat ? 'select-none' : '',
+                isLooseleaf
+                  ? 'border-[1.5px] border-[var(--ll-border-strong)] bg-paper text-ink shadow-[4px_4px_0_rgba(28,25,21,0.22)]'
+                  : 'border border-border/90 bg-card text-foreground shadow-[0_24px_60px_-15px_rgba(0,0,0,0.45)] ring-1 ring-black/5 dark:ring-white/10',
+              ]
+            : [
+                'inset-y-0 right-0 h-dvh',
+                isDockedLayout ? 'w-[440px]' : 'w-[500px] max-w-[95vw]',
+                isLooseleaf
+                  ? 'border-l-[1.5px] border-[var(--ll-border-strong)] bg-paper text-ink shadow-[-4px_0_0_rgba(28,25,21,0.16)]'
+                  : 'border-l border-border bg-card text-foreground shadow-2xl',
+              ],
         ]"
       >
-        <!-- Top Header Bar -->
+        <!-- Top Header Bar (Draggable in Floating Mode) -->
         <header
-          :class="
-            isLooseleaf
-              ? 'flex shrink-0 items-center justify-between gap-2 border-b-[1.5px] border-[var(--ll-border)] bg-paper-2/85 px-3 py-2'
-              : 'flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-2'
-          "
+          :class="[
+            'flex shrink-0 items-center justify-between gap-2 px-3 py-2',
+            floatingMinimized && isFloatingLayout
+              ? ''
+              : isLooseleaf
+                ? 'border-b-[1.5px] border-[var(--ll-border)]'
+                : 'border-b border-border',
+            isLooseleaf ? 'bg-paper-2/85' : 'bg-card',
+            isFloatingLayout ? 'cursor-grab select-none active:cursor-grabbing' : '',
+          ]"
+          @pointerdown="startFloatDrag"
+          @dblclick="isFloatingLayout && handleToggleFloatMinimized()"
         >
           <div class="flex min-w-0 items-center gap-2">
+            <GripHorizontal
+              v-if="isFloatingLayout"
+              class="h-3.5 w-3.5 shrink-0 text-ink-faint"
+              aria-hidden="true"
+            />
             <span
               :class="
                 isLooseleaf
@@ -1079,59 +1318,91 @@ onBeforeUnmount(() => {
 
           <!-- Header Action Controls -->
           <div class="flex shrink-0 items-center gap-1">
+            <template v-if="!(isFloatingLayout && floatingMinimized)">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="h-7 w-7"
+                title="以当前页面范围新建会话"
+                aria-label="新建会话"
+                @click="handleCreateForCurrentPage"
+              >
+                <MessageSquarePlus class="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                variant="ghost"
+                size="xs"
+                class="h-7 px-1.5"
+                :class="showHistory ? 'bg-accent text-accent-foreground' : ''"
+                title="查看历史会话与清理"
+                @click="showHistory = !showHistory"
+              >
+                <History class="h-3.5 w-3.5" />
+                <span class="font-mono-num text-[10.5px]">{{ claudeStore.sortedSessions.value.length }}</span>
+              </Button>
+
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="h-7 w-7"
+                :class="claudeStore.pipOpen.value ? 'bg-accent text-[var(--ll-marker)]' : ''"
+                title="打开/关闭悬浮实时终端窗"
+                aria-label="悬浮实时终端"
+                @click="claudeStore.togglePip()"
+              >
+                <Terminal class="h-3.5 w-3.5" />
+              </Button>
+
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="hidden h-7 w-7 xl:inline-flex"
+                :class="claudeStore.dockMode.value === 'docked' ? 'bg-accent text-[var(--ll-marker)]' : ''"
+                :title="
+                  claudeStore.dockMode.value === 'docked'
+                    ? '当前为右侧停靠分栏，点击切换浮层抽屉'
+                    : '停靠到右侧并排操作'
+                "
+                aria-label="切换停靠或浮层模式"
+                @click="claudeStore.toggleDockMode()"
+              >
+                <PanelRight v-if="claudeStore.dockMode.value === 'docked'" class="h-3.5 w-3.5" />
+                <Columns2 v-else class="h-3.5 w-3.5" />
+              </Button>
+            </template>
+
             <Button
               variant="ghost"
               size="icon-sm"
               class="h-7 w-7"
-              title="以当前页面范围新建会话"
-              aria-label="新建会话"
-              @click="handleCreateForCurrentPage"
-            >
-              <MessageSquarePlus class="h-3.5 w-3.5" />
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="xs"
-              class="h-7 px-1.5"
-              :class="showHistory ? 'bg-accent text-accent-foreground' : ''"
-              title="查看历史会话与清理"
-              @click="showHistory = !showHistory"
-            >
-              <History class="h-3.5 w-3.5" />
-              <span class="font-mono-num text-[10.5px]">{{ claudeStore.sortedSessions.value.length }}</span>
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="h-7 w-7"
-              :class="claudeStore.pipOpen.value ? 'bg-accent text-[var(--ll-marker)]' : ''"
-              title="打开/关闭悬浮实时终端窗"
-              aria-label="悬浮实时终端"
-              @click="claudeStore.togglePip()"
-            >
-              <Terminal class="h-3.5 w-3.5" />
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="hidden h-7 w-7 xl:inline-flex"
-              :class="claudeStore.dockMode.value === 'docked' ? 'bg-accent text-[var(--ll-marker)]' : ''"
+              :class="isFloatingLayout ? 'bg-accent text-[var(--ll-marker)]' : ''"
               :title="
-                claudeStore.dockMode.value === 'docked'
-                  ? '当前为右侧停靠分栏，点击切换浮层抽屉'
-                  : '当前为浮层抽屉，点击停靠到右侧并排操作'
+                isFloatingLayout
+                  ? '当前为独立悬浮窗（可拖拽/缩放），点击收回侧边栏'
+                  : '弹出为独立悬浮窗（可自由拖拽、缩放，不遮挡主页面操作）'
               "
-              aria-label="切换停靠或浮层模式"
-              @click="claudeStore.toggleDockMode()"
+              aria-label="切换独立悬浮窗模式"
+              @click="handleToggleFloating"
             >
-              <PanelRight v-if="claudeStore.dockMode.value === 'docked'" class="h-3.5 w-3.5" />
-              <Columns2 v-else class="h-3.5 w-3.5" />
+              <PictureInPicture2 class="h-3.5 w-3.5" />
             </Button>
 
             <Button
+              v-if="isFloatingLayout"
+              variant="ghost"
+              size="icon-sm"
+              class="h-7 w-7"
+              :title="floatingMinimized ? '展开悬浮聊天窗' : '收起为迷你悬浮条'"
+              :aria-label="floatingMinimized ? '展开悬浮聊天窗' : '收起为迷你悬浮条'"
+              @click="handleToggleFloatMinimized"
+            >
+              <Maximize2 v-if="floatingMinimized" class="h-3.5 w-3.5" />
+              <Minimize2 v-else class="h-3.5 w-3.5" />
+            </Button>
+
+            <Button
+              v-if="!(isFloatingLayout && floatingMinimized)"
               variant="ghost"
               size="icon-sm"
               class="h-7 w-7"
@@ -1146,7 +1417,7 @@ onBeforeUnmount(() => {
               variant="ghost"
               size="icon-sm"
               class="h-7 w-7"
-              title="关闭 (Esc)"
+              :title="isFloatingLayout ? '关闭悬浮窗' : '关闭 (Esc)'"
               aria-label="关闭 Claude 面板"
               @click="claudeStore.closeDrawer()"
             >
@@ -1154,6 +1425,8 @@ onBeforeUnmount(() => {
             </Button>
           </div>
         </header>
+
+        <template v-if="!(isFloatingLayout && floatingMinimized)">
 
         <!-- Bound Context Scope Strip -->
         <div
@@ -2286,6 +2559,18 @@ onBeforeUnmount(() => {
               </div>
             </Transition>
           </div>
+        </div>
+        </template>
+
+        <!-- Bottom-right resize grip in floating mode -->
+        <div
+          v-if="isFloatingLayout && !floatingMinimized"
+          class="absolute right-0 bottom-0 z-10 h-4 w-4 cursor-nwse-resize"
+          title="拖拽调整悬浮窗大小"
+          aria-hidden="true"
+          @pointerdown="startFloatResize"
+        >
+          <span class="pointer-events-none absolute right-1 bottom-1 block h-2 w-2 border-r-2 border-b-2 border-ink-faint/60" />
         </div>
       </aside>
     </Transition>

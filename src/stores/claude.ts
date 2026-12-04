@@ -62,7 +62,11 @@ function writeStorage(key: string, value: string): void {
 }
 
 function loadInitialDockMode(): ClaudeDockMode {
-  return readStorage(DOCK_MODE_STORAGE_KEY) === 'docked' ? 'docked' : 'drawer'
+  const saved = readStorage(DOCK_MODE_STORAGE_KEY)
+  if (saved === 'docked' || saved === 'floating' || saved === 'drawer') {
+    return saved
+  }
+  return 'drawer'
 }
 
 function loadInitialPipMode(): ClaudePipMode {
@@ -471,13 +475,28 @@ function clearPipLogs(): void {
  * Drawer & Dock Mode Controls
  * ========================================================================== */
 
+let lastSideDockMode: 'drawer' | 'docked' =
+  dockMode.value === 'docked' ? 'docked' : 'drawer'
+
 function setDockMode(mode: ClaudeDockMode): void {
+  if (mode === 'drawer' || mode === 'docked') {
+    lastSideDockMode = mode
+  }
   dockMode.value = mode
   writeStorage(DOCK_MODE_STORAGE_KEY, mode)
 }
 
 function toggleDockMode(): void {
   setDockMode(dockMode.value === 'docked' ? 'drawer' : 'docked')
+}
+
+function toggleFloatingMode(): void {
+  if (dockMode.value === 'floating') {
+    setDockMode(lastSideDockMode)
+  } else {
+    lastSideDockMode = dockMode.value === 'docked' ? 'docked' : 'drawer'
+    setDockMode('floating')
+  }
 }
 
 function openDrawer(): void {
@@ -1657,6 +1676,7 @@ export function useClaudeStore() {
     dockMode,
     setDockMode,
     toggleDockMode,
+    toggleFloatingMode,
     openDrawer,
     closeDrawer,
     toggleDrawer,

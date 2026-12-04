@@ -20,7 +20,7 @@ export type ClaudePermissionTier =
 
 export type ClaudeScopeType = ChatScopeType
 
-export type ClaudeDockMode = 'drawer' | 'docked'
+export type ClaudeDockMode = 'drawer' | 'docked' | 'floating'
 
 export type ClaudePipMode = 'auto' | 'quiet'
 
