@@ -60,10 +60,11 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 		model = strings.TrimSpace(detail.Model)
 	}
 	if model == "" {
-		model = strings.TrimSpace(cfg.DefaultModel)
+		model = resolveClaudeModel("", cfg)
 	}
 	if model == "" {
-		model = claudeapi.DefaultModel
+		writeError(w, http.StatusBadRequest, "尚未获取或选择模型，请先在 Claude 设置中在线获取模型或添加自定义模型")
+		return
 	}
 
 	effort := strings.TrimSpace(req.ThinkingEffort)

@@ -388,7 +388,7 @@ func DefaultClaudeConfigRecord() ClaudeConfigRecord {
 		RuntimeMode:           "claude-code",
 		BaseURL:               claudeapi.DefaultBaseURL,
 		AuthHeaderMode:        claudeapi.AuthHeaderXAPIKey,
-		DefaultModel:          claudeapi.DefaultModel,
+		DefaultModel:          "",
 		CustomModels:          []string{},
 		ThinkingEffort:        claudeapi.ThinkingMedium,
 		ShowThinking:          true,

@@ -6,6 +6,8 @@ import {
   ArrowUpRight,
   Boxes,
   Check,
+  ChevronDown,
+  ChevronUp,
   Container,
   Copy,
   Cpu,
@@ -42,7 +44,9 @@ const themeStore = useThemeStore()
 const claudeStore = useClaudeStore()
 
 const activeThemeChoice = themeStore.activeThemeChoice
+const DEFAULT_AUDIT_ROWS = 20
 const auditFilter = ref<'all' | AuditResult>('all')
+const auditExpanded = ref(false)
 
 const kernelInfo = ref<KernelInfoResponse | null>(null)
 const copiedPubkey = ref(false)
@@ -230,6 +234,22 @@ const filteredAuditLogs = computed(() => {
   return opsStore.auditLogs.value.filter((entry) => entry.result === auditFilter.value)
 })
 
+const hasMoreAuditLogs = computed(() => filteredAuditLogs.value.length > DEFAULT_AUDIT_ROWS)
+
+const visibleAuditLogs = computed(() =>
+  auditExpanded.value
+    ? filteredAuditLogs.value
+    : filteredAuditLogs.value.slice(0, DEFAULT_AUDIT_ROWS),
+)
+
+const hiddenAuditCount = computed(() =>
+  Math.max(0, filteredAuditLogs.value.length - DEFAULT_AUDIT_ROWS),
+)
+
+watch(auditFilter, () => {
+  auditExpanded.value = false
+})
+
 const blockedCount = computed(
   () => opsStore.auditLogs.value.filter((entry) => entry.result === 'blocked').length,
 )
@@ -407,9 +427,17 @@ function goHostAudit(hostId: string) {
                     size="xs"
                     mono
                     class="max-w-[200px] truncate"
-                    :title="`已配置 · ${claudeConfig.defaultModel}`"
+                    :title="
+                      claudeConfig.customModels[0] || claudeConfig.defaultModel
+                        ? `已配置 · ${claudeConfig.customModels[0] || claudeConfig.defaultModel}`
+                        : '已配置 · 按接口拉取模型'
+                    "
                   >
-                    已配置 · {{ claudeConfig.defaultModel }}
+                    {{
+                      claudeConfig.customModels[0] || claudeConfig.defaultModel
+                        ? `已配置 · ${claudeConfig.customModels[0] || claudeConfig.defaultModel}`
+                        : '已配置 · 已就绪'
+                    }}
                   </Badge>
                   <Badge v-else-if="claudeConfig" variant="warn" size="xs">
                     未配置 API
@@ -522,7 +550,7 @@ function goHostAudit(hostId: string) {
           </Badge>
         </div>
 
-        <div class="flex items-center gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             class="h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors"
@@ -559,6 +587,26 @@ function goHostAudit(hostId: string) {
           >
             已拦截 ({{ blockedCount }})
           </button>
+          <Button
+            v-if="hasMoreAuditLogs"
+            type="button"
+            variant="outline"
+            size="xs"
+            class="h-6 px-2 text-[11px]"
+            :aria-expanded="auditExpanded"
+            aria-controls="global-audit-table"
+            @click="auditExpanded = !auditExpanded"
+          >
+            <ChevronUp v-if="auditExpanded" class="h-3 w-3" />
+            <ChevronDown v-else class="h-3 w-3" />
+            <span>
+              {{
+                auditExpanded
+                  ? `收起至最近 ${DEFAULT_AUDIT_ROWS} 条`
+                  : `展开全部 (${filteredAuditLogs.length})`
+              }}
+            </span>
+          </Button>
         </div>
       </div>
 
@@ -567,88 +615,122 @@ function goHostAudit(hostId: string) {
           暂无操作记录。
         </div>
 
-        <div v-else class="overflow-x-auto">
-          <table class="w-full min-w-[720px] border-collapse text-left text-xs">
-            <thead>
-              <tr class="border-b border-border bg-muted/50 text-[11px] text-muted-foreground">
-                <th class="px-3 py-2 font-medium">时间</th>
-                <th class="px-3 py-2 font-medium">操作者</th>
-                <th class="px-3 py-2 font-medium">对象</th>
-                <th class="px-3 py-2 font-medium">动作</th>
-                <th class="px-3 py-2 font-medium">结果</th>
-                <th class="px-3 py-2 font-medium">说明</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border">
-              <tr
-                v-for="entry in filteredAuditLogs"
-                :key="entry.id"
-                class="align-top transition-colors hover:bg-surface-hover/70"
-              >
-                <td
-                  class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-muted"
-                  :title="formatFullLocalTime(entry.timestamp)"
+        <template v-else>
+          <div id="global-audit-table" class="overflow-x-auto">
+            <table class="w-full min-w-[720px] border-collapse text-left text-xs">
+              <thead>
+                <tr class="border-b border-border bg-muted/50 text-[11px] text-muted-foreground">
+                  <th class="px-3 py-2 font-medium">时间</th>
+                  <th class="px-3 py-2 font-medium">操作者</th>
+                  <th class="px-3 py-2 font-medium">对象</th>
+                  <th class="px-3 py-2 font-medium">动作</th>
+                  <th class="px-3 py-2 font-medium">结果</th>
+                  <th class="px-3 py-2 font-medium">说明</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border">
+                <tr
+                  v-for="entry in visibleAuditLogs"
+                  :key="entry.id"
+                  class="align-top transition-colors hover:bg-surface-hover/70"
                 >
-                  {{ formatTimeShort(entry.timestamp) }}
-                </td>
-                <td class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-2">
-                  {{ entry.actor }}
-                </td>
-                <td class="px-3 py-2">
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="outline" size="xs">
-                      {{ TARGET_TYPE_LABELS[entry.targetType] ?? entry.targetType }}
-                    </Badge>
-                    <span class="font-mono-num text-[11px] font-medium text-ink">
-                      {{ entry.targetLabel }}
-                    </span>
-                    <button
-                      v-if="entry.hostId && entry.hostId !== 'global'"
-                      type="button"
-                      class="font-mono-num inline-flex cursor-pointer items-center gap-0.5 text-[10px] text-[var(--ll-marker)] hover:underline"
-                      @click="goHostAudit(entry.hostId)"
-                    >
-                      <span>{{ entry.hostId }}</span>
-                      <ArrowUpRight class="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                </td>
-                <td class="whitespace-nowrap px-3 py-2">
-                  <div class="flex items-center gap-1.5">
-                    <span class="font-medium text-ink" :title="entry.action">
-                      {{ formatAuditAction(entry.action) }}
-                    </span>
-                    <Badge v-if="entry.viaConfirmation" variant="secondary" size="xs">
-                      已确认
-                    </Badge>
-                  </div>
-                </td>
-                <td class="whitespace-nowrap px-3 py-2">
-                  <InkBadge
-                    :status="
-                      entry.result === 'success'
-                        ? 'ok'
-                        : entry.result === 'blocked'
-                          ? 'danger'
-                          : 'warn'
-                    "
-                    :label="
-                      entry.result === 'success'
-                        ? '成功'
-                        : entry.result === 'blocked'
-                          ? '已拦截'
-                          : '失败'
-                    "
-                    size="xs"
-                  />
-                </td>
-                <td class="max-w-[360px] px-3 py-2 text-[11px] leading-relaxed text-ink-2">
-                  {{ entry.detail }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                  <td
+                    class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-muted"
+                    :title="formatFullLocalTime(entry.timestamp)"
+                  >
+                    {{ formatTimeShort(entry.timestamp) }}
+                  </td>
+                  <td class="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] text-ink-2">
+                    {{ entry.actor }}
+                  </td>
+                  <td class="px-3 py-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" size="xs">
+                        {{ TARGET_TYPE_LABELS[entry.targetType] ?? entry.targetType }}
+                      </Badge>
+                      <span class="font-mono-num text-[11px] font-medium text-ink">
+                        {{ entry.targetLabel }}
+                      </span>
+                      <button
+                        v-if="entry.hostId && entry.hostId !== 'global'"
+                        type="button"
+                        class="font-mono-num inline-flex cursor-pointer items-center gap-0.5 text-[10px] text-[var(--ll-marker)] hover:underline"
+                        @click="goHostAudit(entry.hostId)"
+                      >
+                        <span>{{ entry.hostId }}</span>
+                        <ArrowUpRight class="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-2">
+                    <div class="flex items-center gap-1.5">
+                      <span class="font-medium text-ink" :title="entry.action">
+                        {{ formatAuditAction(entry.action) }}
+                      </span>
+                      <Badge v-if="entry.viaConfirmation" variant="secondary" size="xs">
+                        已确认
+                      </Badge>
+                    </div>
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-2">
+                    <InkBadge
+                      :status="
+                        entry.result === 'success'
+                          ? 'ok'
+                          : entry.result === 'blocked'
+                            ? 'danger'
+                            : 'warn'
+                      "
+                      :label="
+                        entry.result === 'success'
+                          ? '成功'
+                          : entry.result === 'blocked'
+                            ? '已拦截'
+                            : '失败'
+                      "
+                      size="xs"
+                    />
+                  </td>
+                  <td class="max-w-[360px] px-3 py-2 text-[11px] leading-relaxed text-ink-2">
+                    {{ entry.detail }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div
+            v-if="hasMoreAuditLogs"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-b-[var(--ll-radius)] border-t border-border bg-muted/30 px-3 py-2 text-[11px] text-ink-muted"
+          >
+            <span class="font-mono-num">
+              {{
+                auditExpanded
+                  ? `已展开全部 ${filteredAuditLogs.length} 条记录`
+                  : `仅显示最近 ${DEFAULT_AUDIT_ROWS} 条，另有 ${hiddenAuditCount} 条已折叠（共 ${filteredAuditLogs.length} 条）`
+              }}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              class="h-6 px-2.5 text-[11px]"
+              :aria-expanded="auditExpanded"
+              aria-controls="global-audit-table"
+              @click="auditExpanded = !auditExpanded"
+            >
+              <ChevronUp v-if="auditExpanded" class="h-3 w-3" />
+              <ChevronDown v-else class="h-3 w-3" />
+              <span>
+                {{
+                  auditExpanded
+                    ? `收起至最近 ${DEFAULT_AUDIT_ROWS} 条`
+                    : `展开剩余 ${hiddenAuditCount} 条`
+                }}
+              </span>
+            </Button>
+          </div>
+        </template>
       </InkCard>
     </section>
 

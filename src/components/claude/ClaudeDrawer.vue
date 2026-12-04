@@ -801,6 +801,12 @@ watch(
       void claudeStore.bootstrap()
       if (!claudeStore.config.value && !claudeStore.loadingConfig.value) {
         void claudeStore.loadConfig(true)
+      } else if (
+        claudeStore.config.value?.hasApiKey &&
+        claudeStore.fetchedModels.value.length === 0 &&
+        !claudeStore.fetchingModels.value
+      ) {
+        void claudeStore.fetchAvailableModels()
       }
     } else {
       showThinkingPopover.value = false
@@ -899,6 +905,10 @@ function handleDocumentPointerDown(event: PointerEvent) {
 async function handleSend(preset?: string) {
   const text = (preset ?? draft.value).trim()
   if (!text || claudeStore.isResponding.value) return
+  if (!effectiveModel.value) {
+    opsStore.setFeedback('warn', '尚未获取模型，请先点击模型旁的刷新按钮拉取或在设置中添加自定义模型。')
+    return
+  }
   showThinkingPopover.value = false
   if (!preset) {
     draft.value = ''
@@ -2204,6 +2214,9 @@ onBeforeUnmount(() => {
                   class="h-6 max-w-[175px] cursor-pointer truncate rounded border border-border bg-card px-1.5 font-mono-num text-[11px] text-ink focus:border-ring focus:outline-none disabled:opacity-50"
                   @change="handleModelChange(($event.target as HTMLSelectElement).value)"
                 >
+                  <option v-if="modelOptions.length === 0" value="" disabled>
+                    {{ claudeStore.fetchingModels.value ? '正在获取模型…' : '暂无模型（点右侧拉取）' }}
+                  </option>
                   <option v-for="m in modelOptions" :key="m" :value="m">
                     {{ m }}
                   </option>

@@ -5,7 +5,6 @@ import { useOpsStore } from '@/stores/ops'
 import type { ChatScope } from '@/types/domain'
 import {
   CLAUDE_DEFAULTS,
-  CLAUDE_MODEL_PRESETS,
   type ClaudeApprovalDTO,
   type ClaudeConfigDTO,
   type ClaudeDockMode,
@@ -295,13 +294,10 @@ const availableModels = computed<string[]>(() => {
     seen.add(trimmed)
     list.push(trimmed)
   }
-  add(config.value?.defaultModel)
   const customModels = config.value?.customModels ?? []
   for (const cm of customModels) add(cm)
   for (const fm of fetchedModels.value) add(fm.id)
-  if (fetchedModels.value.length === 0 && customModels.length === 0) {
-    for (const preset of CLAUDE_MODEL_PRESETS) add(preset)
-  }
+  add(config.value?.defaultModel)
   return list
 })
 
@@ -309,9 +305,8 @@ const effectiveModel = computed<string>(
   () =>
     activeSession.value?.model ||
     draftModel.value ||
-    config.value?.defaultModel ||
     availableModels.value[0] ||
-    CLAUDE_DEFAULTS.model,
+    '',
 )
 
 const effectiveThinkingEffort = computed<ClaudeThinkingEffort>(
@@ -522,6 +517,9 @@ async function loadConfig(silent = false): Promise<ClaudeConfigDTO | null> {
   try {
     const dto = await claudeApi.getConfig()
     config.value = dto
+    if (dto.hasApiKey && fetchedModels.value.length === 0 && !fetchingModels.value) {
+      void fetchAvailableModels()
+    }
     return dto
   } catch (err) {
     const msg = err instanceof Error ? err.message : '加载 Claude 配置失败'

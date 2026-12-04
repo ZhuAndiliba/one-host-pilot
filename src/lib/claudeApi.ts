@@ -124,9 +124,9 @@ export function normalizeClaudeConfig(raw: Partial<ClaudeConfigDTO> | null | und
     hasApiKey: Boolean(raw?.hasApiKey),
     authHeaderMode: normalizeAuthHeaderMode(raw?.authHeaderMode),
     defaultModel:
-      typeof raw?.defaultModel === 'string' && raw.defaultModel
-        ? raw.defaultModel
-        : CLAUDE_DEFAULTS.model,
+      typeof raw?.defaultModel === 'string'
+        ? raw.defaultModel.trim()
+        : '',
     customModels: Array.isArray(raw?.customModels)
       ? raw.customModels.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
       : [],

@@ -196,6 +196,23 @@ func (s *Server) handleGetClaudeConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
+func resolveClaudeModel(explicit string, cfg *ClaudeConfigRecord) string {
+	if m := strings.TrimSpace(explicit); m != "" {
+		return m
+	}
+	if cfg != nil {
+		for _, cm := range cfg.CustomModels {
+			if m := strings.TrimSpace(cm); m != "" {
+				return m
+			}
+		}
+		if m := strings.TrimSpace(cfg.DefaultModel); m != "" {
+			return m
+		}
+	}
+	return ""
+}
+
 func (s *Server) handlePutClaudeConfig(w http.ResponseWriter, r *http.Request) {
 	cur, err := s.ensureLegacyClaudeConfigMigrated(r.Context())
 	if err != nil {
@@ -248,10 +265,7 @@ func (s *Server) handlePutClaudeConfig(w http.ResponseWriter, r *http.Request) {
 		next.AuthHeaderMode = m
 	}
 	if req.DefaultModel != nil {
-		dm := strings.TrimSpace(*req.DefaultModel)
-		if dm != "" {
-			next.DefaultModel = dm
-		}
+		next.DefaultModel = strings.TrimSpace(*req.DefaultModel)
 	}
 	if req.CustomModelsSet {
 		seen := make(map[string]struct{}, len(req.CustomModels))
@@ -388,10 +402,7 @@ func (s *Server) handleTestClaudeConfig(w http.ResponseWriter, r *http.Request) 
 	if authMode == "" {
 		authMode = saved.AuthHeaderMode
 	}
-	model := strings.TrimSpace(req.Model)
-	if model == "" {
-		model = saved.DefaultModel
-	}
+	model := resolveClaudeModel(req.Model, saved)
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
 		plain, err := s.decryptClaudeAPIKey(saved)
@@ -419,6 +430,22 @@ func (s *Server) handleTestClaudeConfig(w http.ResponseWriter, r *http.Request) 
 			Message: err.Error(),
 		})
 		return
+	}
+
+	if model == "" {
+		listRes := client.ListModels(r.Context())
+		if !listRes.OK || len(listRes.Models) == 0 {
+			msg := "请先点击「在线获取模型」或添加自定义模型后再测试连通性"
+			if strings.TrimSpace(listRes.Message) != "" {
+				msg = fmt.Sprintf("拉取可用模型失败：%s（可手动添加自定义模型后重试）", listRes.Message)
+			}
+			writeJSON(w, http.StatusOK, protocol.TestClaudeConfigResponse{
+				OK:      false,
+				Message: msg,
+			})
+			return
+		}
+		model = strings.TrimSpace(listRes.Models[0].ID)
 	}
 
 	res := client.TestConnection(r.Context(), model)
@@ -763,10 +790,7 @@ func (s *Server) handleCreateClaudeSession(w http.ResponseWriter, r *http.Reques
 	}
 
 	cfg, _ := s.store.GetClaudeConfig(r.Context())
-	model := strings.TrimSpace(req.Model)
-	if model == "" && cfg != nil {
-		model = cfg.DefaultModel
-	}
+	model := resolveClaudeModel(req.Model, cfg)
 	effort := strings.TrimSpace(req.ThinkingEffort)
 	if effort == "" && cfg != nil {
 		effort = cfg.ThinkingEffort
@@ -1077,12 +1101,10 @@ func (s *Server) handleCompactClaudeSession(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	model := strings.TrimSpace(detail.Model)
+	model := resolveClaudeModel(detail.Model, cfg)
 	if model == "" {
-		model = strings.TrimSpace(cfg.DefaultModel)
-	}
-	if model == "" {
-		model = claudeapi.DefaultModel
+		writeError(w, http.StatusBadRequest, "尚未选择或获取可用模型，请先在线获取模型或添加自定义模型")
+		return
 	}
 
 	// Disable 30s write timeout since /compact calls the upstream model to summarize context.

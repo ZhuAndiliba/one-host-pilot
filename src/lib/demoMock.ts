@@ -1917,7 +1917,7 @@ function createInitialDemoState(): DemoState {
     apiKeyMasked: 'sk-demo-...8f2a',
     hasApiKey: true,
     authHeaderMode: 'x-api-key',
-    defaultModel: 'claude-sonnet-5-5',
+    defaultModel: '',
     customModels: ['claude-sonnet-5-5', 'claude-opus-4-6'],
     thinkingEffort: 'medium',
     showThinking: true,
@@ -3522,7 +3522,7 @@ export async function handleDemoApiRequest<T>(
             ? req.authHeaderMode
             : prev.authHeaderMode,
         defaultModel:
-          typeof req.defaultModel === 'string' && req.defaultModel.trim()
+          typeof req.defaultModel === 'string'
             ? req.defaultModel.trim()
             : prev.defaultModel,
         customModels: Array.isArray(req.customModels) ? req.customModels : prev.customModels,

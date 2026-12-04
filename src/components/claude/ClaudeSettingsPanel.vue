@@ -40,7 +40,6 @@ import {
 import { useOpsStore } from '@/stores/ops'
 import {
   CLAUDE_DEFAULTS,
-  CLAUDE_MODEL_PRESETS,
   CLAUDE_PERMISSION_TIERS,
   type ClaudeAuthHeaderMode,
   type ClaudeConfigDTO,
@@ -89,7 +88,6 @@ const formBaseUrl = ref<string>(CLAUDE_DEFAULTS.baseUrl)
 const formApiKey = ref('')
 const formClearApiKey = ref(false)
 const formAuthHeaderMode = ref<ClaudeAuthHeaderMode>('x-api-key')
-const formDefaultModel = ref<string>(CLAUDE_DEFAULTS.model)
 const formCustomModels = ref<string[]>([])
 const newCustomModelInput = ref('')
 const formThinkingEffort = ref<ClaudeThinkingEffort>(CLAUDE_DEFAULTS.thinkingEffort)
@@ -125,29 +123,12 @@ const filteredFetchedModels = computed(() => {
   )
 })
 
-const quickModelChoices = computed(() => {
-  const seen = new Set<string>()
-  const out: string[] = []
-  const candidates =
-    formCustomModels.value.length > 0 || fetchedModels.value.length > 0
-      ? [...formCustomModels.value, ...fetchedModels.value.map((m) => m.id)]
-      : [...CLAUDE_MODEL_PRESETS]
-  for (const m of candidates) {
-    const trimmed = m.trim()
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
-  }
-  return out
-})
-
 function hydrateForm(dto: ClaudeConfigDTO) {
   formRuntimeMode.value = dto.runtimeMode
   formBaseUrl.value = dto.baseUrl || CLAUDE_DEFAULTS.baseUrl
   formApiKey.value = ''
   formClearApiKey.value = false
   formAuthHeaderMode.value = dto.authHeaderMode
-  formDefaultModel.value = dto.defaultModel || CLAUDE_DEFAULTS.model
   formCustomModels.value = [...dto.customModels]
   formThinkingEffort.value = dto.thinkingEffort
   formShowThinking.value = dto.showThinking
@@ -202,6 +183,14 @@ function removeCustomModel(model: string) {
   formCustomModels.value = formCustomModels.value.filter((m) => m !== model)
 }
 
+function toggleCustomModel(model: string) {
+  if (formCustomModels.value.includes(model)) {
+    removeCustomModel(model)
+  } else {
+    addCustomModel(model)
+  }
+}
+
 function applyPromptTemplate(text: string) {
   const current = formCustomSystemPrompt.value.trim()
   if (!current) {
@@ -228,7 +217,7 @@ async function handleSaveConfig() {
       apiKey: formApiKey.value.trim() || undefined,
       clearApiKey: formClearApiKey.value || undefined,
       authHeaderMode: formAuthHeaderMode.value,
-      defaultModel: formDefaultModel.value.trim() || CLAUDE_DEFAULTS.model,
+      defaultModel: '',
       customModels: formCustomModels.value,
       thinkingEffort: formThinkingEffort.value,
       showThinking: formShowThinking.value,
@@ -264,7 +253,7 @@ async function handleTestConnection() {
     } = {
       baseUrl: formBaseUrl.value.trim() || undefined,
       authHeaderMode: formAuthHeaderMode.value,
-      model: formDefaultModel.value.trim() || undefined,
+      model: formCustomModels.value[0] || fetchedModels.value[0]?.id || undefined,
     }
     if (formApiKey.value.trim()) {
       override.apiKey = formApiKey.value.trim()
@@ -680,90 +669,55 @@ onMounted(() => {
           <span>{{ testError }}</span>
         </div>
 
-        <!-- Row 2: Default Model + Live Fetched Models + Custom Models Tag List -->
+        <!-- Row 2: Live Fetched Models + Custom Models Tag List (No Hardcoded Default Model) -->
         <div class="space-y-3 border-t border-border/70 pt-3.5">
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div class="space-y-1.5">
-              <div class="flex items-center justify-between gap-2">
-                <label class="text-[11.5px] font-medium text-ink">默认模型（支持自定义/中转别名）</label>
-                <button
-                  type="button"
-                  :disabled="fetchingModels"
-                  class="inline-flex cursor-pointer items-center gap-1 text-[10.5px] font-medium text-[var(--ll-marker)] hover:underline disabled:opacity-50"
-                  @click="handleFetchModels"
-                >
-                  <RefreshCw class="h-2.5 w-2.5" :class="fetchingModels ? 'animate-spin' : ''" />
-                  <span>在线拉取</span>
-                </button>
-              </div>
+          <div class="space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11.5px] font-medium text-ink">自定义 / 快捷模型列表（固定在对话输入栏）</span>
+              <button
+                type="button"
+                :disabled="fetchingModels"
+                class="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[var(--ll-marker)] hover:underline disabled:opacity-50"
+                @click="handleFetchModels"
+              >
+                <RefreshCw class="h-3 w-3" :class="fetchingModels ? 'animate-spin' : ''" />
+                <span>{{ fetchingModels ? '正在获取模型…' : '在线获取模型' }}</span>
+              </button>
+            </div>
+            <div class="flex items-center gap-1.5">
               <Input
-                v-model="formDefaultModel"
+                v-model="newCustomModelInput"
                 size="sm"
                 mono
-                :placeholder="CLAUDE_DEFAULTS.model"
+                placeholder="输入自定义模型 ID 或中转别名并回车添加"
+                class="flex-1"
+                @keydown.enter.prevent="addCustomModel()"
               />
-              <div class="flex flex-wrap gap-1 pt-0.5">
+              <Button type="button" variant="outline" size="xs" class="h-8 px-2.5" @click="addCustomModel()">
+                <Plus class="h-3 w-3" />
+                <span>添加</span>
+              </Button>
+            </div>
+            <div v-if="formCustomModels.length > 0" class="flex flex-wrap gap-1.5 pt-0.5">
+              <span
+                v-for="m in formCustomModels"
+                :key="m"
+                class="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/70 px-2 py-0.5 font-mono-num text-[11px] text-ink"
+              >
+                <span>{{ m }}</span>
                 <button
-                  v-for="preset in quickModelChoices.slice(0, 5)"
-                  :key="preset"
                   type="button"
-                  class="cursor-pointer rounded border px-1.5 py-0.5 font-mono-num text-[10.5px] transition-colors"
-                  :class="
-                    formDefaultModel === preset
-                      ? 'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)] text-[var(--ll-marker)]'
-                      : 'border-border bg-muted/40 text-ink-muted hover:text-ink'
-                  "
-                  @click="formDefaultModel = preset"
+                  class="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded text-ink-muted hover:bg-status-danger-bg hover:text-status-danger"
+                  aria-label="移除模型"
+                  @click="removeCustomModel(m)"
                 >
-                  {{ preset }}
+                  <X class="h-2.5 w-2.5" />
                 </button>
-              </div>
+              </span>
             </div>
-
-            <div class="space-y-1.5">
-              <span class="block text-[11.5px] font-medium text-ink">自定义快捷切换列表（固定在对话输入栏）</span>
-              <div class="flex items-center gap-1.5">
-                <Input
-                  v-model="newCustomModelInput"
-                  size="sm"
-                  mono
-                  placeholder="输入模型 ID 并回车添加"
-                  class="flex-1"
-                  @keydown.enter.prevent="addCustomModel()"
-                />
-                <Button type="button" variant="outline" size="xs" class="h-8 px-2.5" @click="addCustomModel()">
-                  <Plus class="h-3 w-3" />
-                  <span>添加</span>
-                </Button>
-              </div>
-              <div v-if="formCustomModels.length > 0" class="flex flex-wrap gap-1.5 pt-0.5">
-                <span
-                  v-for="m in formCustomModels"
-                  :key="m"
-                  class="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/70 px-2 py-0.5 font-mono-num text-[11px] text-ink"
-                >
-                  <button
-                    type="button"
-                    class="cursor-pointer hover:text-[var(--ll-marker)]"
-                    title="设为默认模型"
-                    @click="formDefaultModel = m"
-                  >
-                    {{ m }}
-                  </button>
-                  <button
-                    type="button"
-                    class="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded text-ink-muted hover:bg-status-danger-bg hover:text-status-danger"
-                    aria-label="移除模型"
-                    @click="removeCustomModel(m)"
-                  >
-                    <X class="h-2.5 w-2.5" />
-                  </button>
-                </span>
-              </div>
-              <p v-else class="text-[11px] text-ink-faint">
-                点击下方在线拉取模型的「+」或手动输入，即可固定到对话栏快捷切换。
-              </p>
-            </div>
+            <p v-else class="text-[11px] text-ink-faint">
+              不预设默认模型：请点击「在线获取模型」从当前接口拉取，或手动输入自定义模型 ID 添加。
+            </p>
           </div>
 
           <!-- Online Fetched Models Picker -->
@@ -772,7 +726,7 @@ onMounted(() => {
             class="flex items-start gap-2 rounded-md border border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-1.5 text-[11.5px] text-status-warn"
           >
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{{ fetchModelsError }}（你仍可手动输入任意模型名称）</span>
+            <span>{{ fetchModelsError }}（你仍可在上方手动添加自定义模型）</span>
           </div>
 
           <div
@@ -783,7 +737,7 @@ onMounted(() => {
               <div class="flex items-center gap-1.5">
                 <span class="text-[11px] font-semibold text-ink">接口可用模型</span>
                 <Badge variant="secondary" size="xs" mono>{{ fetchedModels.length }}</Badge>
-                <span class="text-[10.5px] text-ink-muted">点击设为默认 · 点「+」固定到快捷列表</span>
+                <span class="text-[10.5px] text-ink-muted">点击固定或移出自定义快捷列表</span>
               </div>
               <div v-if="fetchedModels.length > 6" class="relative w-44">
                 <Search class="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-ink-faint" />
@@ -797,34 +751,27 @@ onMounted(() => {
             </div>
 
             <div class="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
-              <span
+              <button
                 v-for="m in filteredFetchedModels"
                 :key="m.id"
-                class="inline-flex items-center overflow-hidden rounded-md border text-[11px] transition-colors"
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono-num text-[11px] transition-colors"
                 :class="
-                  formDefaultModel === m.id
+                  formCustomModels.includes(m.id)
                     ? 'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)] text-[var(--ll-marker)]'
-                    : 'border-border bg-card text-ink-2 hover:border-[var(--ll-border-strong)]'
+                    : 'border-border bg-card text-ink-2 hover:border-[var(--ll-border-strong)] hover:text-ink'
                 "
+                :title="
+                  formCustomModels.includes(m.id)
+                    ? `${m.displayName || m.id} — 点击从快捷列表移除`
+                    : `${m.displayName || m.id} — 点击固定到快捷列表`
+                "
+                @click="toggleCustomModel(m.id)"
               >
-                <button
-                  type="button"
-                  class="cursor-pointer px-2 py-0.5 font-mono-num text-left"
-                  :title="m.displayName ? `${m.displayName} (${m.id}) — 点击设为默认模型` : `点击设为默认模型：${m.id}`"
-                  @click="formDefaultModel = m.id"
-                >
-                  {{ m.id }}
-                </button>
-                <button
-                  type="button"
-                  class="inline-flex h-full cursor-pointer items-center border-l border-border/70 px-1.5 py-0.5 text-ink-muted transition-colors hover:bg-accent hover:text-ink"
-                  :title="formCustomModels.includes(m.id) ? '已在快捷列表中' : '固定到自定义快捷切换列表'"
-                  @click="addCustomModel(m.id)"
-                >
-                  <Check v-if="formCustomModels.includes(m.id)" class="h-2.5 w-2.5 text-status-ok" />
-                  <Plus v-else class="h-2.5 w-2.5" />
-                </button>
-              </span>
+                <span>{{ m.id }}</span>
+                <Check v-if="formCustomModels.includes(m.id)" class="h-2.5 w-2.5 text-status-ok" />
+                <Plus v-else class="h-2.5 w-2.5 text-ink-muted" />
+              </button>
               <span
                 v-if="filteredFetchedModels.length === 0"
                 class="py-1 text-[11px] text-ink-muted"
@@ -855,7 +802,7 @@ onMounted(() => {
 
           <ThinkingEffortSlider
             v-model="formThinkingEffort"
-            :model-label="formDefaultModel"
+            :model-label="formCustomModels[0] || fetchedModels[0]?.id || ''"
           />
         </div>
 

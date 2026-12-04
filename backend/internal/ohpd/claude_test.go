@@ -395,7 +395,7 @@ func TestClaudeSSEAgent_ApprovalCancelGuardrailsAndPlan2DebugShell(t *testing.T)
 	bu := mockAnthropic.URL
 	ak := apiKey
 	_ = doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{
-		BaseURL: &bu, APIKey: &ak,
+		BaseURL: &bu, APIKey: &ak, CustomModels: []string{"claude-sonnet-4-6"},
 	}, nil)
 
 	// Register online host-a1 (confirm_write) & disconnected host-off.
@@ -822,7 +822,7 @@ func TestOpenWebSSHToolAndTextOffsetInterleaving(t *testing.T) {
 
 	bu := mockAnthropic.URL
 	ak := apiKey
-	_ = doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{BaseURL: &bu, APIKey: &ak}, nil)
+	_ = doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{BaseURL: &bu, APIKey: &ak, CustomModels: []string{"claude-sonnet-4-6"}}, nil)
 
 	// Register 3 hosts: host-ok (online + ssh), host-off (disconnected), host-dis (online + AI disabled).
 	regOK := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/register", protocol.RegisterHostRequest{ID: "host-ok", Name: "主宿主机", IP: "10.0.0.1"}, nil)
@@ -2015,8 +2015,9 @@ func TestClaudeCodeRunnerBridge_LiveMCPToolAndApprovalAndCompact(t *testing.T) {
 	ak := apiKey
 	bu := "https://relay.example.com"
 	putCfg := doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{
-		BaseURL: &bu,
-		APIKey:  &ak,
+		BaseURL:      &bu,
+		APIKey:       &ak,
+		CustomModels: []string{"claude-sonnet-4-6"},
 	}, authHdr)
 	if putCfg.Code != http.StatusOK {
 		t.Fatalf("PUT claude config failed: %d %s", putCfg.Code, putCfg.Body.String())
@@ -2179,5 +2180,67 @@ func TestClaudeCodeRunnerBridge_LiveMCPToolAndApprovalAndCompact(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for DELETE /v1/sessions/cli-sess-uuid-001 callback on ohp-claude")
+	}
+}
+
+func TestClaudeNoHardcodedDefaultModel(t *testing.T) {
+	store := NewMemStore()
+	cfg := DefaultConfig()
+	cfg.SecretKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	srv := NewServer(cfg, store)
+
+	// Fresh config has no hardcoded defaultModel.
+	getRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/claude/config", nil, nil)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET config failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+	var initDTO protocol.ClaudeConfigDTO
+	_ = json.Unmarshal(getRec.Body.Bytes(), &initDTO)
+	if initDTO.DefaultModel != "" {
+		t.Fatalf("expected empty defaultModel on fresh config, got %q", initDTO.DefaultModel)
+	}
+
+	// Save API key without any model -> sending a message returns 400 (no hardcoded fallback).
+	ak := "sk-ant-no-default-model-test-12345"
+	bu := "https://api.example.com"
+	putRec := doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{
+		BaseURL: &bu,
+		APIKey:  &ak,
+	}, nil)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT config failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	sessRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/claude/sessions", protocol.CreateClaudeSessionRequest{
+		ScopeType: "global", ScopeLabel: "全局运维",
+	}, nil)
+	var sess protocol.ClaudeSessionDetailDTO
+	_ = json.Unmarshal(sessRec.Body.Bytes(), &sess)
+	if sess.Model != "" {
+		t.Fatalf("expected empty session model when none configured, got %q", sess.Model)
+	}
+
+	msgRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/claude/sessions/"+sess.ID+"/messages", protocol.SendClaudeMessageRequest{
+		Content: "hello",
+	}, nil)
+	if msgRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when no model fetched/configured, got %d %s", msgRec.Code, msgRec.Body.String())
+	}
+
+	// Explicit defaultModel="" clears a previously saved defaultModel while preserving customModels.
+	oldDefault := "legacy-model-1"
+	_ = doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{
+		DefaultModel: &oldDefault,
+		CustomModels: []string{"my-custom-model"},
+	}, nil)
+	emptyDefault := ""
+	clearRec := doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/config", protocol.UpdateClaudeConfigRequest{
+		DefaultModel: &emptyDefault,
+		CustomModels: []string{"my-custom-model"},
+	}, nil)
+	var clearedDTO protocol.ClaudeConfigDTO
+	_ = json.Unmarshal(clearRec.Body.Bytes(), &clearedDTO)
+	if clearedDTO.DefaultModel != "" || len(clearedDTO.CustomModels) != 1 || clearedDTO.CustomModels[0] != "my-custom-model" {
+		t.Fatalf("expected defaultModel cleared and customModels preserved, got %+v", clearedDTO)
 	}
 }

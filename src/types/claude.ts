@@ -43,19 +43,12 @@ export type ClaudeCleanupMode = 'ids' | 'older_than_days' | 'host' | 'all'
 export const CLAUDE_DEFAULTS = {
   runtimeMode: 'claude-code' as ClaudeRuntimeMode,
   baseUrl: 'https://api.anthropic.com',
-  model: 'claude-sonnet-4-6',
+  model: '',
   thinkingEffort: 'medium' as ClaudeThinkingEffort,
   maxTokens: 8192,
   maxToolSteps: 15,
   timeoutSec: 120,
 } as const
-
-export const CLAUDE_MODEL_PRESETS: readonly string[] = [
-  'claude-sonnet-4-6',
-  'claude-opus-4-6',
-  'claude-haiku-4-5',
-  'claude-sonnet-4-5',
-]
 
 export const CLAUDE_THINKING_OPTIONS: ReadonlyArray<{
   value: ClaudeThinkingEffort
