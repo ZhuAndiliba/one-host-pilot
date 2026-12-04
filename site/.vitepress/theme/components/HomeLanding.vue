@@ -4,11 +4,11 @@ import { withBase } from 'vitepress'
 
 type PreviewTab = 'overview' | 'claude' | 'ssh' | 'topology'
 type FlowMode = 'all' | 'probe' | 'ssh' | 'mcp'
-type InstallTab = 'bootstrap' | 'ghcr' | 'source'
+type InstallTab = 'docker' | 'source'
 
 const activePreview = ref<PreviewTab>('overview')
 const activeFlow = ref<FlowMode>('all')
-const activeInstall = ref<InstallTab>('bootstrap')
+const activeInstall = ref<InstallTab>('docker')
 
 // Interactive Hero Claude Diff approval state
 const approvalState = ref<'pending' | 'approved' | 'rejected'>('pending')
@@ -45,26 +45,31 @@ const heroCommand =
   'curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash'
 
 const installCommands: Record<InstallTab, { title: string; subtitle: string; code: string }> = {
-  bootstrap: {
-    title: '一键引导脚本（推荐）',
-    subtitle: '自动下载 GHCR 编排、生成 0600 随机密钥 .env 并启动 4 容器，已有 .env 绝不覆盖。',
-    code: `curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash`,
-  },
-  ghcr: {
-    title: '纯镜像 Docker Compose',
-    subtitle: '免克隆代码、免手动 ssh-keygen，首次启动 ohp-api 自动初始化主控 Ed25519 密钥对。',
-    code: `mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
+  docker: {
+    title: 'Docker Compose 部署（推荐）',
+    subtitle: '免克隆源码，拉取 GHCR 预构建多架构镜像（amd64/arm64）；支持一键脚本或手动 3 步启动，首次启动自动生成主控 SSH 密钥。',
+    code: `# 方式 A：一键引导脚本（自动下载 Compose、生成 0600 随机 .env 并启动）
+curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash
+
+# 方式 B：手动 3 步启动（自由审阅编排文件与环境变量）
+mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml -o docker-compose.yml
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env && chmod 600 .env
-# 编辑 .env 替换强随机密钥后启动：
+# 编辑 .env 替换强随机密钥后执行：
 docker compose --env-file .env pull && docker compose --env-file .env up -d`,
   },
   source: {
-    title: '源码本地构建',
-    subtitle: '适合二次开发或离线环境自建镜像（amd64 / arm64 自动交叉编译探针产物）。',
-    code: `git clone https://github.com/ZhuAndiliba/one-host-pilot.git && cd one-host-pilot
-cp .env.docker.example /etc/ohp/docker.env && chmod 600 /etc/ohp/docker.env
-docker compose --env-file /etc/ohp/docker.env up -d --build`,
+    title: '源码直接运行',
+    subtitle: '适合本地开发或无 Docker 环境（需要 Go 1.24+、Bun 1.1+ 与 PostgreSQL 16+），启动后直接支持全部核心功能与直连 Claude API。',
+    code: `# 1. 克隆仓库并启动后端控制面（自动执行 SQL 迁移）
+git clone https://github.com/ZhuAndiliba/one-host-pilot.git && cd one-host-pilot
+export OHP_DATABASE_URL="postgres://ohp:your_password@127.0.0.1:5432/ohp?sslmode=disable"
+export OHP_SECRET_KEY="$(openssl rand -hex 32)" OHP_ADMIN_KEY="ohp_$(openssl rand -hex 16)"
+export OHP_LISTEN_ADDR="127.0.0.1:18090" OHP_PROBE_LISTEN_ADDR="0.0.0.0:19114"
+cd backend && go run ./cmd/ohpd serve
+
+# 2. 新开终端启动前端开发面板（默认 5173，自动反代 /api 到 18090）
+bun install && bun run dev`,
   },
 }
 
@@ -966,8 +971,8 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
       <div class="lp-container">
         <div class="lp-sec-header">
           <span class="lp-eyebrow">QUICK START</span>
-          <h2>免克隆源码，一条命令启动主控</h2>
-          <p>仅需 Docker Engine + Compose v2（支持 <code>linux/amd64</code> 与 <code>linux/arm64</code>）。</p>
+          <h2>两种方式快速启动：Docker Compose 或源码运行</h2>
+          <p>生产环境推荐 <code>Docker Compose</code> 30 秒开箱即用；本地开发也可直接源码运行。</p>
         </div>
 
         <div class="lp-deploy-card">
@@ -976,18 +981,10 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
               <button
                 type="button"
                 class="lp-dtab"
-                :class="{ active: activeInstall === 'bootstrap' }"
-                @click="activeInstall = 'bootstrap'"
+                :class="{ active: activeInstall === 'docker' }"
+                @click="activeInstall = 'docker'"
               >
-                一键引导脚本
-              </button>
-              <button
-                type="button"
-                class="lp-dtab"
-                :class="{ active: activeInstall === 'ghcr' }"
-                @click="activeInstall = 'ghcr'"
-              >
-                纯镜像 Compose
+                Docker Compose（推荐）
               </button>
               <button
                 type="button"
@@ -995,7 +992,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
                 :class="{ active: activeInstall === 'source' }"
                 @click="activeInstall = 'source'"
               >
-                源码本地构建
+                源码直接运行
               </button>
             </div>
 

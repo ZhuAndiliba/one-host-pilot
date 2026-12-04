@@ -1,29 +1,32 @@
 # 快速开始
 
-本指南提供三种部署方式，推荐使用 **方式一（一键脚本）** 或 **方式二（纯 GHCR 预构建镜像）**，无需克隆仓库，约 30 秒即可拉起完整的 4 容器控制面。
+OH Pilot 提供 **2 种部署运行方式**：
+
+- **方式一：Docker Compose 部署（推荐）**——免克隆源码、免配运行环境，约 30 秒拉起完整 4 容器控制面（`ohp-postgres` + `ohp-api` + `ohp-web` + `ohp-claude`）。
+- **方式二：源码直接运行**——适合本地开发调试或不使用 Docker 的 Linux 环境，直接运行 Go 后端与 Vite/Bun 前端。
 
 ---
 
-## 环境要求
+## 方式一：Docker Compose 部署（推荐）
+
+### 环境要求
 
 | 项目 | 最低要求 / 建议 |
 | :--- | :--- |
-| **主控操作系统** | Linux（`x86_64` / `arm64`，推荐 Ubuntu 22.04+ 或 Debian 12+） |
+| **主控操作系统** | Linux（`linux/amd64` 或 `linux/arm64`，推荐 Ubuntu 22.04+ / Debian 12+） |
 | **容器运行时** | Docker Engine 24+ 与 Docker Compose v2（`docker compose version` 可用） |
-| **硬件资源** | 最低 1 vCPU / 1 GB 内存；启用官方 Claude Code 容器推荐 2 GB+ 内存 |
-| **端口规划** | Web 面板默认 `5173`（建议前置 HTTPS 反代）；纯探针上报端口 `19114`（需对被管机可达） |
+| **硬件资源** | 最低 1 vCPU / 1 GB 内存；启用独立 Claude Code 容器推荐 2 GB+ 内存 |
+| **端口规划** | Web 面板默认 `5173`（建议前置 HTTPS 反代）；纯探针端口 `19114`（需对被管机可达） |
 
----
+### 1.1 一键脚本（最省心）
 
-## 方式一：一键脚本部署（推荐）
-
-执行官方 `bootstrap.sh` 脚本即可自动完成全部初始化：
+在主控服务器执行官方 `bootstrap.sh`，自动完成 Compose 下载、随机 `.env` 生成（`0600` 权限，已有文件绝不覆盖）与 4 容器启动：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash
 ```
 
-如需自定义安装目录、面板端口、探针上报地址或镜像标签，可通过 `bash -s --` 传参：
+如需自定义安装目录、面板端口、对外探针地址或镜像版本，可通过 `bash -s --` 传参：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash -s -- \
@@ -33,126 +36,144 @@ curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/dep
   --tag latest
 ```
 
-### `bootstrap.sh` 支持的参数
-
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `--dir <path>` | `/opt/one-host-pilot` | 安装目录，用于存放 `docker-compose.yml` 与 `.env` |
-| `--port <port>` | `5173` | Web 面板宿主机暴露端口（`1–65535`） |
-| `--probe-url <url>` | `http://your-master-ip:19114` | 远端节点默认探针上报地址（建议替换为真实公网/内网 IP 或 HTTPS 域名） |
+| `--dir <path>` | `/opt/one-host-pilot` | 存放 `docker-compose.yml` 与 `.env` 的目录 |
+| `--port <port>` | `5173` | Web 面板宿主机监听端口 |
+| `--probe-url <url>` | `http://your-master-ip:19114` | 远端节点默认探针上报地址 |
 | `--tag <image-tag>` | `latest` | GHCR 预构建镜像标签 |
-| `--local` | 关闭 | 从本地仓库复制 `deploy/docker/docker-compose.ghcr.yml`，不访问 GitHub |
-| `--dry-run` | 关闭 | 仅生成并校验 `docker-compose.yml` 与 `.env`，不执行 `pull` / `up` |
+| `--local` / `--dry-run` | 关闭 | 本地复制编排 / 仅生成校验不启动 |
 
-::: info 幂等与密钥保护
-- 若目标目录已存在 `.env`，脚本会**原样保留既有密钥与配置，绝不覆盖**，可安全用于重复拉取更新。
-- 首次运行时，脚本会自动以 `0600` 权限生成随机 `POSTGRES_PASSWORD`、`OHP_SECRET_KEY`、`OHP_ADMIN_KEY` 与 `OHP_CLAUDE_RUNNER_SECRET`，并在终端打印初始管理密钥，请妥善保存。
-- 首次启动容器时，`ohp-api` 入口脚本会自动在命名卷 `ohp-ssh` 内生成主控专用 Ed25519 SSH 密钥（`/etc/ohp/ssh/ohp_ed25519`）与 `known_hosts`。
+::: info 自动初始化说明
+- 首次启动时，`ohp-api` 入口脚本会自动在命名卷 `ohp-ssh` 内生成主控专属 Ed25519 SSH 密钥（`/etc/ohp/ssh/ohp_ed25519`）与 `known_hosts`，无需手动 `ssh-keygen`。
+- 首次执行 `bootstrap.sh` 会在终端打印生成的 `OHP_ADMIN_KEY`，请妥善保存。
 :::
 
----
+### 1.2 手动 3 步部署（直接审阅 Compose 与 `.env`）
 
-## 方式二：纯 GHCR 镜像 3 步部署（免拉代码）
-
-如果你偏好手动审阅 Compose 文件与环境变量，只需 3 步即可使用 GHCR 预构建镜像启动：
-
-### 第 1 步：下载编排文件并创建目录
+如果不使用脚本，也可手动下载 GHCR 纯镜像编排文件并启动：
 
 ```bash
+# 1. 下载 GHCR 编排文件与环境变量模板
 mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
-
-curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml \
-  -o docker-compose.yml
-
-curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example \
-  -o .env
+curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env
 chmod 600 .env
-```
 
-### 第 2 步：填入随机安全密钥
-
-生成所需随机值后写入 `.env`（请确保 `OHP_DATABASE_URL` 中的密码与 `POSTGRES_PASSWORD` 一致）：
-
-```bash
-# 分别生成 4 组强随机值
+# 2. 生成强随机密钥并写入 .env（确保 OHP_DATABASE_URL 中的密码与 POSTGRES_PASSWORD 一致）
 echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
 echo "OHP_SECRET_KEY=$(openssl rand -hex 32)"
 echo "OHP_ADMIN_KEY=ohp_$(openssl rand -hex 16)"
 echo "OHP_CLAUDE_RUNNER_SECRET=$(openssl rand -hex 32)"
+nano .env
+
+# 3. 拉取预构建镜像并启动 4 容器
+docker compose --env-file .env pull && docker compose --env-file .env up -d
 ```
 
-同时检查 `.env` 中的以下关键配置：
-
-```dotenv
-OHP_LOCAL_HOST_ID=none
-OHP_DEFAULT_PROBE_SERVER_URL=http://203.0.113.10:19114
-OHP_CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-OHP_WEB_PORT=5173
-OHP_ENV_FILE=.env
-```
-
-::: warning 修改域名或公网 IP 访问时务必更新 CORS
-若你通过 `https://ops.example.com` 或 `http://203.0.113.10:5173` 访问面板，请将对应来源加入 `OHP_CORS_ORIGINS`（多个来源以英文逗号分隔），否则浏览器会拦截跨域接口请求。
+::: warning 公网 IP 或域名访问时务必配置 CORS
+若通过 `https://ops.example.com` 或 `http://203.0.113.10:5173` 访问面板，请将该来源加入 `.env` 中的 `OHP_CORS_ORIGINS`（多个来源用英文逗号分隔），同时将 `OHP_DEFAULT_PROBE_SERVER_URL` 改为真实探针地址（如 `http://203.0.113.10:19114`）。
 :::
 
-### 第 3 步：拉取镜像并启动
-
+::: tip 需要用本地代码自行构建 Docker 镜像？
+克隆仓库后，在根目录使用源码版 `docker-compose.yml` 执行：
 ```bash
-docker compose --env-file .env pull
-docker compose --env-file .env up -d
+sudo cp .env.docker.example /etc/ohp/docker.env && sudo chmod 600 /etc/ohp/docker.env
+docker compose --env-file /etc/ohp/docker.env up -d --build
 ```
-
-GHCR 预构建镜像清单：
-- `ghcr.io/zhuandiliba/one-host-pilot-api:latest`
-- `ghcr.io/zhuandiliba/one-host-pilot-web:latest`
-- `ghcr.io/zhuandiliba/one-host-pilot-claude:latest`
-- `postgres:18-alpine`（官方镜像）
+:::
 
 ---
 
-## 方式三：源码本地构建
+## 方式二：源码直接运行（本地开发 / 无容器）
 
-适用于二次开发或需要自行编译前后端与探针二进制的场景：
+### 环境要求
+
+| 组件 | 要求 |
+| :--- | :--- |
+| **Go** | `1.24+`（编译运行主控 `ohpd`） |
+| **Bun** | `1.1+`（或 Node.js `20+`，运行与构建前端面板） |
+| **PostgreSQL** | `16+`（推荐 `18`，启动时自动执行内置 SQL 迁移） |
+| **Claude Code CLI（可选）** | Node.js `22+` + `@anthropic-ai/claude-code`；不安装也可直接使用 Go 内置 `direct-api` 直连引擎 |
+
+### 第 1 步：拉取代码并准备数据库与 SSH 密钥
 
 ```bash
 git clone https://github.com/ZhuAndiliba/one-host-pilot.git
 cd one-host-pilot
 
-# 1. 准备主控 SSH 目录（源码版 docker-compose.yml 挂载宿主机 /etc/ohp/ssh）
-sudo mkdir -p /etc/ohp/ssh && sudo chmod 700 /etc/ohp/ssh
+# 1. 创建 PostgreSQL 数据库（按需替换密码）
+sudo -u postgres psql -c "CREATE USER ohp WITH PASSWORD 'replace_strong_password';"
+sudo -u postgres psql -c "CREATE DATABASE ohp OWNER ohp;"
 
-# 2. 创建并编辑环境文件（权限必须为 0600）
-sudo cp .env.docker.example /etc/ohp/docker.env
-sudo chmod 600 /etc/ohp/docker.env
-sudo nano /etc/ohp/docker.env
+# 2. 生成主控专用 Ed25519 SSH 密钥与 known_hosts
+mkdir -p ~/.ohp/ssh && chmod 700 ~/.ohp/ssh
+ssh-keygen -t ed25519 -N "" -C "ohp-master" -f ~/.ohp/ssh/ohp_ed25519
+touch ~/.ohp/ssh/known_hosts && chmod 600 ~/.ohp/ssh/known_hosts
+```
 
-# 3. 构建并启动 4 容器控制面
-docker compose --env-file /etc/ohp/docker.env up -d --build
+### 第 2 步：启动后端控制面（`ohpd`）
+
+```bash
+export OHP_DATABASE_URL="postgres://ohp:replace_strong_password@127.0.0.1:5432/ohp?sslmode=disable"
+export OHP_SECRET_KEY="$(openssl rand -hex 32)"
+export OHP_ADMIN_KEY="ohp_$(openssl rand -hex 16)"
+export OHP_LISTEN_ADDR="127.0.0.1:18090"
+export OHP_PROBE_LISTEN_ADDR="0.0.0.0:19114"
+export OHP_MASTER_SSH_KEY_PATH="$HOME/.ohp/ssh/ohp_ed25519"
+export OHP_MASTER_SSH_PUBKEY_PATH="$HOME/.ohp/ssh/ohp_ed25519.pub"
+export OHP_MASTER_SSH_KNOWN_HOSTS="$HOME/.ohp/ssh/known_hosts"
+export OHP_DEFAULT_PROBE_SERVER_URL="http://203.0.113.10:19114"
+export OHP_CORS_ORIGINS="http://localhost:5173,http://127.0.0.1:5173"
+
+cd backend
+go run ./cmd/ohpd serve
+```
+
+> 后端启动时会自动建表并执行全量迁移；如需后台常驻，可编译为单二进制 `go build -o /usr/local/bin/ohpd ./cmd/ohpd` 并配合 `deploy/systemd/ohpd.service` 托管。
+
+### 第 3 步：启动前端面板
+
+新开终端，在仓库根目录执行：
+
+```bash
+bun install
+bun run dev
+```
+
+Vite 默认监听 `0.0.0.0:5173`，并已内置将 `/api`（含 Web SSH WebSocket 与 SSE）和 `/install` 自动反向代理到 `127.0.0.1:18090`。生产静态打包可执行 `bun run build`（产物位于 `dist/`，配合 Nginx 托管）。
+
+### 第 4 步（可选）：启用本地 Claude Code CLI Runner
+
+- **直接用直连 API（零额外进程）**：打开面板 → **插件与设置** → **Claude AI 设置**，将执行引擎切换为 **直连 API（`direct-api`）**，填入官方或中转站 Base URL 与 API Key 即可。
+- **启用官方 Claude Code CLI 引擎（支持原生 `--resume` 与 `/compact`）**：全局安装 `@anthropic-ai/claude-code` 后另起终端运行 Runner，并在第 2 步为 `ohpd` 补充 `OHP_CLAUDE_RUNNER_URL` 与相同的 `OHP_CLAUDE_RUNNER_SECRET`：
+
+```bash
+npm install -g @anthropic-ai/claude-code
+export OHP_CLAUDE_RUNNER_SECRET="replace_with_64_hex_secret"
+PORT=18095 node deploy/claude-runner/server.mjs
 ```
 
 ---
 
 ## 首次登录与健康自检清单
 
-启动完成后，请依次执行以下 4 项检查，确认控制面与端口隔离均处于预期状态：
+无论使用哪种方式启动，均可执行以下检查确认控制面与端口隔离正常：
 
 ```bash
-# 1. 确认 4 个容器均显示 Up (healthy)
+# 1. Docker 方式：确认 4 个容器均为 Up (healthy)
 docker compose --env-file .env ps
 
-# 2. 校验内部管理面健康检查（返回 {"ok":true,...}）
+# 2. 管理面健康检查（返回 {"status":"ok",...}）
 curl -fsS http://127.0.0.1:18090/api/v1/health
 
-# 3. 校验 :19114 纯探针端口严格隔离管理路由（必须输出 404）
+# 3. 纯探针端口严格隔离管理路由（必须输出 404）
 curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:19114/api/v1/hosts
-
-# 4. 校验 Web 前端容器健康检查（返回 ok）
-curl -fsS http://127.0.0.1:5173/healthz
 ```
 
-确认全部通过后：
+确认通过后：
 
 1. 在浏览器打开 `http://your-master-ip:5173`（或已配置的 HTTPS 域名）。
-2. 输入 `.env` 中设置的 `OHP_ADMIN_KEY` 完成登录（会话 Cookie 默认有效期 7 天）。
-3. 进入左侧 **插件与设置** 查看主控状态与自动生成的 Ed25519 公钥。
+2. 输入 `OHP_ADMIN_KEY` 完成登录（会话 Cookie 默认有效 7 天）。
+3. 进入左侧 **插件与设置** 查看主控健康状态与 Ed25519 公钥。
 4. 前往 [接入宿主机与远端节点](./onboarding-hosts.md) 接入你的第一台服务器。

@@ -33,44 +33,59 @@
 
 ---
 
-## 30 秒快速上手（免克隆源码）
+## 快速安装（2 种方式）
+
+### 方式一：Docker Compose 部署（推荐，免克隆源码）
 
 前提：主控 Linux 服务器（`amd64` / `arm64`）已安装 Docker Engine 与 Docker Compose v2。
 
-### 方式一：一键脚本部署（推荐）
+**一键引导脚本（最省心）：**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash
 ```
 
-支持按需传参（如指定端口、安装目录与对外探针上报地址）：
+脚本会自动下载 `deploy/docker/docker-compose.ghcr.yml`、以 `0600` 权限生成随机 `.env`（已有 `.env` 绝不覆盖），拉取 GHCR 预构建镜像并启动 4 容器；首次启动时 `ohp-api` 自动生成主控专用 Ed25519 SSH 密钥与 `known_hosts`（支持 `--dir`、`--port`、`--probe-url`、`--tag` 参数）。
+
+**或手动 3 步使用 GHCR 镜像启动：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash -s -- \
-  --dir /opt/one-host-pilot \
-  --port 5173 \
-  --probe-url http://203.0.113.10:19114
-```
-
-脚本会自动下载 `deploy/docker/docker-compose.ghcr.yml`、以 `0600` 权限生成随机 `.env`（已有 `.env` 绝不覆盖），拉取 GHCR 预构建镜像并启动 4 容器；首次启动时 `ohp-api` 会自动生成主控专用 Ed25519 SSH 密钥与 `known_hosts`。
-
-### 方式二：纯 GHCR 镜像 3 步启动
-
-```bash
-# 1. 下载 GHCR 编排文件与环境变量模板
 mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env
-chmod 600 .env
-
-# 2. 编辑 .env，替换为强随机 POSTGRES_PASSWORD / OHP_SECRET_KEY / OHP_ADMIN_KEY / OHP_CLAUDE_RUNNER_SECRET
-nano .env
-
-# 3. 拉取预构建镜像并启动
+curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env && chmod 600 .env
+# 编辑 .env 替换强随机 POSTGRES_PASSWORD / OHP_SECRET_KEY / OHP_ADMIN_KEY / OHP_CLAUDE_RUNNER_SECRET 后启动：
 docker compose --env-file .env pull && docker compose --env-file .env up -d
 ```
 
-启动后访问 `http://your-master-ip:5173`，输入 `.env` 中的 `OHP_ADMIN_KEY` 即可登录。更多细节（含宿主机自身 `host.docker.internal` 接入、Nginx/Caddy HTTPS 反代与备份升级）请查阅 [官方文档](https://zhuandiliba.github.io/one-host-pilot/)。
+> 如需从仓库本地源码构建镜像，克隆后执行 `docker compose --env-file /etc/ohp/docker.env up -d --build` 即可。
+
+### 方式二：源码直接运行（本地开发 / 无容器）
+
+前置依赖：Go `1.24+`、Bun `1.1+`（或 Node.js `20+`）、PostgreSQL `16+`。
+
+```bash
+# 1. 克隆仓库并准备 PostgreSQL 数据库与主控 SSH 密钥
+git clone https://github.com/ZhuAndiliba/one-host-pilot.git && cd one-host-pilot
+mkdir -p ~/.ohp/ssh && chmod 700 ~/.ohp/ssh
+ssh-keygen -t ed25519 -N "" -C "ohp-master" -f ~/.ohp/ssh/ohp_ed25519
+touch ~/.ohp/ssh/known_hosts && chmod 600 ~/.ohp/ssh/known_hosts
+
+# 2. 启动后端控制面（自动执行 SQL 迁移）
+export OHP_DATABASE_URL="postgres://ohp:your_password@127.0.0.1:5432/ohp?sslmode=disable"
+export OHP_SECRET_KEY="$(openssl rand -hex 32)"
+export OHP_ADMIN_KEY="ohp_$(openssl rand -hex 16)"
+export OHP_LISTEN_ADDR="127.0.0.1:18090"
+export OHP_PROBE_LISTEN_ADDR="0.0.0.0:19114"
+export OHP_MASTER_SSH_KEY_PATH="$HOME/.ohp/ssh/ohp_ed25519"
+export OHP_MASTER_SSH_PUBKEY_PATH="$HOME/.ohp/ssh/ohp_ed25519.pub"
+export OHP_MASTER_SSH_KNOWN_HOSTS="$HOME/.ohp/ssh/known_hosts"
+cd backend && go run ./cmd/ohpd serve
+
+# 3. 新开终端启动前端开发面板（默认 5173，自动反代 /api 到 18090）
+bun install && bun run dev
+```
+
+启动后访问 `http://your-master-ip:5173`，输入 `OHP_ADMIN_KEY` 即可登录。详细配置（含可选本地 Claude Code CLI Runner、宿主机 `host.docker.internal` 接入与 HTTPS 反代）请查阅 [快速开始指南](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)。
 
 ---
 
@@ -85,21 +100,16 @@ docker compose --env-file .env pull && docker compose --env-file .env up -d
 
 ---
 
-## 本地开发与源码构建
+## 开发校验命令
 
 ```bash
-# 源码构建 4 容器（需先准备 /etc/ohp/docker.env 与 /etc/ohp/ssh）
-docker compose --env-file /etc/ohp/docker.env up -d --build
-
-# 前端开发与校验（需要 Bun）
-bun install
-bun run dev
+# 前端类型检查与构建（需要 Bun）
 bun run typecheck && bun run build
 
 # 后端单元测试（需要 Go 1.24+）
 cd backend && go vet ./... && go test -race -count=1 ./...
 
-# 本地预览 VitePress 文档站
+# 本地预览 VitePress 官网与文档
 cd site && bun install && bun run dev
 ```
 
