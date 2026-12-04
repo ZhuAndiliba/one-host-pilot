@@ -24,6 +24,7 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	found015 := false
 	found016 := false
 	found017 := false
+	found018 := false
 	for _, f := range files {
 		if f == "012_claude_full_access.sql" {
 			found012 = true
@@ -43,6 +44,9 @@ func TestListMigrationsContainsInit(t *testing.T) {
 		if f == "017_endpoint_dns_status.sql" {
 			found017 = true
 		}
+		if f == "018_plugin_settings.sql" {
+			found018 = true
+		}
 	}
 	if !found012 {
 		t.Fatalf("expected 012_claude_full_access.sql in migrations, got %v", files)
@@ -61,6 +65,9 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	}
 	if !found017 {
 		t.Fatalf("expected 017_endpoint_dns_status.sql in migrations, got %v", files)
+	}
+	if !found018 {
+		t.Fatalf("expected 018_plugin_settings.sql in migrations, got %v", files)
 	}
 
 	raw, err := fs.ReadFile(migrations.FS, "001_init.sql")
@@ -363,5 +370,30 @@ func TestMigrateLiveDatabase(t *testing.T) {
 	}
 	if err := tx016.Rollback(ctx); err != nil {
 		t.Fatalf("rollback tx016: %v", err)
+	}
+
+	// Verify 018_plugin_settings.sql is applied and plugin_settings has scope_host_id,
+	// encrypted_config, and composite primary key (plugin_id, scope_host_id).
+	var migration018Applied, scopeHostIDCol, encryptedConfigCol bool
+	var pkColCount int
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '018_plugin_settings.sql'),
+			EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='plugin_settings' AND column_name='scope_host_id' AND data_type='text'),
+			EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='plugin_settings' AND column_name='encrypted_config' AND data_type='text'),
+			COALESCE((
+				SELECT array_length(c.conkey, 1)
+				FROM pg_constraint c
+				JOIN pg_class t ON t.oid = c.conrelid
+				WHERE t.relname = 'plugin_settings' AND c.contype = 'p'
+				LIMIT 1
+			), 0)
+	`).Scan(&migration018Applied, &scopeHostIDCol, &encryptedConfigCol, &pkColCount)
+	if err != nil {
+		t.Fatalf("check 018_plugin_settings schema: %v", err)
+	}
+	if !migration018Applied || !scopeHostIDCol || !encryptedConfigCol || pkColCount != 2 {
+		t.Fatalf("expected 018_plugin_settings.sql with scope_host_id, encrypted_config, and 2-col PK, got applied=%v scope=%v enc=%v pkCols=%d",
+			migration018Applied, scopeHostIDCol, encryptedConfigCol, pkColCount)
 	}
 }

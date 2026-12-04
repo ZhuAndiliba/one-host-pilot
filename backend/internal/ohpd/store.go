@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"one-host-pilot/backend/internal/claudeapi"
@@ -225,26 +226,59 @@ type HostSSHConfigRecord struct {
 	LastTestedAt    *time.Time
 }
 
-// PluginSettingsRecord holds non-sensitive config and AES-256-GCM encrypted secrets
-// for a global plugin (or "kernel").
-// Security invariant: NEVER serialize PluginSettingsRecord directly to HTTP; always
-// convert via ToDTO() so only SecretsMasked is returned.
-type PluginSettingsRecord struct {
-	PluginID      string
-	Config        map[string]string
-	SecretsEnc    map[string]string
-	SecretsMasked map[string]string
-	UpdatedBy     string
-	UpdatedAt     *time.Time
+// PluginSettingsScopeGlobal is the default scope_host_id for global plugin settings.
+const PluginSettingsScopeGlobal = "global"
+
+func normalizePluginSettingsScope(scopeHostID string) string {
+	s := strings.TrimSpace(scopeHostID)
+	if s == "" {
+		return PluginSettingsScopeGlobal
+	}
+	return s
 }
 
-// ToDTO converts PluginSettingsRecord into a secret-free PluginSettingsDTO.
+// PluginSettingsRecord holds generic AES-256-GCM encrypted plugin settings plus
+// legacy non-sensitive config and encrypted/masked secret maps for a plugin
+// (scoped to either "global" or a specific host ID).
+// Security invariant: NEVER serialize PluginSettingsRecord directly to HTTP;
+// always convert via ToDTO()/ToScopedDTO() so ciphertext & raw secrets stay server-side.
+type PluginSettingsRecord struct {
+	PluginID        string
+	ScopeHostID     string
+	EncryptedConfig string
+	Config          map[string]string
+	SecretsEnc      map[string]string
+	SecretsMasked   map[string]string
+	UpdatedBy       string
+	UpdatedAt       *time.Time
+}
+
+// ToDTO converts PluginSettingsRecord into a secret-free PluginSettingsDTO
+// (preserving backward compatibility for global legacy callers).
 func (r *PluginSettingsRecord) ToDTO(pluginID string) protocol.PluginSettingsDTO {
+	scope := PluginSettingsScopeGlobal
+	if r != nil && strings.TrimSpace(r.ScopeHostID) != "" {
+		scope = normalizePluginSettingsScope(r.ScopeHostID)
+	}
+	return r.ToScopedDTO(pluginID, scope, nil)
+}
+
+// ToScopedDTO converts PluginSettingsRecord and optional decrypted generic
+// settings JSON into a secret-free PluginSettingsDTO.
+func (r *PluginSettingsRecord) ToScopedDTO(pluginID, scopeHostID string, decryptedSettings map[string]any) protocol.PluginSettingsDTO {
+	scope := normalizePluginSettingsScope(scopeHostID)
+	settings := make(map[string]any, len(decryptedSettings))
+	for k, v := range decryptedSettings {
+		settings[k] = v
+	}
 	cfg := make(map[string]string)
 	masked := make(map[string]string)
 	if r != nil {
 		if r.PluginID != "" {
 			pluginID = r.PluginID
+		}
+		if strings.TrimSpace(r.ScopeHostID) != "" {
+			scope = normalizePluginSettingsScope(r.ScopeHostID)
 		}
 		for k, v := range r.Config {
 			cfg[k] = v
@@ -252,8 +286,15 @@ func (r *PluginSettingsRecord) ToDTO(pluginID string) protocol.PluginSettingsDTO
 		for k, v := range r.SecretsMasked {
 			masked[k] = v
 		}
+		configured := strings.TrimSpace(r.EncryptedConfig) != "" ||
+			len(r.Config) > 0 ||
+			len(r.SecretsEnc) > 0 ||
+			len(r.SecretsMasked) > 0
 		return protocol.PluginSettingsDTO{
 			PluginID:      pluginID,
+			ScopeHostID:   scope,
+			Configured:    configured,
+			Settings:      settings,
 			Config:        cfg,
 			SecretsMasked: masked,
 			UpdatedBy:     r.UpdatedBy,
@@ -262,6 +303,9 @@ func (r *PluginSettingsRecord) ToDTO(pluginID string) protocol.PluginSettingsDTO
 	}
 	return protocol.PluginSettingsDTO{
 		PluginID:      pluginID,
+		ScopeHostID:   scope,
+		Configured:    false,
+		Settings:      settings,
 		Config:        cfg,
 		SecretsMasked: masked,
 	}
@@ -293,11 +337,16 @@ type Store interface {
 	GetHost(ctx context.Context, hostID string, now time.Time) (*protocol.ServerNode, error)
 	GetHostDetail(ctx context.Context, hostID string, now time.Time, historyLimit int) (*protocol.HostDetailBundle, error)
 
-	// Plugins & Generic Encrypted Global Plugin Settings (disabling NEVER deletes data)
+	// Plugins & Generic Encrypted Scoped Plugin Settings (disabling NEVER deletes data)
 	ListPlugins(ctx context.Context) ([]protocol.PluginConfig, error)
+	EnsurePluginConfig(ctx context.Context, manifest PluginManifest, now time.Time) error
 	PluginExists(ctx context.Context, pluginID string) (bool, error)
 	IsPluginEnabled(ctx context.Context, pluginID string) (bool, error)
 	SetPluginEnabled(ctx context.Context, pluginID string, enabled bool, actor string, now time.Time) (*protocol.PluginConfig, error)
+	GetPluginSetting(ctx context.Context, pluginID, scopeHostID string) (*PluginSettingsRecord, error)
+	UpsertPluginSetting(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error)
+	DeletePluginSetting(ctx context.Context, pluginID, scopeHostID string) error
+	ListPluginSettings(ctx context.Context, pluginID string) ([]PluginSettingsRecord, error)
 	GetPluginSettings(ctx context.Context, pluginID string) (*PluginSettingsRecord, error)
 	UpsertPluginSettings(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error)
 

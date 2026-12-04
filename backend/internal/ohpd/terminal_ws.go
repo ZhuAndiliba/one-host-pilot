@@ -39,6 +39,40 @@ const (
 	terminalAuditWriteLimit = 5 * time.Second
 )
 
+func init() {
+	RegisterPlugin(webSSHPlugin{})
+}
+
+type webSSHPlugin struct{}
+
+func (webSSHPlugin) Manifest() PluginManifest {
+	return PluginManifest{
+		ID:            webSSHPluginID,
+		Name:          "SSH 网页终端",
+		ShortDesc:     "复用主控专用 Ed25519 SSH 密钥与主机 SSH 配置，在单机详情页提供交互式浏览器 SSH 终端会话并记录完整连接审计。",
+		Category:      "security",
+		CategoryLabel: "安全",
+		Scope:         PluginScopeHost,
+		DefaultEnabled: true,
+		DisableImpactNote: "停用后隐藏单机「SSH 终端」页签并阻断网页终端连接接口，不影响宿主机 sshd 服务与已保存的主机 SSH 配置。",
+		Contributes: protocol.PluginContributions{
+			HostTabs: []string{"SSH 终端"},
+		},
+		SortOrder: 11,
+		Author:    "One-Host Pilot",
+		Version:   "1.0.0",
+	}
+}
+
+func (webSSHPlugin) RegisterRoutes(mux *http.ServeMux, s *Server) {
+	mux.HandleFunc("GET /api/v1/hosts/{id}/terminal/preflight", s.handleHostTerminalPreflight)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/terminal/ws", s.handleHostTerminalWS)
+}
+
+func (webSSHPlugin) RuntimeProvider() RuntimeProvider {
+	return nil
+}
+
 type terminalClientMessage struct {
 	Type string `json:"type"`
 	Data string `json:"data,omitempty"`
@@ -90,21 +124,7 @@ func parsePositiveQueryInt(r *http.Request, key string, fallback int) int {
 }
 
 func (s *Server) requireWebSSHPluginEnabled(w http.ResponseWriter, r *http.Request) bool {
-	enabled, err := s.store.IsPluginEnabled(r.Context(), webSSHPluginID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to verify web-ssh plugin state")
-		return false
-	}
-	if !enabled {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"ok":       false,
-			"error":    "plugin_disabled",
-			"pluginId": webSSHPluginID,
-			"message":  "插件 SSH 网页终端 已停用",
-		})
-		return false
-	}
-	return true
+	return s.requirePluginEnabledWithMessage(w, r, webSSHPluginID, "插件 SSH 网页终端 已停用")
 }
 
 // isAllowedWSOrigin enforces strict Origin validation on WebSocket upgrades:

@@ -160,26 +160,19 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("GET /api/v1/hosts/{id}/docker/{name}/inspect", s.handleGetDockerInspect)
 	mux.HandleFunc("GET /api/v1/hosts/{id}/docker/compose/file", s.handleGetComposeFile)
 	mux.HandleFunc("PUT /api/v1/hosts/{id}/docker/compose/file", s.handlePutComposeFile)
-	mux.HandleFunc("GET /api/v1/hosts/{id}/bt/binding", s.handleGetBtBinding)
-	mux.HandleFunc("PUT /api/v1/hosts/{id}/bt/binding", s.handlePutBtBinding)
-	mux.HandleFunc("DELETE /api/v1/hosts/{id}/bt/binding", s.handleDeleteBtBinding)
-	mux.HandleFunc("POST /api/v1/hosts/{id}/bt/test", s.handleTestBtConnection)
-	mux.HandleFunc("GET /api/v1/hosts/{id}/bt/overview", s.handleGetBtOverview)
-	mux.HandleFunc("GET /api/v1/hosts/{id}/bt/projects/{name}/logs", s.handleGetBtProjectLogs)
-	mux.HandleFunc("POST /api/v1/hosts/{id}/bt/actions", s.handleBtAction)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/instances/{instanceId}/logs", s.handleGetInstanceLogs)
 	mux.HandleFunc("GET /api/v1/hosts/{id}/credentials", s.handleListHostCredentials)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/credentials/rotate", s.handleRotateHostCredential)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/credentials/{credId}/revoke", s.handleRevokeCredential)
 	mux.HandleFunc("GET /api/v1/hosts/{id}/ssh-config", s.handleGetHostSSHConfig)
 	mux.HandleFunc("PUT /api/v1/hosts/{id}/ssh-config", s.handlePutHostSSHConfig)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/ssh-config/test", s.handleTestHostSSH)
-	mux.HandleFunc("GET /api/v1/hosts/{id}/terminal/preflight", s.handleHostTerminalPreflight)
-	mux.HandleFunc("GET /api/v1/hosts/{id}/terminal/ws", s.handleHostTerminalWS)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/probe/remote-install", s.handleRemoteInstallProbe)
 	mux.HandleFunc("GET /api/v1/plugins", s.handleListPlugins)
 	mux.HandleFunc("PATCH /api/v1/plugins/{id}", s.handlePatchPlugin)
 	mux.HandleFunc("GET /api/v1/plugins/{id}/settings", s.handleGetPluginSettings)
 	mux.HandleFunc("PUT /api/v1/plugins/{id}/settings", s.handlePutPluginSettings)
+	mux.HandleFunc("DELETE /api/v1/plugins/{id}/settings", s.handleDeletePluginSettings)
 	mux.HandleFunc("GET /api/v1/audit", s.handleListAudit)
 	mux.HandleFunc("GET /api/v1/services", s.handleListServices)
 	mux.HandleFunc("GET /api/v1/domains", s.handleListDomains)
@@ -215,6 +208,10 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("POST /api/v1/claude/sessions/{id}/compact", s.handleCompactClaudeSession)
 	mux.HandleFunc("POST /api/v1/claude/approvals/{id}/decision", s.handleClaudeApprovalDecision)
 	mux.HandleFunc("POST /api/v1/mcp", s.handleMCP)
+
+	// Automatically mount routes contributed by self-registered BackendPlugins
+	// (e.g. bt-panel, web-ssh, and community plugins) behind adminAuthMiddleware.
+	s.mountRegisteredPlugins(mux)
 
 	// Lightweight probe-only mux for optional split-port exposure (OHP_PROBE_LISTEN_ADDR).
 	probeMux := http.NewServeMux()
@@ -1019,6 +1016,20 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 	}
 	if plugins == nil {
 		plugins = []protocol.PluginConfig{}
+	}
+	for i := range plugins {
+		if rp, ok := GetRegisteredPlugin(plugins[i].ID); ok {
+			m := rp.Manifest()
+			if plugins[i].Scope == "" && m.Scope != "" {
+				plugins[i].Scope = string(m.Scope)
+			}
+			if plugins[i].Author == "" && m.Author != "" {
+				plugins[i].Author = m.Author
+			}
+			if plugins[i].Version == "" && m.Version != "" {
+				plugins[i].Version = m.Version
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, plugins)
 }

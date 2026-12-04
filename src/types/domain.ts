@@ -13,7 +13,7 @@ export type ThemeSkin = 'shadcn' | 'looseleaf'
 
 export type ThemePreset = 'console' | 'teal'
 
-export type PluginId =
+export type BuiltinPluginId =
   | 'monitoring'
   | 'systemd'
   | 'docker'
@@ -25,6 +25,10 @@ export type PluginId =
   | 'claude'
   | 'bt-panel'
   | 'looseleaf-theme'
+
+export type PluginId = BuiltinPluginId | (string & {})
+
+export type PluginScope = 'global' | 'host' | 'none'
 
 export type PluginCategory =
   | 'observability'
@@ -127,7 +131,7 @@ export type ProbeStatus = 'online' | 'stale' | 'disconnected'
 
 export type AnomalySeverity = 'critical' | 'warning' | 'info'
 
-export type HostTabId =
+export type BuiltinHostTabId =
   | 'monitoring'
   | 'processes'
   | 'systemd'
@@ -138,6 +142,8 @@ export type HostTabId =
   | 'terminal'
   | 'bt-panel'
   | 'audit'
+
+export type HostTabId = BuiltinHostTabId | (string & {})
 
 export interface HostAnomaly {
   id: string
@@ -396,7 +402,9 @@ export interface ServiceEntryCheck {
   note?: string
 }
 
-export type DeploymentRuntimeType = 'docker' | 'systemd' | 'bt-project' | 'bt-site'
+export type BuiltinDeploymentRuntimeType = 'docker' | 'systemd' | 'bt-project' | 'bt-site'
+
+export type DeploymentRuntimeType = BuiltinDeploymentRuntimeType | (string & {})
 
 export interface DeploymentInstance {
   id: string
@@ -777,6 +785,9 @@ export interface KernelInfoResponse {
 
 export interface PluginSettingsDTO {
   pluginId: string
+  scopeHostId: string
+  configured: boolean
+  settings: Record<string, unknown>
   config: Record<string, string>
   secretsMasked: Record<string, string>
   updatedBy: string
@@ -784,10 +795,24 @@ export interface PluginSettingsDTO {
 }
 
 export interface UpdatePluginSettingsRequest {
+  settings?: Record<string, unknown>
   config?: Record<string, string>
   secrets?: Record<string, string>
   clearSecrets?: string[]
   actor?: string
+}
+
+export interface DeletePluginSettingsResponse {
+  deleted: boolean
+  pluginId: string
+  scopeHostId: string
+}
+
+/** 通用插件加密配置 DTO（与 /api/v1/plugins/{id}/settings 契约一致） */
+export type PluginSettingDTO = PluginSettingsDTO
+
+export interface UpsertPluginSettingRequest extends UpdatePluginSettingsRequest {
+  settings: Record<string, unknown>
 }
 
 export interface AuthStatusResponse {

@@ -252,9 +252,7 @@ const multiHostTitle = computed(() =>
                 :title="card.firstInst.providerMeta?.runCmd || card.firstInst.targetObjectId"
               >
                 {{
-                  card.firstInst.runtimeType === 'bt-project' && card.firstInst.providerMeta?.runCmd
-                    ? card.firstInst.providerMeta.runCmd
-                    : card.firstInst.targetObjectId
+                  card.firstInst.providerMeta?.runCmd || card.firstInst.targetObjectId
                 }}
               </span>
             </div>

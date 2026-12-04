@@ -964,6 +964,44 @@ func (s *PGStore) ListPlugins(ctx context.Context) ([]protocol.PluginConfig, err
 	return plugins, nil
 }
 
+// EnsurePluginConfig idempotently inserts a registered plugin's seed row into
+// plugin_configs using ON CONFLICT (id) DO NOTHING so user enabled state is preserved.
+func (s *PGStore) EnsurePluginConfig(ctx context.Context, manifest PluginManifest, now time.Time) error {
+	id := strings.TrimSpace(manifest.ID)
+	if id == "" {
+		return errors.New("plugin manifest id is required")
+	}
+	contribBytes, err := json.Marshal(manifest.Contributes)
+	if err != nil {
+		return fmt.Errorf("marshal plugin contributes %s: %w", id, err)
+	}
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO plugin_configs (
+			id, name, short_desc, category, category_label,
+			contributes_json, default_enabled, enabled, disable_impact_note, sort_order, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5,
+			$6::jsonb, $7, $7, $8, $9, $10
+		)
+		ON CONFLICT (id) DO NOTHING
+	`,
+		id,
+		manifest.Name,
+		manifest.ShortDesc,
+		manifest.Category,
+		manifest.CategoryLabel,
+		string(contribBytes),
+		manifest.DefaultEnabled,
+		manifest.DisableImpactNote,
+		manifest.SortOrder,
+		now.UTC(),
+	)
+	if err != nil {
+		return fmt.Errorf("ensure plugin config %s: %w", id, err)
+	}
+	return nil
+}
+
 // IsPluginEnabled returns whether a built-in plugin is currently enabled.
 func (s *PGStore) IsPluginEnabled(ctx context.Context, pluginID string) (bool, error) {
 	var enabled bool
@@ -2323,9 +2361,11 @@ func (s *PGStore) PluginExists(ctx context.Context, pluginID string) (bool, erro
 	return exists, nil
 }
 
-// GetPluginSettings loads global config and encrypted/masked secrets from plugin_settings.
-func (s *PGStore) GetPluginSettings(ctx context.Context, pluginID string) (*PluginSettingsRecord, error) {
+// GetPluginSetting loads a scoped plugin_settings row (default scope "global").
+func (s *PGStore) GetPluginSetting(ctx context.Context, pluginID, scopeHostID string) (*PluginSettingsRecord, error) {
+	scope := normalizePluginSettingsScope(scopeHostID)
 	var (
+		encConfig string
 		cfgRaw    []byte
 		encRaw    []byte
 		maskedRaw []byte
@@ -2333,24 +2373,26 @@ func (s *PGStore) GetPluginSettings(ctx context.Context, pluginID string) (*Plug
 		updatedAt time.Time
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT config_json, secrets_enc_json, secrets_masked_json, updated_by, updated_at
+		SELECT encrypted_config, config_json, secrets_enc_json, secrets_masked_json, updated_by, updated_at
 		FROM plugin_settings
-		WHERE plugin_id = $1
-	`, pluginID).Scan(&cfgRaw, &encRaw, &maskedRaw, &updatedBy, &updatedAt)
+		WHERE plugin_id = $1 AND scope_host_id = $2
+	`, pluginID, scope).Scan(&encConfig, &cfgRaw, &encRaw, &maskedRaw, &updatedBy, &updatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("get plugin settings %s: %w", pluginID, err)
+		return nil, fmt.Errorf("get plugin setting %s (%s): %w", pluginID, scope, err)
 	}
 
 	rec := &PluginSettingsRecord{
-		PluginID:      pluginID,
-		Config:        map[string]string{},
-		SecretsEnc:    map[string]string{},
-		SecretsMasked: map[string]string{},
-		UpdatedBy:     updatedBy,
-		UpdatedAt:     &updatedAt,
+		PluginID:        pluginID,
+		ScopeHostID:     scope,
+		EncryptedConfig: encConfig,
+		Config:          map[string]string{},
+		SecretsEnc:      map[string]string{},
+		SecretsMasked:   map[string]string{},
+		UpdatedBy:       updatedBy,
+		UpdatedAt:       &updatedAt,
 	}
 	if len(cfgRaw) > 0 {
 		_ = json.Unmarshal(cfgRaw, &rec.Config)
@@ -2364,8 +2406,9 @@ func (s *PGStore) GetPluginSettings(ctx context.Context, pluginID string) (*Plug
 	return rec, nil
 }
 
-// UpsertPluginSettings saves non-sensitive config and AES-256-GCM encrypted secrets into plugin_settings.
-func (s *PGStore) UpsertPluginSettings(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
+// UpsertPluginSetting inserts or updates a scoped plugin_settings row.
+func (s *PGStore) UpsertPluginSetting(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
+	scope := normalizePluginSettingsScope(rec.ScopeHostID)
 	if rec.Config == nil {
 		rec.Config = map[string]string{}
 	}
@@ -2391,20 +2434,112 @@ func (s *PGStore) UpsertPluginSettings(ctx context.Context, rec PluginSettingsRe
 	ts := now.UTC()
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO plugin_settings (
-			plugin_id, config_json, secrets_enc_json, secrets_masked_json, updated_by, updated_at
-		) VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb, $5, $6)
-		ON CONFLICT (plugin_id) DO UPDATE SET
+			plugin_id, scope_host_id, encrypted_config,
+			config_json, secrets_enc_json, secrets_masked_json,
+			updated_by, updated_at
+		) VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8)
+		ON CONFLICT (plugin_id, scope_host_id) DO UPDATE SET
+			encrypted_config = EXCLUDED.encrypted_config,
 			config_json = EXCLUDED.config_json,
 			secrets_enc_json = EXCLUDED.secrets_enc_json,
 			secrets_masked_json = EXCLUDED.secrets_masked_json,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = EXCLUDED.updated_at
-	`, rec.PluginID, string(cfgBytes), string(encBytes), string(maskedBytes), rec.UpdatedBy, ts)
+	`, rec.PluginID, scope, rec.EncryptedConfig, string(cfgBytes), string(encBytes), string(maskedBytes), rec.UpdatedBy, ts)
 	if err != nil {
-		return nil, fmt.Errorf("upsert plugin settings %s: %w", rec.PluginID, err)
+		return nil, fmt.Errorf("upsert plugin setting %s (%s): %w", rec.PluginID, scope, err)
 	}
 
-	return s.GetPluginSettings(ctx, rec.PluginID)
+	return s.GetPluginSetting(ctx, rec.PluginID, scope)
+}
+
+// DeletePluginSetting removes a scoped plugin_settings row.
+func (s *PGStore) DeletePluginSetting(ctx context.Context, pluginID, scopeHostID string) error {
+	scope := normalizePluginSettingsScope(scopeHostID)
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM plugin_settings
+		WHERE plugin_id = $1 AND scope_host_id = $2
+	`, pluginID, scope)
+	if err != nil {
+		return fmt.Errorf("delete plugin setting %s (%s): %w", pluginID, scope, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListPluginSettings returns all scoped plugin_settings rows for pluginID
+// (or across all plugins when pluginID is empty), ordered deterministically.
+func (s *PGStore) ListPluginSettings(ctx context.Context, pluginID string) ([]PluginSettingsRecord, error) {
+	pluginID = strings.TrimSpace(pluginID)
+	rows, err := s.pool.Query(ctx, `
+		SELECT plugin_id, scope_host_id, encrypted_config,
+		       config_json, secrets_enc_json, secrets_masked_json,
+		       updated_by, updated_at
+		FROM plugin_settings
+		WHERE ($1 = '' OR plugin_id = $1)
+		ORDER BY plugin_id ASC, scope_host_id ASC
+	`, pluginID)
+	if err != nil {
+		return nil, fmt.Errorf("list plugin settings %s: %w", pluginID, err)
+	}
+	defer rows.Close()
+
+	out := make([]PluginSettingsRecord, 0)
+	for rows.Next() {
+		var (
+			pid       string
+			scope     string
+			encConfig string
+			cfgRaw    []byte
+			encRaw    []byte
+			maskedRaw []byte
+			updatedBy string
+			updatedAt time.Time
+		)
+		if err := rows.Scan(&pid, &scope, &encConfig, &cfgRaw, &encRaw, &maskedRaw, &updatedBy, &updatedAt); err != nil {
+			return nil, fmt.Errorf("scan plugin setting row: %w", err)
+		}
+		ts := updatedAt
+		rec := PluginSettingsRecord{
+			PluginID:        pid,
+			ScopeHostID:     normalizePluginSettingsScope(scope),
+			EncryptedConfig: encConfig,
+			Config:          map[string]string{},
+			SecretsEnc:      map[string]string{},
+			SecretsMasked:   map[string]string{},
+			UpdatedBy:       updatedBy,
+			UpdatedAt:       &ts,
+		}
+		if len(cfgRaw) > 0 {
+			_ = json.Unmarshal(cfgRaw, &rec.Config)
+		}
+		if len(encRaw) > 0 {
+			_ = json.Unmarshal(encRaw, &rec.SecretsEnc)
+		}
+		if len(maskedRaw) > 0 {
+			_ = json.Unmarshal(maskedRaw, &rec.SecretsMasked)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate plugin setting rows: %w", err)
+	}
+	return out, nil
+}
+
+// GetPluginSettings loads global config and encrypted/masked secrets from plugin_settings.
+func (s *PGStore) GetPluginSettings(ctx context.Context, pluginID string) (*PluginSettingsRecord, error) {
+	return s.GetPluginSetting(ctx, pluginID, PluginSettingsScopeGlobal)
+}
+
+// UpsertPluginSettings saves global non-sensitive config and AES-256-GCM encrypted secrets into plugin_settings.
+func (s *PGStore) UpsertPluginSettings(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
+	if strings.TrimSpace(rec.ScopeHostID) == "" {
+		rec.ScopeHostID = PluginSettingsScopeGlobal
+	}
+	return s.UpsertPluginSetting(ctx, rec, now)
 }
 
 // ============================================================================

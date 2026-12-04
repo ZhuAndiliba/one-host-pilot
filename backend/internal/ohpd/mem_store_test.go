@@ -658,6 +658,37 @@ func (m *MemStore) ListPlugins(_ context.Context) ([]protocol.PluginConfig, erro
 	return out, nil
 }
 
+func (m *MemStore) EnsurePluginConfig(_ context.Context, manifest PluginManifest, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := strings.TrimSpace(manifest.ID)
+	if id == "" {
+		return fmt.Errorf("plugin manifest id is required")
+	}
+	for _, existing := range m.plugins {
+		if existing.ID == id {
+			// ON CONFLICT (id) DO NOTHING: preserve existing enabled state and row.
+			return nil
+		}
+	}
+	m.plugins = append(m.plugins, protocol.PluginConfig{
+		ID:                id,
+		Name:              manifest.Name,
+		ShortDesc:         manifest.ShortDesc,
+		Category:          manifest.Category,
+		CategoryLabel:     manifest.CategoryLabel,
+		Scope:             string(manifest.Scope),
+		Author:            manifest.Author,
+		Version:           manifest.Version,
+		Contributes:       manifest.Contributes,
+		DefaultEnabled:    manifest.DefaultEnabled,
+		Enabled:           manifest.DefaultEnabled,
+		DisableImpactNote: manifest.DisableImpactNote,
+		UpdatedAt:         now.UTC().Format(time.RFC3339),
+	})
+	return nil
+}
+
 func (m *MemStore) IsPluginEnabled(_ context.Context, pluginID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1184,37 +1215,91 @@ func (m *MemStore) PluginExists(_ context.Context, pluginID string) (bool, error
 	return false, nil
 }
 
-func (m *MemStore) GetPluginSettings(_ context.Context, pluginID string) (*PluginSettingsRecord, error) {
+func memPluginSettingKey(pluginID, scopeHostID string) string {
+	return strings.TrimSpace(pluginID) + "\x00" + normalizePluginSettingsScope(scopeHostID)
+}
+
+func (m *MemStore) GetPluginSetting(_ context.Context, pluginID, scopeHostID string) (*PluginSettingsRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rec, ok := m.pluginSettings[pluginID]
+	rec, ok := m.pluginSettings[memPluginSettingKey(pluginID, scopeHostID)]
 	if !ok {
 		return nil, ErrNotFound
 	}
 	return clonePluginSettingsRecord(rec), nil
 }
 
-func (m *MemStore) UpsertPluginSettings(_ context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
+func (m *MemStore) UpsertPluginSetting(_ context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ts := now.UTC()
+	rec.ScopeHostID = normalizePluginSettingsScope(rec.ScopeHostID)
 	cp := clonePluginSettingsRecord(&rec)
 	cp.UpdatedAt = &ts
-	m.pluginSettings[rec.PluginID] = cp
+	m.pluginSettings[memPluginSettingKey(rec.PluginID, rec.ScopeHostID)] = cp
 	return clonePluginSettingsRecord(cp), nil
+}
+
+func (m *MemStore) DeletePluginSetting(_ context.Context, pluginID, scopeHostID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := memPluginSettingKey(pluginID, scopeHostID)
+	if _, ok := m.pluginSettings[key]; !ok {
+		return ErrNotFound
+	}
+	delete(m.pluginSettings, key)
+	return nil
+}
+
+func (m *MemStore) ListPluginSettings(_ context.Context, pluginID string) ([]PluginSettingsRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	filter := strings.TrimSpace(pluginID)
+	out := make([]PluginSettingsRecord, 0, len(m.pluginSettings))
+	for _, rec := range m.pluginSettings {
+		if filter != "" && rec.PluginID != filter {
+			continue
+		}
+		out = append(out, *clonePluginSettingsRecord(rec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].PluginID != out[j].PluginID {
+			return out[i].PluginID < out[j].PluginID
+		}
+		return out[i].ScopeHostID < out[j].ScopeHostID
+	})
+	return out, nil
+}
+
+func (m *MemStore) GetPluginSettings(ctx context.Context, pluginID string) (*PluginSettingsRecord, error) {
+	return m.GetPluginSetting(ctx, pluginID, PluginSettingsScopeGlobal)
+}
+
+func (m *MemStore) UpsertPluginSettings(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
+	if strings.TrimSpace(rec.ScopeHostID) == "" {
+		rec.ScopeHostID = PluginSettingsScopeGlobal
+	}
+	return m.UpsertPluginSetting(ctx, rec, now)
 }
 
 func clonePluginSettingsRecord(rec *PluginSettingsRecord) *PluginSettingsRecord {
 	if rec == nil {
 		return nil
 	}
+	var updatedAt *time.Time
+	if rec.UpdatedAt != nil {
+		ts := *rec.UpdatedAt
+		updatedAt = &ts
+	}
 	out := &PluginSettingsRecord{
-		PluginID:      rec.PluginID,
-		Config:        make(map[string]string, len(rec.Config)),
-		SecretsEnc:    make(map[string]string, len(rec.SecretsEnc)),
-		SecretsMasked: make(map[string]string, len(rec.SecretsMasked)),
-		UpdatedBy:     rec.UpdatedBy,
-		UpdatedAt:     rec.UpdatedAt,
+		PluginID:        rec.PluginID,
+		ScopeHostID:     normalizePluginSettingsScope(rec.ScopeHostID),
+		EncryptedConfig: rec.EncryptedConfig,
+		Config:          make(map[string]string, len(rec.Config)),
+		SecretsEnc:      make(map[string]string, len(rec.SecretsEnc)),
+		SecretsMasked:   make(map[string]string, len(rec.SecretsMasked)),
+		UpdatedBy:       rec.UpdatedBy,
+		UpdatedAt:       updatedAt,
 	}
 	for k, v := range rec.Config {
 		out.Config[k] = v

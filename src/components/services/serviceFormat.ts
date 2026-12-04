@@ -1,8 +1,13 @@
+import type { Component } from 'vue'
 import type { InkBadgeStatus, InkCardStatus } from '@/components/looseleaf'
 import {
   formatTimeShort,
   type HostDetailTabId,
 } from '@/components/host/hostFormat'
+import {
+  getManagingPluginIdFromRegistry,
+  getRuntimeProviderMeta as getRegisteredRuntimeProviderMeta,
+} from '@/plugins/registry'
 import type {
   BusinessService,
   DeploymentInstance,
@@ -33,71 +38,42 @@ export interface RuntimeProviderMeta {
   hostTab: HostDetailTabId
   targetObjectLabel: string
   badgeVariant: 'default' | 'secondary' | 'outline'
+  icon?: Component
+  supportsActions: boolean
+  supportsLogs: boolean
 }
 
 export type ServiceRuntimeCategory = 'compose' | 'standalone_pool' | 'bt' | 'systemd'
 
 export function getManagingPluginId(inst: DeploymentInstance): PluginId {
-  const managed = inst.managedBy?.trim()
-  if (managed === 'bt-panel' || managed === 'docker' || managed === 'systemd') {
-    return managed
-  }
-  if (inst.runtimeType === 'bt-project' || inst.runtimeType === 'bt-site') {
-    return 'bt-panel'
-  }
-  if (inst.runtimeType === 'docker') return 'docker'
-  return 'systemd'
+  return getManagingPluginIdFromRegistry(inst)
 }
 
 export function getRuntimeProviderMeta(inst: DeploymentInstance): RuntimeProviderMeta {
-  if (inst.runtimeType === 'docker') {
-    return {
-      label: 'Docker',
-      shortLabel: 'Docker',
-      pluginId: 'docker',
-      hostTab: 'docker',
-      targetObjectLabel: '容器',
-      badgeVariant: 'default',
-    }
-  }
-  if (inst.runtimeType === 'bt-project') {
-    const rawType = (inst.providerMeta?.projectType || '').trim()
-    const normalized = rawType.toLowerCase()
-    const lang =
-      normalized === 'node' || normalized === 'nodejs'
-        ? 'Node'
-        : normalized === 'go' || normalized === 'golang'
-          ? 'Go'
-          : normalized === 'python'
-            ? 'Python'
-            : rawType
-    const label = lang ? `宝塔 ${lang}` : '宝塔项目'
+  const registered = getRegisteredRuntimeProviderMeta(inst.runtimeType)
+  if (registered) {
+    const label = registered.resolveLabel ? registered.resolveLabel(inst) : registered.label
     return {
       label,
-      shortLabel: label,
-      pluginId: 'bt-panel',
-      hostTab: 'bt-panel',
-      targetObjectLabel: '宝塔项目',
-      badgeVariant: 'outline',
-    }
-  }
-  if (inst.runtimeType === 'bt-site') {
-    return {
-      label: '宝塔站点',
-      shortLabel: '宝塔站点',
-      pluginId: 'bt-panel',
-      hostTab: 'bt-panel',
-      targetObjectLabel: '宝塔站点',
-      badgeVariant: 'outline',
+      shortLabel: registered.shortLabel ?? label,
+      pluginId: registered.pluginId,
+      hostTab: registered.hostTabId,
+      targetObjectLabel: registered.targetObjectLabel ?? label,
+      badgeVariant: registered.badgeVariant ?? 'outline',
+      icon: registered.icon,
+      supportsActions: registered.supportsActions ?? true,
+      supportsLogs: registered.supportsLogs ?? true,
     }
   }
   return {
-    label: 'systemd',
-    shortLabel: 'systemd',
-    pluginId: 'systemd',
+    label: inst.runtimeType || 'systemd',
+    shortLabel: inst.runtimeType || 'systemd',
+    pluginId: getManagingPluginId(inst),
     hostTab: 'systemd',
     targetObjectLabel: '单元',
     badgeVariant: 'secondary',
+    supportsActions: true,
+    supportsLogs: true,
   }
 }
 
@@ -132,10 +108,24 @@ export function getReplicaPoolStats(
 }
 
 export function getHostRuntimeCategory(instances: DeploymentInstance[]): ServiceRuntimeCategory {
-  if (instances.some((i) => i.runtimeType === 'bt-project' || i.runtimeType === 'bt-site')) {
+  if (
+    instances.some((i) => {
+      const provider = getRegisteredRuntimeProviderMeta(i.runtimeType)
+      return (
+        provider?.category === 'bt' ||
+        (provider !== undefined && provider.pluginId !== 'docker' && provider.pluginId !== 'systemd')
+      )
+    })
+  ) {
     return 'bt'
   }
-  if (instances.some((i) => i.runtimeType === 'systemd')) {
+  if (
+    instances.some(
+      (i) =>
+        getRegisteredRuntimeProviderMeta(i.runtimeType)?.category === 'systemd' ||
+        i.runtimeType === 'systemd',
+    )
+  ) {
     return 'systemd'
   }
   if (
@@ -180,12 +170,17 @@ export function getHostRuntimePill(instances: DeploymentInstance[]): string {
     return `工作池 · ${pool.poolRunning}/${pool.poolSize}`
   }
 
-  if (first.runtimeType === 'bt-project' || first.runtimeType === 'bt-site') {
+  const firstProvider = getRegisteredRuntimeProviderMeta(first.runtimeType)
+  if (
+    firstProvider &&
+    firstProvider.pluginId !== 'docker' &&
+    firstProvider.pluginId !== 'systemd'
+  ) {
     const label = getRuntimeProviderMeta(first).label
     return total > 1 ? `${label} · ${running}/${total}` : label
   }
 
-  if (first.runtimeType === 'systemd') {
+  if (firstProvider?.category === 'systemd' || first.runtimeType === 'systemd') {
     return `systemd · ${running}/${total}`
   }
 

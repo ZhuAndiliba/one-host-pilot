@@ -246,12 +246,32 @@ type discoveredServiceIndex struct {
 
 // BuildDiscoveryPlan builds a deterministic, idempotent asset discovery plan
 // from a host's real inventory snapshot and optional Baota projects/sites.
+// Preserved for backward compatibility; runtime provider discovery runs through
+// buildDiscoveryPlanWithProviders.
 func BuildDiscoveryPlan(
 	ctx context.Context,
 	host protocol.ServerNode,
 	detail protocol.HostDetailBundle,
 	btProjects []protocol.BtProject,
 	_ []protocol.BtSite,
+	dnsLookup DNSLookupFunc,
+	now time.Time,
+) DiscoveryPlan {
+	var providerItems []RuntimeDiscoveredService
+	if len(btProjects) > 0 {
+		providerItems = buildBtProjectDiscoveredServices(host, btProjects, now)
+	}
+	return buildDiscoveryPlanWithProviders(ctx, host, detail, providerItems, dnsLookup, now)
+}
+
+// buildDiscoveryPlanWithProviders builds a deterministic, idempotent asset
+// discovery plan combining core Docker/Nginx inventory with items contributed
+// by enabled RuntimeProviders.
+func buildDiscoveryPlanWithProviders(
+	ctx context.Context,
+	host protocol.ServerNode,
+	detail protocol.HostDetailBundle,
+	providerItems []RuntimeDiscoveredService,
 	dnsLookup DNSLookupFunc,
 	now time.Time,
 ) DiscoveryPlan {
@@ -558,92 +578,28 @@ func BuildDiscoveryPlan(
 	}
 
 	// =========================================================================
-	// 2. Discover Baota Panel Projects (Node / Go / Python / Other)
+	// 2. Merge Services & Instances Discovered by Registered RuntimeProviders
 	// =========================================================================
-	if len(btProjects) > 0 {
-		sortedBt := make([]protocol.BtProject, len(btProjects))
-		copy(sortedBt, btProjects)
-		sort.Slice(sortedBt, func(i, j int) bool { return sortedBt[i].Name < sortedBt[j].Name })
-
-		for _, bp := range sortedBt {
-			if strings.TrimSpace(bp.Name) == "" {
-				continue
+	if len(providerItems) > 0 {
+		for _, item := range providerItems {
+			if item.Project.ID != "" {
+				plan.Projects = append(plan.Projects, item.Project)
 			}
-			slug := slugify(bp.Name)
-			projID := fmt.Sprintf("proj-%s-bt-%s", hostSlug, slug)
-			svcID := fmt.Sprintf("svc-%s-bt-%s", hostSlug, slug)
-
-			portNum, _ := strconv.Atoi(strings.TrimSpace(bp.Port))
-			instStatus := "exited"
-			if strings.EqualFold(bp.RunStatus, "running") {
-				instStatus = "running"
+			if item.Service.ID != "" {
+				plan.Services = append(plan.Services, item.Service)
 			}
-			pType := bp.ProjectType
-			if pType == "" {
-				pType = "Node"
+			if len(item.Instances) > 0 {
+				plan.Instances = append(plan.Instances, item.Instances...)
 			}
-			displayName := fmt.Sprintf("宝塔 %s · %s", pType, bp.Name)
-			summary := fmt.Sprintf("宝塔面板纳管的 %s 项目", pType)
-			if bp.Path != "" {
-				summary += " · " + bp.Path
+			if item.Service.ID != "" {
+				registerServiceMeta(
+					item.Service.ID,
+					item.Service.Name,
+					item.MatchPorts,
+					item.MatchTokens,
+					item.Service.RuntimeRollupStatus == "down",
+				)
 			}
-			if portNum > 0 {
-				summary += fmt.Sprintf(" (:%d)", portNum)
-			}
-
-			meta := map[string]string{
-				"projectType": pType,
-				"path":        bp.Path,
-				"port":        bp.Port,
-			}
-			if bp.RunCmd != "" {
-				meta["runCmd"] = bp.RunCmd
-			}
-
-			inst := protocol.DeploymentInstance{
-				ID:             fmt.Sprintf("inst-%s-bt-project-%s", slugify(host.ID), slug),
-				ServiceID:      svcID,
-				HostID:         host.ID,
-				RuntimeType:    "bt-project",
-				TargetObjectID: bp.Name,
-				ProcessName:    bp.Name,
-				Status:         instStatus,
-				Version:        pType,
-				Port:           portNum,
-				UpdatedAt:      ts,
-				Note:           bp.RunCmd,
-				ManagedBy:      "bt-panel",
-				ProviderMeta:   meta,
-			}
-			rollup := ComputeServiceRollupStatus([]protocol.DeploymentInstance{inst})
-
-			plan.Projects = append(plan.Projects, protocol.Project{
-				ID:          projID,
-				Name:        displayName,
-				Code:        fmt.Sprintf("%s-BT-%s", hostCode, strings.ToUpper(slug)),
-				Owner:       "bt-panel",
-				Environment: "production",
-				Description: summary,
-			})
-			plan.Services = append(plan.Services, protocol.BusinessService{
-				ID:                  svcID,
-				ProjectID:           projID,
-				Name:                displayName,
-				Summary:             summary,
-				Tier:                "standard",
-				RuntimeRollupStatus: rollup,
-				EntryCheck:          protocol.ServiceEntryCheck{Status: "unknown", CheckedAt: ts},
-				Instances:           []protocol.DeploymentInstance{inst},
-				LinkedEndpointIDs:   []string{},
-			})
-			plan.Instances = append(plan.Instances, inst)
-
-			var ports []int
-			if portNum > 0 {
-				ports = []int{portNum}
-			}
-			extra := append([]string{bp.Name}, bp.Domains...)
-			registerServiceMeta(svcID, displayName, ports, extra, rollup == "down")
 		}
 	}
 
@@ -966,33 +922,28 @@ func (s *Server) handleDiscoverHost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		btProjects []protocol.BtProject
-		btSites    []protocol.BtSite
-		warnings   = make([]string, 0)
+		providerItems = make([]RuntimeDiscoveredService, 0)
+		warnings      = make([]string, 0)
 	)
 
-	// ONLY query Baota when bt-panel plugin is enabled AND host has a Baota binding.
-	if btEnabled, _ := s.store.IsPluginEnabled(r.Context(), btPluginID); btEnabled {
-		if rec, bindErr := s.store.GetBtBinding(r.Context(), hostID); bindErr == nil && rec != nil {
-			client, cliErr := s.newBtClientFromRecord(rec, btOverviewTimeout)
-			if cliErr != nil {
-				warnings = append(warnings, fmt.Sprintf("宝塔客户端初始化失败：%v", cliErr))
-			} else {
-				btCtx, cancel := context.WithTimeout(r.Context(), btOverviewTimeout)
-				if projs, err := client.ListProjects(btCtx); err != nil {
-					warnings = append(warnings, fmt.Sprintf("宝塔项目发现跳过：%v", err))
-				} else {
-					btProjects = projs
-				}
-				if sites, err := client.ListSites(btCtx); err == nil {
-					btSites = sites
-				}
-				cancel()
-			}
+	// Query every registered RuntimeProvider whose owning plugin is currently enabled.
+	for _, rp := range ListRuntimeProviders() {
+		enabled, err := s.store.IsPluginEnabled(r.Context(), rp.PluginID())
+		if err != nil || !enabled {
+			continue
 		}
+		res, discErr := rp.DiscoverHostServices(r.Context(), s, *detail.Host, *detail, now)
+		if len(res.Warnings) > 0 {
+			warnings = append(warnings, res.Warnings...)
+		}
+		if discErr != nil {
+			warnings = append(warnings, fmt.Sprintf("运行时提供方 %s 发现跳过：%v", rp.PluginID(), discErr))
+			continue
+		}
+		providerItems = append(providerItems, res.Items...)
 	}
 
-	plan := BuildDiscoveryPlan(r.Context(), *detail.Host, *detail, btProjects, btSites, s.dnsLookup, now)
+	plan := buildDiscoveryPlanWithProviders(r.Context(), *detail.Host, *detail, providerItems, s.dnsLookup, now)
 	stats, err := s.store.ApplyDiscoveryPlan(r.Context(), hostID, plan, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("apply discovery plan failed: %v", err))
@@ -1087,17 +1038,23 @@ func (s *Server) handleInstanceAction(
 	}
 
 	// 1. Verify the owning runtime provider plugin is enabled -> HTTP 403 if disabled!
-	var requiredPlugin string
+	var (
+		requiredPlugin  string
+		runtimeProvider RuntimeProvider
+	)
 	switch runtimeType {
 	case "docker":
 		requiredPlugin = dockerPluginID
 	case "systemd":
 		requiredPlugin = "systemd"
-	case "bt-project", "bt-site":
-		requiredPlugin = btPluginID
 	default:
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported runtimeType %q for %s", runtimeType, action))
-		return
+		rp, ok := GetRuntimeProvider(runtimeType)
+		if !ok {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported runtimeType %q for %s", runtimeType, action))
+			return
+		}
+		runtimeProvider = rp
+		requiredPlugin = rp.PluginID()
 	}
 
 	enabled, pluginErr := s.store.IsPluginEnabled(r.Context(), requiredPlugin)
@@ -1120,8 +1077,12 @@ func (s *Server) handleInstanceAction(
 		auditTargetType = "docker"
 	case "systemd":
 		auditTargetType = "systemd"
-	case "bt-site":
-		auditTargetType = "nginx"
+	default:
+		if classifier, ok := runtimeProvider.(RuntimeAuditClassifier); ok {
+			if classified := strings.TrimSpace(classifier.AuditTargetType(runtimeType)); classified != "" {
+				auditTargetType = classified
+			}
+		}
 	}
 
 	// 2. Disconnected host guard -> HTTP 409 + blocked audit log.
@@ -1201,56 +1162,20 @@ func (s *Server) handleInstanceAction(
 		})
 		output, execErr = res.Output, err
 
-	case "bt-project":
-		rec, bindErr := s.store.GetBtBinding(r.Context(), host.ID)
-		if bindErr != nil {
-			writeError(w, http.StatusNotFound, "baota panel binding not configured for this host")
-			return
-		}
-		client, cliErr := s.newBtClientFromRecord(rec, btActionTimeout)
-		if cliErr != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("init baota client failed: %v", cliErr))
-			return
-		}
-		projType := "Node"
-		if providerMeta != nil && providerMeta["projectType"] != "" {
-			projType = providerMeta["projectType"]
-		}
-		actCtx, cancel := context.WithTimeout(r.Context(), btActionTimeout)
-		output, execErr = client.ProjectAction(actCtx, projType, targetName, verb)
-		cancel()
-
-	case "bt-site":
-		rec, bindErr := s.store.GetBtBinding(r.Context(), host.ID)
-		if bindErr != nil {
-			writeError(w, http.StatusNotFound, "baota panel binding not configured for this host")
-			return
-		}
-		client, cliErr := s.newBtClientFromRecord(rec, btActionTimeout)
-		if cliErr != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("init baota client failed: %v", cliErr))
-			return
-		}
-		btAct := "bt_site_start"
-		if verb == "stop" {
-			btAct = "bt_site_stop"
-		}
-		params := map[string]string{"name": targetName}
-		siteID := ""
-		if providerMeta != nil {
-			if providerMeta["projectType"] != "" {
-				params["projectType"] = providerMeta["projectType"]
-			}
-			siteID = providerMeta["siteId"]
-		}
-		actCtx, cancel := context.WithTimeout(r.Context(), btActionTimeout)
-		output, execErr = client.ExecuteAction(actCtx, protocol.BtPanelActionRequest{
-			Action:      btAct,
-			TargetID:    siteID,
-			TargetLabel: targetName,
-			Params:      params,
+	default:
+		rpRes, rpErr := runtimeProvider.ExecuteInstanceAction(r.Context(), s, RuntimeInstanceActionRequest{
+			HostID:       host.ID,
+			InstanceID:   instanceID,
+			RuntimeType:  runtimeType,
+			TargetName:   targetName,
+			Verb:         verb,
+			ProviderMeta: providerMeta,
 		})
-		cancel()
+		if rpErr != nil && rpRes.StatusCode != 0 {
+			writeError(w, rpRes.StatusCode, rpErr.Error())
+			return
+		}
+		output, execErr = rpRes.Output, rpErr
 	}
 
 	if execErr != nil {
@@ -1324,4 +1249,83 @@ func (s *Server) handleInstanceAction(
 		Output:   output,
 		AuditLog: auditEntry,
 	})
+}
+
+// handleGetInstanceLogs serves GET /api/v1/hosts/{id}/instances/{instanceId}/logs
+// by dispatching through the registered RuntimeProvider for the instance's runtimeType.
+func (s *Server) handleGetInstanceLogs(w http.ResponseWriter, r *http.Request) {
+	hostID := strings.TrimSpace(r.PathValue("id"))
+	instanceID := strings.TrimSpace(r.PathValue("instanceId"))
+	if hostID == "" || instanceID == "" {
+		writeError(w, http.StatusBadRequest, "host id and instance id are required")
+		return
+	}
+
+	if _, err := s.store.GetHost(r.Context(), hostID, s.now().UTC()); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "host not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load host failed: %v", err))
+		return
+	}
+
+	inst, err := s.store.GetDeploymentInstance(r.Context(), instanceID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "deployment instance not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load deployment instance failed: %v", err))
+		return
+	}
+	if inst.HostID != hostID {
+		writeError(w, http.StatusBadRequest, "deployment instance does not belong to target host")
+		return
+	}
+
+	rp, ok := GetRuntimeProvider(inst.RuntimeType)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("no runtime provider registered for runtimeType %q", inst.RuntimeType))
+		return
+	}
+	if !s.RequirePluginEnabled(w, r, rp.PluginID()) {
+		return
+	}
+
+	tail := 100
+	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
+		if n, parseErr := strconv.Atoi(rawTail); parseErr == nil && n > 0 {
+			tail = n
+		}
+	}
+
+	res, fetchErr := rp.FetchInstanceLogs(r.Context(), s, RuntimeInstanceLogsRequest{
+		HostID:       hostID,
+		RuntimeType:  inst.RuntimeType,
+		TargetName:   inst.TargetObjectID,
+		Tail:         tail,
+		ProviderMeta: inst.ProviderMeta,
+	})
+	if fetchErr != nil {
+		code := res.StatusCode
+		if code == 0 {
+			code = http.StatusBadGateway
+		}
+		writeError(w, code, fetchErr.Error())
+		return
+	}
+	if res.Lines == nil {
+		res.Lines = []string{}
+	}
+	if res.HostID == "" {
+		res.HostID = hostID
+	}
+	if res.RuntimeType == "" {
+		res.RuntimeType = inst.RuntimeType
+	}
+	if res.TargetName == "" {
+		res.TargetName = inst.TargetObjectID
+	}
+	writeJSON(w, http.StatusOK, res)
 }

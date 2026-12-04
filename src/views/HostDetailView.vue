@@ -3,41 +3,27 @@ import { computed, nextTick, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
-  Box,
-  Cog,
   Cpu,
   Crosshair,
-  Globe,
-  HardDrive,
-  KeyRound,
   Layers,
-  Plug,
   RefreshCw,
   ScrollText,
   ServerOff,
   Settings2,
-  Shield,
-  Terminal,
   X,
 } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
+import { getRegisteredHostTabByIdOrAlias, getRegisteredHostTabs } from '@/plugins/registry'
+import type { RegisteredHostTab } from '@/plugins/types'
 import { InkCard } from '@/components/looseleaf'
 import { Button } from '@/components/ui'
 import HostHeaderBar from '@/components/host/HostHeaderBar.vue'
 import HostDetailNav from '@/components/host/HostDetailNav.vue'
 import HostTabDisabledCard from '@/components/host/HostTabDisabledCard.vue'
 import HostProjectsTab from '@/components/host/HostProjectsTab.vue'
-import HostDisksTab from '@/components/host/HostDisksTab.vue'
 import HostProcessesTab from '@/components/host/HostProcessesTab.vue'
-import HostSystemdTab from '@/components/host/HostSystemdTab.vue'
-import HostDockerTab from '@/components/host/HostDockerTab.vue'
-import HostNetworkTab from '@/components/host/HostNetworkTab.vue'
-import HostNginxTab from '@/components/host/HostNginxTab.vue'
-import HostSshTab from '@/components/host/HostSshTab.vue'
-import HostTerminalTab from '@/components/host/HostTerminalTab.vue'
-import HostBtPanelTab from '@/components/host/HostBtPanelTab.vue'
 import HostAuditTab from '@/components/host/HostAuditTab.vue'
 import HostSettingsTab from '@/components/host/HostSettingsTab.vue'
 import {
@@ -52,19 +38,14 @@ const router = useRouter()
 const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 
-const TAB_ICONS: Record<HostDetailTabId, Component> = {
+const REGISTERED_PLUGIN_TABS = getRegisteredHostTabs()
+
+const TAB_ICONS: Record<string, Component> = {
   projects: Layers,
-  disks: HardDrive,
   processes: Cpu,
-  systemd: Cog,
-  docker: Box,
-  network: Shield,
-  nginx: Globe,
-  ssh: KeyRound,
-  terminal: Terminal,
-  'bt-panel': Plug,
   audit: ScrollText,
   settings: Settings2,
+  ...Object.fromEntries(REGISTERED_PLUGIN_TABS.map((tab) => [tab.id, tab.icon])),
 }
 
 const hostId = computed<string>(() => {
@@ -108,6 +89,29 @@ const activeTab = computed<HostDetailTabId>(() => {
 })
 
 const activeTabDef = computed(() => getTabDefinition(activeTab.value))
+
+const activePluginTab = computed<RegisteredHostTab | null>(
+  () => getRegisteredHostTabByIdOrAlias(activeTab.value) ?? null,
+)
+
+const activePluginTabProps = computed<Record<string, unknown>>(() => {
+  const tab = activePluginTab.value
+  const h = host.value
+  const d = detail.value
+  if (!tab || !h || !d) return {}
+  if (tab.getProps) {
+    return tab.getProps({
+      host: h,
+      detail: d,
+      focusId: focusId.value,
+    })
+  }
+  return {
+    host: h,
+    detail: d,
+    focusId: focusId.value,
+  }
+})
 
 /** 当前所访问栏目对应的插件是否已被停用（用于旧链接/异常直达降级） */
 const disabledPluginId = computed(() => {
@@ -174,101 +178,57 @@ const focusDisplayLabel = computed<string>(() => {
   return id
 })
 
-/** 各栏目的角标计数与告警态 */
+/** 各栏目的角标计数与告警态（核心栏目 + 已注册插件动态计数） */
 const tabCounters = computed<
-  Record<HostDetailTabId, { count: number; alert: boolean; missing?: boolean }>
+  Record<string, { count: number; alert: boolean; missing?: boolean }>
 >(() => {
   const h = host.value
   const d = detail.value
+  const base: Record<string, { count: number; alert: boolean; missing?: boolean }> = {
+    projects: { count: 0, alert: false },
+    processes: { count: 0, alert: false },
+    audit: { count: 0, alert: false },
+    settings: { count: 0, alert: false },
+  }
+
+  for (const tab of REGISTERED_PLUGIN_TABS) {
+    base[tab.id] = { count: 0, alert: false }
+  }
+
   if (!h || !d) {
-    return {
-      projects: { count: 0, alert: false },
-      disks: { count: 0, alert: false },
-      processes: { count: 0, alert: false },
-      systemd: { count: 0, alert: false },
-      docker: { count: 0, alert: false },
-      network: { count: 0, alert: false },
-      nginx: { count: 0, alert: false },
-      ssh: { count: 0, alert: false },
-      terminal: { count: 0, alert: false },
-      'bt-panel': { count: 0, alert: false },
-      audit: { count: 0, alert: false },
-      settings: { count: 0, alert: false },
+    return base
+  }
+
+  const hostSvcs = opsStore.getHostServices(h.id)
+  const hostAudits = opsStore.getHostAuditLogs(h.id).length
+
+  base.projects = {
+    count: hostSvcs.length,
+    alert: hostSvcs.some((s) =>
+      s.instances.some((i) => i.hostId === h.id && i.status !== 'running'),
+    ),
+  }
+  base.processes = {
+    count: d.processes?.length ?? 0,
+    alert: (d.processes ?? []).some((p) => p.state?.startsWith('Z')),
+  }
+  base.audit = {
+    count: hostAudits,
+    alert: false,
+  }
+
+  for (const tab of REGISTERED_PLUGIN_TABS) {
+    const res = tab.countFromDetail?.(d, h)
+    if (res) {
+      base[tab.id] = {
+        count: res.count ?? 0,
+        alert: Boolean(res.alert),
+        ...(res.missing !== undefined ? { missing: res.missing } : {}),
+      }
     }
   }
 
-  const cs = d.collectorStatus
-  const isMissing = (key: string) => Boolean(cs?.[key] && cs[key]!.status !== 'ok')
-
-  const hostSvcs = opsStore.getHostServices(h.id)
-  const failedUnits = d.systemdUnits.filter((u) => u.activeState !== 'active').length
-  const badCtrs = d.dockerContainers.filter(
-    (c) => c.state !== 'running' || c.health === 'unhealthy',
-  ).length
-  const badDisks = d.disks.filter((dk) => (dk.usedPct ?? 0) >= 90).length
-  const badSites = d.nginxSites.filter(
-    (s) => s.status === 'error' || s.status === 'warn',
-  ).length
-  const activeKeys = d.sshKeys.filter((k) => k.status === 'active').length
-  const hostAudits = opsStore.getHostAuditLogs(h.id).length
-
-  return {
-    projects: {
-      count: hostSvcs.length,
-      alert: hostSvcs.some((s) =>
-        s.instances.some((i) => i.hostId === h.id && i.status !== 'running'),
-      ),
-    },
-    disks: {
-      count: d.disks.length,
-      alert: badDisks > 0 || h.probeStatus === 'stale',
-    },
-    processes: {
-      count: d.processes?.length ?? 0,
-      alert: (d.processes ?? []).some((p) => p.state?.startsWith('Z')),
-    },
-    systemd: {
-      count: d.systemdUnits.length,
-      alert: failedUnits > 0,
-      missing: isMissing('systemd'),
-    },
-    docker: {
-      count: d.dockerContainers.length,
-      alert: badCtrs > 0,
-      missing: isMissing('docker'),
-    },
-    network: {
-      count: d.listeningPorts.length,
-      alert: false,
-      missing: isMissing('network') || isMissing('firewall'),
-    },
-    nginx: {
-      count: d.nginxSites.length,
-      alert: badSites > 0,
-      missing: isMissing('nginx'),
-    },
-    ssh: {
-      count: activeKeys,
-      alert: false,
-      missing: isMissing('ssh'),
-    },
-    terminal: {
-      count: 0,
-      alert: false,
-    },
-    'bt-panel': {
-      count: 0,
-      alert: false,
-    },
-    audit: {
-      count: hostAudits,
-      alert: false,
-    },
-    settings: {
-      count: 0,
-      alert: false,
-    },
-  }
+  return base
 })
 
 let scrollTimer: ReturnType<typeof setTimeout> | null = null
@@ -493,7 +453,7 @@ function clearFocus() {
           @back-to-kernel="selectTab('projects')"
         />
 
-        <!-- 8 个单机栏目内容面板 -->
+        <!-- 核心常驻栏目与已注册插件动态页签面板 -->
         <template v-else>
           <HostProjectsTab
             v-if="activeTab === 'projects'"
@@ -502,73 +462,11 @@ function clearFocus() {
             @focus-object="handleFocusObject"
           />
 
-          <HostDisksTab
-            v-else-if="activeTab === 'disks'"
-            :host="host"
-            :detail="detail"
-            :focus-id="focusId"
-          />
-
           <HostProcessesTab
             v-else-if="activeTab === 'processes'"
             :host="host"
             :focus-id="focusId"
             @focus-object="handleFocusObject"
-          />
-
-          <HostSystemdTab
-            v-else-if="activeTab === 'systemd'"
-            :host="host"
-            :units="detail.systemdUnits"
-            :collector-state="detail.collectorStatus?.systemd"
-            :focus-id="focusId"
-          />
-
-          <HostDockerTab
-            v-else-if="activeTab === 'docker'"
-            :host="host"
-            :containers="detail.dockerContainers"
-            :collector-state="detail.collectorStatus?.docker"
-            :focus-id="focusId"
-          />
-
-          <HostNetworkTab
-            v-else-if="activeTab === 'network'"
-            :host="host"
-            :ports="detail.listeningPorts"
-            :rules="detail.firewallRules"
-            :network-collector-state="detail.collectorStatus?.network"
-            :firewall-collector-state="detail.collectorStatus?.firewall"
-            :focus-id="focusId"
-            @focus-object="handleFocusObject"
-          />
-
-          <HostNginxTab
-            v-else-if="activeTab === 'nginx'"
-            :host="host"
-            :sites="detail.nginxSites"
-            :collector-state="detail.collectorStatus?.nginx"
-            :focus-id="focusId"
-          />
-
-          <HostSshTab
-            v-else-if="activeTab === 'ssh'"
-            :host="host"
-            :ssh-policy="detail.sshPolicy"
-            :ssh-keys="detail.sshKeys"
-            :collector-state="detail.collectorStatus?.ssh"
-            :focus-id="focusId"
-          />
-
-          <HostTerminalTab
-            v-else-if="activeTab === 'terminal'"
-            :host="host"
-          />
-
-          <HostBtPanelTab
-            v-else-if="activeTab === 'bt-panel'"
-            :host="host"
-            :focus-id="focusId"
           />
 
           <HostAuditTab
@@ -579,6 +477,13 @@ function clearFocus() {
           <HostSettingsTab
             v-else-if="activeTab === 'settings'"
             :host="host"
+          />
+
+          <component
+            :is="activePluginTab.component"
+            v-else-if="activePluginTab"
+            v-bind="activePluginTabProps"
+            @focus-object="handleFocusObject"
           />
         </template>
         </section>

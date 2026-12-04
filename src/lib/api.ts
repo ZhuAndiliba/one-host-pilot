@@ -20,6 +20,7 @@ import type {
   ComposeFileResponse,
   DeleteDNSProviderAccountRequest,
   DeleteDNSRecordRequest,
+  DeletePluginSettingsResponse,
   DeploymentInstance,
   DiscoverySyncResponse,
   DiskMount,
@@ -50,6 +51,7 @@ import type {
   PluginCategory,
   PluginContributions,
   PluginId,
+  PluginSettingDTO,
   PluginSettingsDTO,
   ProbeEndpointResponse,
   ProbeSamplePoint,
@@ -78,6 +80,7 @@ import type {
   UpsertDNSProviderAccountRequest,
   UpsertDNSRecordRequest,
   UpsertHostSSHConfigRequest,
+  UpsertPluginSettingRequest,
 } from '@/types/domain'
 
 export interface HealthResponse {
@@ -1017,35 +1020,80 @@ export const ohpApi = {
     return data
   },
 
-  async getPluginSettings(pluginId: string): Promise<PluginSettingsDTO> {
+  async getPluginSettings(
+    pluginId: string,
+    hostId?: string,
+  ): Promise<PluginSettingDTO> {
     const encoded = encodeURIComponent(pluginId)
-    const { data } = await requestJson<PluginSettingsDTO>(`/plugins/${encoded}/settings`)
+    const scope = hostId?.trim() || ''
+    const qs = scope ? `?${new URLSearchParams({ hostId: scope }).toString()}` : ''
+    const { data } = await requestJson<PluginSettingsDTO>(`/plugins/${encoded}/settings${qs}`)
     return {
-      ...data,
+      pluginId: data?.pluginId ?? pluginId,
+      scopeHostId: data?.scopeHostId || scope || 'global',
+      configured: Boolean(data?.configured),
+      settings:
+        data?.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)
+          ? data.settings
+          : {},
       config: data?.config && typeof data.config === 'object' ? data.config : {},
       secretsMasked:
         data?.secretsMasked && typeof data.secretsMasked === 'object'
           ? data.secretsMasked
           : {},
+      updatedBy: data?.updatedBy ?? '',
+      updatedAt: data?.updatedAt ?? '',
     }
   },
 
   async savePluginSettings(
     pluginId: string,
-    payload: UpdatePluginSettingsRequest,
-  ): Promise<PluginSettingsDTO> {
+    payload: UpdatePluginSettingsRequest | UpsertPluginSettingRequest,
+    hostId?: string,
+  ): Promise<PluginSettingDTO> {
     const encoded = encodeURIComponent(pluginId)
-    const { data } = await requestJson<PluginSettingsDTO>(`/plugins/${encoded}/settings`, {
+    const scope = hostId?.trim() || ''
+    const qs = scope ? `?${new URLSearchParams({ hostId: scope }).toString()}` : ''
+    const { data } = await requestJson<PluginSettingsDTO>(`/plugins/${encoded}/settings${qs}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     })
     return {
-      ...data,
+      pluginId: data?.pluginId ?? pluginId,
+      scopeHostId: data?.scopeHostId || scope || 'global',
+      configured: Boolean(data?.configured),
+      settings:
+        data?.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)
+          ? data.settings
+          : {},
       config: data?.config && typeof data.config === 'object' ? data.config : {},
       secretsMasked:
         data?.secretsMasked && typeof data.secretsMasked === 'object'
           ? data.secretsMasked
           : {},
+      updatedBy: data?.updatedBy ?? '',
+      updatedAt: data?.updatedAt ?? '',
+    }
+  },
+
+  async deletePluginSettings(
+    pluginId: string,
+    options?: { hostId?: string; actor?: string },
+  ): Promise<DeletePluginSettingsResponse> {
+    const encoded = encodeURIComponent(pluginId)
+    const scope = options?.hostId?.trim() || ''
+    const qs = scope ? `?${new URLSearchParams({ hostId: scope }).toString()}` : ''
+    const { data } = await requestJson<DeletePluginSettingsResponse>(
+      `/plugins/${encoded}/settings${qs}`,
+      {
+        method: 'DELETE',
+        ...(options?.actor ? { body: JSON.stringify({ actor: options.actor }) } : {}),
+      },
+    )
+    return {
+      deleted: Boolean(data?.deleted),
+      pluginId: data?.pluginId ?? pluginId,
+      scopeHostId: data?.scopeHostId || scope || 'global',
     }
   },
 

@@ -1,3 +1,4 @@
+import { ALL_REGISTERED_PLUGINS } from '@/plugins/registry'
 import { ApiError, type RequestJsonOptions } from './http'
 import type { ApiHostDetailBundle, ApiPluginConfig, HostActionRequest } from './api'
 import type {
@@ -1732,132 +1733,18 @@ function createInitialDemoState(): DemoState {
     },
   ]
 
-  const plugins: ApiPluginConfig[] = [
-    {
-      id: 'monitoring',
-      name: '监控与磁盘',
-      shortDesc: 'CPU、内存、负载与磁盘容量监控',
-      category: 'observability',
-      categoryLabel: '监控',
-      contributes: { cardSummaries: ['CPU / 内存 / 负载', '磁盘使用率'], hostTabs: ['监控与磁盘'] },
-      defaultEnabled: true,
-      enabled: true,
-      disableImpactNote: '停用后仅隐藏监控页签，历史数据已保留。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'systemd',
-      name: 'systemd 服务',
-      shortDesc: '系统服务状态、日志与启停重启',
-      category: 'runtime',
-      categoryLabel: '运行时',
-      contributes: { cardSummaries: ['systemd 异常直达'], hostTabs: ['systemd'] },
-      defaultEnabled: true,
-      enabled: true,
-      disableImpactNote: '停用后仅隐藏 systemd 页签，不影响主机服务。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'docker',
-      name: 'Docker 容器',
-      shortDesc: '容器状态、日志、Compose 与重启管理',
-      category: 'runtime',
-      categoryLabel: '运行时',
-      contributes: { cardSummaries: ['容器异常直达'], hostTabs: ['Docker'] },
-      defaultEnabled: true,
-      enabled: true,
-      disableImpactNote: '停用后仅隐藏 Docker 页签，不影响宿主机容器。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'network',
-      name: '网络与防火墙',
-      shortDesc: '监听端口与 UFW 防火墙规则管理',
-      category: 'edge',
-      categoryLabel: '网络',
-      contributes: { hostTabs: ['网络与防火墙'] },
-      defaultEnabled: true,
-      enabled: true,
-      disableImpactNote: '停用后仅隐藏网络页签，主机防火墙规则不变。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'nginx',
-      name: 'Nginx 站点',
-      shortDesc: '反代站点、TLS 证书与配置重载',
-      category: 'edge',
-      categoryLabel: '网络',
-      contributes: { cardSummaries: ['Nginx 站点异常直达'], hostTabs: ['Nginx'] },
-      defaultEnabled: true,
-      enabled: true,
-      disableImpactNote: '停用后仅隐藏 Nginx 页签，不影响站点运行。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'domains',
-      name: '域名资产',
-      shortDesc: '域名到期、权威 DNS 解析与站点探活',
-      category: 'edge',
-      categoryLabel: '网络',
-      contributes: { navItems: ['域名资产'] },
-      defaultEnabled: true,
-      enabled: true,
-      disableImpactNote: '停用后仅隐藏域名资产入口，数据已保留。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'ssh',
-      name: 'SSH 与公钥',
-      shortDesc: '主机授权公钥与 sshd 安全策略查看',
-      category: 'security',
-      categoryLabel: '安全',
-      contributes: { hostTabs: ['SSH 与公钥'] },
-      defaultEnabled: true,
-      enabled: true,
-      disableImpactNote: '停用后仅隐藏 SSH 页签，不改动主机配置。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'web-ssh',
-      name: 'SSH 网页终端',
-      shortDesc: '浏览器内交互式 SSH 终端，复用主控密钥与主机连接配置',
-      category: 'security',
-      categoryLabel: '安全',
-      contributes: { hostTabs: ['SSH 终端'] },
-      defaultEnabled: true,
-      enabled: true,
-      disableImpactNote: '停用后隐藏网页终端入口并拒绝新建终端会话。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'bt-panel',
-      name: '宝塔面板',
-      shortDesc: '按主机桥接宝塔项目、站点、任务与备份',
-      category: 'integration',
-      categoryLabel: '桥接',
-      contributes: {
-        hostTabs: ['宝塔面板'],
-        runtimeProviders: ['bt-project', 'bt-site'],
-        serviceActions: ['宝塔项目启停与日志'],
-      },
-      defaultEnabled: false,
-      enabled: true,
-      disableImpactNote: '停用后隐藏宝塔页签，已保存绑定保留。',
-      updatedAt: tsNow,
-    },
-    {
-      id: 'looseleaf-theme',
-      name: '纸墨手绘主题',
-      shortDesc: '手绘墨线与点阵纸外观',
-      category: 'appearance',
-      categoryLabel: '外观',
-      contributes: { themeLayers: ['纸墨手绘外观'] },
-      defaultEnabled: false,
-      enabled: false,
-      disableImpactNote: '关闭后切回默认界面风格。',
-      updatedAt: tsNow,
-    },
-  ]
+  const plugins: ApiPluginConfig[] = ALL_REGISTERED_PLUGINS.map((plugin) => ({
+    id: plugin.id,
+    name: plugin.name,
+    shortDesc: plugin.shortDesc,
+    category: plugin.category,
+    categoryLabel: plugin.categoryLabel,
+    contributes: plugin.contributes,
+    defaultEnabled: plugin.defaultEnabled,
+    enabled: plugin.id === 'bt-panel' ? true : plugin.defaultEnabled,
+    disableImpactNote: plugin.disableImpactNote,
+    updatedAt: tsNow,
+  }))
 
   const auditLogs: AuditLogEntry[] = [
     {
@@ -2058,8 +1945,11 @@ function createInitialDemoState(): DemoState {
     dnsRecordsByDomain,
     plugins,
     pluginSettings: {
-      domains: {
+      'domains:global': {
         pluginId: 'domains',
+        scopeHostId: 'global',
+        configured: true,
+        settings: { autoSyncIntervalMin: '30' },
         config: { autoSyncIntervalMin: '30' },
         secretsMasked: {},
         updatedBy: DEMO_ACTOR,
@@ -2411,32 +2301,95 @@ export async function handleDemoApiRequest<T>(
   const pluginSettingsMatch = pathname.match(/^\/api\/v1\/plugins\/([^/]+)\/settings$/)
   if (pluginSettingsMatch) {
     const pid = decodeURIComponent(pluginSettingsMatch[1]!)
+    const plugin = state.plugins.find((p) => p.id === pid)
+    if (!plugin) {
+      return makeResponse(404, { error: 'plugin not found' }, rawUrl, accept)
+    }
+    const scopeHostId = (qs.get('hostId') || '').trim() || 'global'
+    const storeKey = `${pid}:${scopeHostId}`
+
     if (method === 'GET') {
-      const existing = state.pluginSettings[pid] ?? {
+      const existing = state.pluginSettings[storeKey] ?? {
         pluginId: pid,
+        scopeHostId,
+        configured: false,
+        settings: {},
         config: {},
         secretsMasked: {},
-        updatedBy: DEMO_ACTOR,
-        updatedAt: nowIso(),
+        updatedBy: '',
+        updatedAt: '',
       }
       return makeResponse(200, existing, rawUrl, accept)
     }
     if (method === 'PUT') {
-      const prev = state.pluginSettings[pid] ?? {
+      const prev = state.pluginSettings[storeKey] ?? {
         pluginId: pid,
+        scopeHostId,
+        configured: false,
+        settings: {},
         config: {},
         secretsMasked: {},
         updatedBy: DEMO_ACTOR,
         updatedAt: nowIso(),
       }
+      const incomingSettings =
+        body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings)
+          ? (body.settings as Record<string, unknown>)
+          : undefined
+      const incomingConfig =
+        body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+          ? (body.config as Record<string, string>)
+          : undefined
+      const nextSecretsMasked = { ...prev.secretsMasked }
+      if (Array.isArray(body.clearSecrets)) {
+        for (const key of body.clearSecrets) {
+          if (typeof key === 'string') delete nextSecretsMasked[key]
+        }
+      }
+      if (body.secrets && typeof body.secrets === 'object' && !Array.isArray(body.secrets)) {
+        for (const [k, v] of Object.entries(body.secrets as Record<string, unknown>)) {
+          if (typeof v === 'string' && v.trim()) {
+            nextSecretsMasked[k] = v.length > 6 ? `${v.slice(0, 2)}***${v.slice(-2)}` : '******'
+          }
+        }
+      }
       const next: PluginSettingsDTO = {
-        ...prev,
-        config: { ...prev.config, ...((body.config as Record<string, string>) ?? {}) },
+        pluginId: pid,
+        scopeHostId,
+        configured: true,
+        settings: incomingSettings ? { ...incomingSettings } : { ...prev.settings },
+        config: incomingConfig ? { ...prev.config, ...incomingConfig } : { ...prev.config },
+        secretsMasked: nextSecretsMasked,
         updatedBy: String(body.actor || DEMO_ACTOR),
         updatedAt: nowIso(),
       }
-      state.pluginSettings[pid] = next
+      state.pluginSettings[storeKey] = next
+      const keys = Object.keys(incomingSettings ?? incomingConfig ?? {})
+      recordAudit({
+        actor: next.updatedBy,
+        hostId: scopeHostId,
+        targetType: 'plugin',
+        targetLabel: pid,
+        action: 'plugin_settings_save',
+        result: 'success',
+        detail: `演示模式已保存插件 ${pid} (${scopeHostId}) 配置${keys.length ? `（键：${keys.join(', ')}）` : ''}。`,
+        viaConfirmation: false,
+      })
       return makeResponse(200, next, rawUrl, accept)
+    }
+    if (method === 'DELETE') {
+      delete state.pluginSettings[storeKey]
+      recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        hostId: scopeHostId,
+        targetType: 'plugin',
+        targetLabel: pid,
+        action: 'plugin_settings_delete',
+        result: 'success',
+        detail: `演示模式已删除插件 ${pid} (${scopeHostId}) 配置。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(200, { deleted: true, pluginId: pid, scopeHostId }, rawUrl, accept)
     }
   }
 

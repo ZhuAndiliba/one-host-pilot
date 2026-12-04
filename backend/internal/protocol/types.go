@@ -301,6 +301,9 @@ type PluginConfig struct {
 	ShortDesc         string              `json:"shortDesc"`
 	Category          string              `json:"category"`
 	CategoryLabel     string              `json:"categoryLabel"`
+	Scope             string              `json:"scope,omitempty"`
+	Author            string              `json:"author,omitempty"`
+	Version           string              `json:"version,omitempty"`
 	Contributes       PluginContributions `json:"contributes"`
 	DefaultEnabled    bool                `json:"defaultEnabled"`
 	Enabled           bool                `json:"enabled"`
@@ -1040,10 +1043,14 @@ type KernelInfoResponse struct {
 	DefaultProbeServerURL  string   `json:"defaultProbeServerUrl,omitempty"`
 }
 
-// PluginSettingsDTO returns non-sensitive config and masked secret previews.
-// Security invariant: NEVER include raw plaintext secret values.
+// PluginSettingsDTO returns scoped generic plugin settings, non-sensitive config,
+// and masked secret previews.
+// Security invariant: NEVER include raw plaintext `secrets` field.
 type PluginSettingsDTO struct {
 	PluginID      string            `json:"pluginId"`
+	ScopeHostID   string            `json:"scopeHostId"`
+	Configured    bool              `json:"configured"`
+	Settings      map[string]any    `json:"settings"`
 	Config        map[string]string `json:"config"`
 	SecretsMasked map[string]string `json:"secretsMasked"`
 	UpdatedBy     string            `json:"updatedBy"`
@@ -1051,10 +1058,17 @@ type PluginSettingsDTO struct {
 }
 
 type UpdatePluginSettingsRequest struct {
+	Settings     map[string]any    `json:"settings,omitempty"`
 	Config       map[string]string `json:"config,omitempty"`
 	Secrets      map[string]string `json:"secrets,omitempty"`
 	ClearSecrets []string          `json:"clearSecrets,omitempty"`
 	Actor        string            `json:"actor,omitempty"`
+}
+
+type DeletePluginSettingsResponse struct {
+	Deleted     bool   `json:"deleted"`
+	PluginID    string `json:"pluginId"`
+	ScopeHostID string `json:"scopeHostId"`
 }
 
 // ============================================================================

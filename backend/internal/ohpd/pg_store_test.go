@@ -55,6 +55,9 @@ func TestPGStore_Integration(t *testing.T) {
 		if _, err := pool.Exec(cleanCtx, `DELETE FROM plugin_settings WHERE plugin_id = $1`, testPluginID); err != nil {
 			t.Errorf("cleanup test plugin_settings %s: %v", testPluginID, err)
 		}
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM plugin_configs WHERE id = $1`, testPluginID); err != nil {
+			t.Errorf("cleanup test plugin_configs %s: %v", testPluginID, err)
+		}
 		if _, err := pool.Exec(cleanCtx, `DELETE FROM audit_logs WHERE host_id = $1 OR actor = 'ohpd-pg-test'`, hostID); err != nil {
 			t.Errorf("cleanup test audit logs for %s: %v", hostID, err)
 		}
@@ -278,6 +281,57 @@ func TestPGStore_Integration(t *testing.T) {
 	loadedSettings, err := store.GetPluginSettings(ctx, testPluginID)
 	if err != nil || loadedSettings.SecretsEnc["apiKey"] != "v1:pg-test-cipher" {
 		t.Fatalf("PG GetPluginSettings mismatch: %+v err=%v", loadedSettings, err)
+	}
+
+	// Phase 14: EnsurePluginConfig (ON CONFLICT DO NOTHING) + multi-scope plugin_settings CRUD.
+	if err := store.EnsurePluginConfig(ctx, PluginManifest{
+		ID:             testPluginID,
+		Name:           "PG Test Auto Plugin",
+		Category:       "integration",
+		CategoryLabel:  "第三方桥接",
+		DefaultEnabled: false,
+		SortOrder:      99,
+	}, clock); err != nil {
+		t.Fatalf("PG EnsurePluginConfig (1st) failed: %v", err)
+	}
+	if _, err := store.SetPluginEnabled(ctx, testPluginID, true, "ohpd-pg-test", clock); err != nil {
+		t.Fatalf("PG SetPluginEnabled(%s=true) failed: %v", testPluginID, err)
+	}
+	if err := store.EnsurePluginConfig(ctx, PluginManifest{
+		ID:             testPluginID,
+		Name:           "PG Test Auto Plugin",
+		Category:       "integration",
+		CategoryLabel:  "第三方桥接",
+		DefaultEnabled: false,
+		SortOrder:      99,
+	}, clock); err != nil {
+		t.Fatalf("PG EnsurePluginConfig (2nd) failed: %v", err)
+	}
+	if stillEn, err := store.IsPluginEnabled(ctx, testPluginID); err != nil || !stillEn {
+		t.Fatalf("PG EnsurePluginConfig must preserve user enabled=true, got %v err=%v", stillEn, err)
+	}
+
+	if _, err := store.UpsertPluginSetting(ctx, PluginSettingsRecord{
+		PluginID:        testPluginID,
+		ScopeHostID:     hostID,
+		EncryptedConfig: "v1:pg-scoped-cipher",
+		UpdatedBy:       "ohpd-pg-test",
+	}, clock); err != nil {
+		t.Fatalf("PG UpsertPluginSetting(host) failed: %v", err)
+	}
+	scopedLoaded, err := store.GetPluginSetting(ctx, testPluginID, hostID)
+	if err != nil || scopedLoaded.ScopeHostID != hostID || scopedLoaded.EncryptedConfig != "v1:pg-scoped-cipher" {
+		t.Fatalf("PG GetPluginSetting(host) mismatch: %+v err=%v", scopedLoaded, err)
+	}
+	listedSettings, err := store.ListPluginSettings(ctx, testPluginID)
+	if err != nil || len(listedSettings) != 2 {
+		t.Fatalf("PG ListPluginSettings expected 2 scopes, got %d err=%v", len(listedSettings), err)
+	}
+	if err := store.DeletePluginSetting(ctx, testPluginID, hostID); err != nil {
+		t.Fatalf("PG DeletePluginSetting(host) failed: %v", err)
+	}
+	if _, err := store.GetPluginSetting(ctx, testPluginID, hostID); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound after PG DeletePluginSetting(host), got %v", err)
 	}
 
 	// 7. P2 Stage 2 + Multi-Account DNS Providers: account CRUD (including note), domain ownership, rename propagation, and detach-on-delete in real PostgreSQL.

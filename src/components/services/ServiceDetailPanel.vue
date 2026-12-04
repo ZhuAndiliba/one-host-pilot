@@ -4,10 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Activity,
   ArrowUpRight,
-  Boxes,
   Check,
   ChevronRight,
-  Container,
   Globe,
   Info,
   MessageSquareText,
@@ -26,6 +24,7 @@ import {
   formatFullLocalTime,
   type HostDetailTabId,
 } from '@/components/host/hostFormat'
+import { getRegisteredPlugin } from '@/plugins/registry'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
@@ -86,7 +85,7 @@ const showProjectInBreadcrumb = computed(() => {
 const showOwner = computed(() => {
   const owner = project.value?.owner?.trim()
   if (!owner) return false
-  return owner !== 'auto-discovered' && owner !== 'bt-panel'
+  return owner !== 'auto-discovered' && !getRegisteredPlugin(owner)
 })
 
 const hasEntryUrl = computed(() => Boolean(props.service.entryCheck.url?.trim()))
@@ -503,10 +502,10 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
                   :variant="getRuntimeProviderMeta(inst).badgeVariant"
                   size="xs"
                 >
-                  <Container v-if="inst.runtimeType === 'docker'" class="h-3 w-3" />
-                  <Boxes v-else-if="inst.runtimeType === 'bt-project'" class="h-3 w-3" />
-                  <Globe v-else-if="inst.runtimeType === 'bt-site'" class="h-3 w-3" />
-                  <Terminal v-else class="h-3 w-3" />
+                  <component
+                    :is="getRuntimeProviderMeta(inst).icon ?? Terminal"
+                    class="h-3 w-3"
+                  />
                   <span>{{ getRuntimeProviderMeta(inst).label }}</span>
                 </Badge>
                 <span class="font-mono-num truncate font-medium text-ink" :title="inst.targetObjectId">

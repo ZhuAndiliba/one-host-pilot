@@ -1,7 +1,9 @@
 import type { HostTabId, PluginId } from '@/types/domain'
+import { getRegisteredHostTabByIdOrAlias, getRegisteredHostTabs } from '@/plugins/registry'
+import type { PluginHostTabGroup } from '@/plugins/types'
 import { useThemeStore } from '@/stores/theme'
 
-export type HostDetailTabId =
+export type BuiltinHostDetailTabId =
   | 'projects'
   | 'disks'
   | 'processes'
@@ -14,6 +16,8 @@ export type HostDetailTabId =
   | 'bt-panel'
   | 'audit'
   | 'settings'
+
+export type HostDetailTabId = BuiltinHostDetailTabId | (string & {})
 
 export type HostTabGroupId = 'overview' | 'runtime' | 'security' | 'extensions'
 
@@ -39,92 +43,59 @@ export interface HostTabDefinition {
   description: string
 }
 
-export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
+interface OrderedHostTabDefinition extends HostTabDefinition {
+  order: number
+}
+
+const GROUP_ORDER: Record<HostTabGroupId, number> = {
+  overview: 0,
+  runtime: 1,
+  security: 2,
+  extensions: 3,
+}
+
+export function mapPluginTabGroupToNavGroup(group: PluginHostTabGroup): HostTabGroupId {
+  switch (group) {
+    case 'overview':
+    case 'observe':
+      return 'overview'
+    case 'runtime':
+    case 'workloads':
+    case 'edge':
+      return 'runtime'
+    case 'security':
+      return 'security'
+    case 'extensions':
+    case 'integrations':
+      return 'extensions'
+  }
+}
+
+const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
   {
     id: 'projects',
     label: '部署项目',
     shortLabel: '项目',
     group: 'overview',
+    order: 10,
     pluginId: null,
     description: '本机承载的业务项目、部署实例与未归并进程',
-  },
-  {
-    id: 'disks',
-    label: '监控与磁盘',
-    shortLabel: '磁盘监控',
-    group: 'overview',
-    pluginId: 'monitoring',
-    description: '探针采样轨迹与去重后的真实挂载点容量',
   },
   {
     id: 'processes',
     label: '进程',
     shortLabel: '进程',
     group: 'overview',
+    order: 30,
     pluginId: null,
     description: '实时进程资源占用、监听端口映射、详情检视与受控信号操作',
-  },
-  {
-    id: 'terminal',
-    label: 'SSH 终端',
-    shortLabel: '终端',
-    group: 'overview',
-    pluginId: 'web-ssh',
-    description: '浏览器交互式 SSH 终端，复用主控密钥与主机 SSH 连接配置',
-  },
-  {
-    id: 'docker',
-    label: 'Docker',
-    shortLabel: 'Docker',
-    group: 'runtime',
-    pluginId: 'docker',
-    description: '容器健康度、日志预览与经确认重启',
-  },
-  {
-    id: 'systemd',
-    label: 'systemd',
-    shortLabel: 'systemd',
-    group: 'runtime',
-    pluginId: 'systemd',
-    description: '系统服务状态、journald 日志与经确认控制',
-  },
-  {
-    id: 'nginx',
-    label: 'Nginx 站点',
-    shortLabel: 'Nginx',
-    group: 'runtime',
-    pluginId: 'nginx',
-    description: '反代站点、TLS 证书与域名/服务互跳',
-  },
-  {
-    id: 'network',
-    label: '网络与防火墙',
-    shortLabel: '网络防墙',
-    group: 'security',
-    pluginId: 'network',
-    description: '监听端口暴露面与 UFW / nftables 策略',
-  },
-  {
-    id: 'ssh',
-    label: 'SSH 与公钥',
-    shortLabel: 'SSH',
-    group: 'security',
-    pluginId: 'ssh',
-    description: 'sshd 安全基线与授权公钥生命周期管理',
-  },
-  {
-    id: 'bt-panel',
-    label: '宝塔面板',
-    shortLabel: '宝塔',
-    group: 'extensions',
-    pluginId: 'bt-panel',
-    description: '宝塔面板桥接：站点启停、带备注防火墙、计划任务与托管数据库备份',
   },
   {
     id: 'audit',
     label: '操作记录',
     shortLabel: '审计',
     group: 'extensions',
+    order: 90,
     pluginId: null,
     description: '本机微内核确认操作与拦截审计流水',
   },
@@ -133,34 +104,47 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = [
     label: '主机设置',
     shortLabel: '设置',
     group: 'extensions',
+    order: 100,
     pluginId: null,
     description: '基础信息、探针凭据轮换、主控 SSH 接入与单机生态插件配置',
   },
-] as const
+]
+
+const CORE_TAB_IDS = new Set<string>(CORE_HOST_TAB_DEFINITIONS.map((t) => t.id))
+
+function buildHostTabDefinitions(): readonly HostTabDefinition[] {
+  const pluginTabs: OrderedHostTabDefinition[] = getRegisteredHostTabs().map((tab, idx) => ({
+    id: tab.id,
+    label: tab.label,
+    shortLabel: tab.shortLabel ?? tab.label,
+    group: mapPluginTabGroupToNavGroup(tab.group),
+    order: tab.order ?? 50 + idx,
+    pluginId: tab.pluginId,
+    description: tab.description ?? '',
+  }))
+
+  const merged = [...CORE_HOST_TAB_DEFINITIONS, ...pluginTabs].sort((a, b) => {
+    const groupDiff = GROUP_ORDER[a.group] - GROUP_ORDER[b.group]
+    if (groupDiff !== 0) return groupDiff
+    return a.order - b.order
+  })
+
+  return merged.map(({ order: _order, ...def }) => def)
+}
+
+export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = buildHostTabDefinitions()
 
 /**
  * 将路由或异常中的 tab 参数统一映射到单机详情页标准栏目。
- * 兼容 data-core 中的 `monitoring` 与前端直跳参数 `disks`。
+ * 自动支持所有微内核栏目及已注册插件页签的规范 ID 与 aliases（如 monitoring -> disks、web-ssh -> terminal）。
  */
 export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
   if (typeof raw !== 'string') return null
   const value = raw.trim().toLowerCase()
-  if (value === 'monitoring' || value === 'disks') return 'disks'
-  if (value === 'terminal' || value === 'web-ssh') return 'terminal'
-  if (
-    value === 'projects' ||
-    value === 'processes' ||
-    value === 'systemd' ||
-    value === 'docker' ||
-    value === 'network' ||
-    value === 'nginx' ||
-    value === 'ssh' ||
-    value === 'bt-panel' ||
-    value === 'audit' ||
-    value === 'settings'
-  ) {
-    return value
-  }
+  if (!value) return null
+  if (CORE_TAB_IDS.has(value)) return value
+  const pluginTab = getRegisteredHostTabByIdOrAlias(value)
+  if (pluginTab) return pluginTab.id
   return null
 }
 
@@ -168,7 +152,7 @@ export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
  * 将 HostAnomaly.targetTab 映射到标准 HostDetailTabId。
  */
 export function anomalyTabToDetailTab(tab: HostTabId): HostDetailTabId {
-  return tab === 'monitoring' ? 'disks' : tab
+  return normalizeHostTab(tab) ?? tab
 }
 
 export function getTabDefinition(id: HostDetailTabId): HostTabDefinition {

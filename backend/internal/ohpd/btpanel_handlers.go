@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,310 @@ const (
 	btFwCacheTTL        = 5 * time.Minute
 	btFwErrorBackoffTTL = 60 * time.Second
 )
+
+func init() {
+	RegisterPlugin(btPanelPlugin{})
+}
+
+type btPanelPlugin struct{}
+
+func (btPanelPlugin) Manifest() PluginManifest {
+	return PluginManifest{
+		ID:            btPluginID,
+		Name:          "宝塔面板桥接",
+		ShortDesc:     "可选按主机绑定宝塔面板官方 API，作为运行时提供方纳管 Node/Go/Python 项目与站点，查看防火墙规则、计划任务与托管数据库，并经内核确认执行受控启停/日志/放行/备份操作。",
+		Category:      "integration",
+		CategoryLabel: "第三方桥接",
+		Scope:         PluginScopeHost,
+		DefaultEnabled: false,
+		DisableImpactNote: "停用后隐藏单机「宝塔面板」页签并阻断桥接接口访问，已加密保存的主机绑定配置保留在数据库中不会删除，也不影响宿主机宝塔面板运行。",
+		Contributes: protocol.PluginContributions{
+			HostTabs:         []string{"宝塔面板"},
+			RuntimeProviders: []string{"bt-project", "bt-site"},
+			ServiceActions:   []string{"宝塔项目启停/日志"},
+		},
+		SortOrder: 10,
+		Author:    "One-Host Pilot",
+		Version:   "1.0.0",
+	}
+}
+
+func (btPanelPlugin) RegisterRoutes(mux *http.ServeMux, s *Server) {
+	mux.HandleFunc("GET /api/v1/hosts/{id}/bt/binding", s.handleGetBtBinding)
+	mux.HandleFunc("PUT /api/v1/hosts/{id}/bt/binding", s.handlePutBtBinding)
+	mux.HandleFunc("DELETE /api/v1/hosts/{id}/bt/binding", s.handleDeleteBtBinding)
+	mux.HandleFunc("POST /api/v1/hosts/{id}/bt/test", s.handleTestBtConnection)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/bt/overview", s.handleGetBtOverview)
+	mux.HandleFunc("GET /api/v1/hosts/{id}/bt/projects/{name}/logs", s.handleGetBtProjectLogs)
+	mux.HandleFunc("POST /api/v1/hosts/{id}/bt/actions", s.handleBtAction)
+}
+
+func (btPanelPlugin) RuntimeProvider() RuntimeProvider {
+	return btPanelRuntimeProvider{}
+}
+
+type btPanelRuntimeProvider struct{}
+
+func (btPanelRuntimeProvider) PluginID() string {
+	return btPluginID
+}
+
+func (btPanelRuntimeProvider) RuntimeTypes() []string {
+	return []string{"bt-project", "bt-site"}
+}
+
+func (btPanelRuntimeProvider) AuditTargetType(runtimeType string) string {
+	if strings.EqualFold(strings.TrimSpace(runtimeType), "bt-site") {
+		return "nginx"
+	}
+	return "service"
+}
+
+func (btPanelRuntimeProvider) DiscoverHostServices(
+	ctx context.Context,
+	s *Server,
+	host protocol.ServerNode,
+	_ protocol.HostDetailBundle,
+	now time.Time,
+) (RuntimeDiscoveryResult, error) {
+	rec, bindErr := s.store.GetBtBinding(ctx, host.ID)
+	if bindErr != nil || rec == nil {
+		return RuntimeDiscoveryResult{}, nil
+	}
+
+	client, cliErr := s.newBtClientFromRecord(rec, btOverviewTimeout)
+	if cliErr != nil {
+		return RuntimeDiscoveryResult{
+			Warnings: []string{fmt.Sprintf("宝塔客户端初始化失败：%v", cliErr)},
+		}, nil
+	}
+
+	btCtx, cancel := context.WithTimeout(ctx, btOverviewTimeout)
+	defer cancel()
+
+	var (
+		btProjects []protocol.BtProject
+		warnings   []string
+	)
+	if projs, err := client.ListProjects(btCtx); err != nil {
+		warnings = append(warnings, fmt.Sprintf("宝塔项目发现跳过：%v", err))
+	} else {
+		btProjects = projs
+	}
+	// Trigger site listing opportunistically (keeps existing mock expectations intact).
+	_, _ = client.ListSites(btCtx)
+
+	return RuntimeDiscoveryResult{
+		Items:    buildBtProjectDiscoveredServices(host, btProjects, now),
+		Warnings: warnings,
+	}, nil
+}
+
+func buildBtProjectDiscoveredServices(host protocol.ServerNode, btProjects []protocol.BtProject, now time.Time) []RuntimeDiscoveredService {
+	if len(btProjects) == 0 {
+		return nil
+	}
+	ts := now.UTC().Format(time.RFC3339)
+	hostSlug := slugify(host.ID)
+	hostCode := strings.ToUpper(hostSlug)
+
+	sortedBt := make([]protocol.BtProject, len(btProjects))
+	copy(sortedBt, btProjects)
+	sort.Slice(sortedBt, func(i, j int) bool { return sortedBt[i].Name < sortedBt[j].Name })
+
+	items := make([]RuntimeDiscoveredService, 0, len(sortedBt))
+	for _, bp := range sortedBt {
+		if strings.TrimSpace(bp.Name) == "" {
+			continue
+		}
+		slug := slugify(bp.Name)
+		projID := fmt.Sprintf("proj-%s-bt-%s", hostSlug, slug)
+		svcID := fmt.Sprintf("svc-%s-bt-%s", hostSlug, slug)
+
+		portNum, _ := strconv.Atoi(strings.TrimSpace(bp.Port))
+		instStatus := "exited"
+		if strings.EqualFold(bp.RunStatus, "running") {
+			instStatus = "running"
+		}
+		pType := bp.ProjectType
+		if pType == "" {
+			pType = "Node"
+		}
+		displayName := fmt.Sprintf("宝塔 %s · %s", pType, bp.Name)
+		summary := fmt.Sprintf("宝塔面板纳管的 %s 项目", pType)
+		if bp.Path != "" {
+			summary += " · " + bp.Path
+		}
+		if portNum > 0 {
+			summary += fmt.Sprintf(" (:%d)", portNum)
+		}
+
+		meta := map[string]string{
+			"projectType": pType,
+			"path":        bp.Path,
+			"port":        bp.Port,
+		}
+		if bp.RunCmd != "" {
+			meta["runCmd"] = bp.RunCmd
+		}
+
+		inst := protocol.DeploymentInstance{
+			ID:             fmt.Sprintf("inst-%s-bt-project-%s", slugify(host.ID), slug),
+			ServiceID:      svcID,
+			HostID:         host.ID,
+			RuntimeType:    "bt-project",
+			TargetObjectID: bp.Name,
+			ProcessName:    bp.Name,
+			Status:         instStatus,
+			Version:        pType,
+			Port:           portNum,
+			UpdatedAt:      ts,
+			Note:           bp.RunCmd,
+			ManagedBy:      btPluginID,
+			ProviderMeta:   meta,
+		}
+		rollup := ComputeServiceRollupStatus([]protocol.DeploymentInstance{inst})
+
+		var ports []int
+		if portNum > 0 {
+			ports = []int{portNum}
+		}
+		tokens := append([]string{bp.Name}, bp.Domains...)
+
+		items = append(items, RuntimeDiscoveredService{
+			Project: protocol.Project{
+				ID:          projID,
+				Name:        displayName,
+				Code:        fmt.Sprintf("%s-BT-%s", hostCode, strings.ToUpper(slug)),
+				Owner:       btPluginID,
+				Environment: "production",
+				Description: summary,
+			},
+			Service: protocol.BusinessService{
+				ID:                  svcID,
+				ProjectID:           projID,
+				Name:                displayName,
+				Summary:             summary,
+				Tier:                "standard",
+				RuntimeRollupStatus: rollup,
+				EntryCheck:          protocol.ServiceEntryCheck{Status: "unknown", CheckedAt: ts},
+				Instances:           []protocol.DeploymentInstance{inst},
+				LinkedEndpointIDs:   []string{},
+			},
+			Instances:   []protocol.DeploymentInstance{inst},
+			MatchPorts:  ports,
+			MatchTokens: tokens,
+		})
+	}
+	return items
+}
+
+func (btPanelRuntimeProvider) ExecuteInstanceAction(
+	ctx context.Context,
+	s *Server,
+	req RuntimeInstanceActionRequest,
+) (RuntimeInstanceActionResult, error) {
+	rec, bindErr := s.store.GetBtBinding(ctx, req.HostID)
+	if bindErr != nil {
+		return RuntimeInstanceActionResult{StatusCode: http.StatusNotFound}, errors.New("baota panel binding not configured for this host")
+	}
+	client, cliErr := s.newBtClientFromRecord(rec, btActionTimeout)
+	if cliErr != nil {
+		return RuntimeInstanceActionResult{StatusCode: http.StatusInternalServerError}, fmt.Errorf("init baota client failed: %w", cliErr)
+	}
+
+	actCtx, cancel := context.WithTimeout(ctx, btActionTimeout)
+	defer cancel()
+
+	switch strings.ToLower(strings.TrimSpace(req.RuntimeType)) {
+	case "bt-project":
+		projType := "Node"
+		if req.ProviderMeta != nil && req.ProviderMeta["projectType"] != "" {
+			projType = req.ProviderMeta["projectType"]
+		}
+		output, err := client.ProjectAction(actCtx, projType, req.TargetName, req.Verb)
+		return RuntimeInstanceActionResult{Output: output}, err
+
+	case "bt-site":
+		btAct := "bt_site_start"
+		if req.Verb == "stop" {
+			btAct = "bt_site_stop"
+		}
+		params := map[string]string{"name": req.TargetName}
+		siteID := ""
+		if req.ProviderMeta != nil {
+			if req.ProviderMeta["projectType"] != "" {
+				params["projectType"] = req.ProviderMeta["projectType"]
+			}
+			siteID = req.ProviderMeta["siteId"]
+		}
+		output, err := client.ExecuteAction(actCtx, protocol.BtPanelActionRequest{
+			Action:      btAct,
+			TargetID:    siteID,
+			TargetLabel: req.TargetName,
+			Params:      params,
+		})
+		return RuntimeInstanceActionResult{Output: output}, err
+
+	default:
+		return RuntimeInstanceActionResult{StatusCode: http.StatusBadRequest}, fmt.Errorf("unsupported bt-panel runtimeType %q", req.RuntimeType)
+	}
+}
+
+func (btPanelRuntimeProvider) FetchInstanceLogs(
+	ctx context.Context,
+	s *Server,
+	req RuntimeInstanceLogsRequest,
+) (RuntimeInstanceLogsResult, error) {
+	rt := strings.ToLower(strings.TrimSpace(req.RuntimeType))
+	if rt == "" {
+		rt = "bt-project"
+	}
+	if rt != "bt-project" {
+		return RuntimeInstanceLogsResult{StatusCode: http.StatusBadRequest}, fmt.Errorf("runtimeType %q does not support project logs", rt)
+	}
+	rec, err := s.store.GetBtBinding(ctx, req.HostID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return RuntimeInstanceLogsResult{StatusCode: http.StatusNotFound}, errors.New("baota panel binding not configured for this host")
+		}
+		return RuntimeInstanceLogsResult{StatusCode: http.StatusInternalServerError}, fmt.Errorf("load bt binding failed: %w", err)
+	}
+	client, err := s.newBtClientFromRecord(rec, btOverviewTimeout)
+	if err != nil {
+		return RuntimeInstanceLogsResult{StatusCode: http.StatusInternalServerError}, fmt.Errorf("init baota client failed: %w", err)
+	}
+
+	projType := "Node"
+	if req.ProviderMeta != nil && strings.TrimSpace(req.ProviderMeta["projectType"]) != "" {
+		projType = strings.TrimSpace(req.ProviderMeta["projectType"])
+	}
+	tail := req.Tail
+	if tail <= 0 {
+		tail = 100
+	}
+
+	logCtx, cancel := context.WithTimeout(ctx, btOverviewTimeout)
+	defer cancel()
+	resp, err := client.GetProjectLogs(logCtx, req.HostID, projType, req.TargetName, tail)
+	if err != nil {
+		if errors.Is(err, btpanel.ErrInvalidInput) {
+			return RuntimeInstanceLogsResult{StatusCode: http.StatusBadRequest}, err
+		}
+		return RuntimeInstanceLogsResult{StatusCode: http.StatusBadGateway}, fmt.Errorf("fetch baota project logs failed: %w", err)
+	}
+	lines := resp.Lines
+	if lines == nil {
+		lines = []string{}
+	}
+	return RuntimeInstanceLogsResult{
+		HostID:      resp.HostID,
+		RuntimeType: rt,
+		TargetName:  resp.Project,
+		Lines:       lines,
+		FetchedAt:   resp.FetchedAt,
+	}, nil
+}
 
 type btFirewallCacheEntry struct {
 	remarks   map[string]string // normalized port -> ps remark
@@ -123,20 +428,7 @@ func (s *Server) btSecretKey() ([]byte, error) {
 }
 
 func (s *Server) requireBtPluginEnabled(w http.ResponseWriter, r *http.Request) bool {
-	enabled, err := s.store.IsPluginEnabled(r.Context(), btPluginID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to verify bt-panel plugin state")
-		return false
-	}
-	if !enabled {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"ok":       false,
-			"error":    "plugin_disabled",
-			"pluginId": btPluginID,
-		})
-		return false
-	}
-	return true
+	return s.RequirePluginEnabled(w, r, btPluginID)
 }
 
 func (s *Server) newBtClientFromRecord(rec *BtBindingRecord, timeout time.Duration) (*btpanel.Client, error) {
@@ -522,22 +814,6 @@ func (s *Server) handleGetBtProjectLogs(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	rec, err := s.store.GetBtBinding(r.Context(), hostID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeError(w, http.StatusNotFound, "baota panel binding not configured for this host")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load bt binding failed: %v", err))
-		return
-	}
-
-	client, err := s.newBtClientFromRecord(rec, btOverviewTimeout)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("init baota client failed: %v", err))
-		return
-	}
-
 	projType := strings.TrimSpace(r.URL.Query().Get("type"))
 	if projType == "" {
 		projType = "Node"
@@ -549,21 +825,35 @@ func (s *Server) handleGetBtProjectLogs(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	logCtx, cancel := context.WithTimeout(r.Context(), btOverviewTimeout)
-	defer cancel()
-	resp, err := client.GetProjectLogs(logCtx, hostID, projType, projectName, tail)
+	logRes, err := btPanelRuntimeProvider{}.FetchInstanceLogs(r.Context(), s, RuntimeInstanceLogsRequest{
+		HostID:      hostID,
+		RuntimeType: "bt-project",
+		TargetName:  projectName,
+		Tail:        tail,
+		ProviderMeta: map[string]string{
+			"projectType": projType,
+		},
+	})
 	if err != nil {
-		if errors.Is(err, btpanel.ErrInvalidInput) {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
+		code := logRes.StatusCode
+		if code == 0 {
+			code = http.StatusBadGateway
 		}
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("fetch baota project logs failed: %v", err))
+		writeError(w, code, err.Error())
 		return
 	}
-	if resp.Lines == nil {
-		resp.Lines = []string{}
+	lines := logRes.Lines
+	if lines == nil {
+		lines = []string{}
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, protocol.BtProjectLogsResponse{
+		HostID:      hostID,
+		Project:     logRes.TargetName,
+		ProjectType: projType,
+		Tail:        tail,
+		Lines:       lines,
+		FetchedAt:   logRes.FetchedAt,
+	})
 }
 
 func (s *Server) handleBtAction(w http.ResponseWriter, r *http.Request) {

@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import {
   AlertTriangle,
-  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
   KeyRound,
-  Link2,
   Plug,
   RefreshCw,
   Rocket,
@@ -22,7 +19,6 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import type {
-  BtPanelBinding,
   HostCredentialSummary,
   HostSSHConfig,
   KernelInfoResponse,
@@ -31,6 +27,7 @@ import type {
   ServerNode,
   TestHostSSHResponse,
 } from '@/types/domain'
+import { getRegisteredHostSettingsSections } from '@/plugins/registry'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { InkBadge, InkCard } from '@/components/looseleaf'
@@ -42,11 +39,14 @@ const props = defineProps<{
   host: ServerNode
 }>()
 
-const router = useRouter()
 const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 
-const btEnabled = computed(() => pluginStore.isEnabled('bt-panel'))
+const activePluginSettingsSections = computed(() =>
+  getRegisteredHostSettingsSections().filter((section) =>
+    pluginStore.isEnabled(section.pluginId),
+  ),
+)
 
 function fallbackServerUrl(): string {
   if (typeof window === 'undefined') return 'http://127.0.0.1:19114'
@@ -92,10 +92,6 @@ const remoteInstallServerUrl = ref(fallbackServerUrl())
 const installDockerRo = ref(true)
 const remoteInstallError = ref<string | null>(null)
 const remoteInstallResult = ref<RemoteInstallProbeResponse | null>(null)
-
-// 5. Optional Baota binding summary (host-scoped plugin)
-const btBinding = ref<BtPanelBinding | null>(null)
-const loadingBt = ref(false)
 
 // Clipboard feedback
 const copiedKey = ref<'rotate' | 'pubkey' | null>(null)
@@ -191,21 +187,6 @@ async function loadSshConfig() {
   }
 }
 
-async function loadBtSummary() {
-  if (!btEnabled.value) {
-    btBinding.value = null
-    return
-  }
-  loadingBt.value = true
-  try {
-    btBinding.value = await opsStore.getBtBinding(props.host.id)
-  } catch {
-    btBinding.value = null
-  } finally {
-    loadingBt.value = false
-  }
-}
-
 watch(
   () => props.host.id,
   () => {
@@ -218,14 +199,9 @@ watch(
     void loadKernelDefaults()
     void loadCredentials()
     void loadSshConfig()
-    void loadBtSummary()
   },
   { immediate: true },
 )
-
-watch(btEnabled, () => {
-  void loadBtSummary()
-})
 
 async function handleSaveMeta() {
   metaError.value = null
@@ -383,13 +359,6 @@ async function handleRemoteInstallProbe() {
       remoteInstallResult.value = resp
       void loadCredentials()
     },
-  })
-}
-
-function goBtPanelTab() {
-  router.push({
-    path: `/hosts/${props.host.id}`,
-    query: { tab: 'bt-panel' },
   })
 }
 </script>
@@ -837,43 +806,12 @@ function goBtPanelTab() {
     <!-- 4. Claude AI 主机授权与临时调试策略 -->
     <ClaudeHostPolicyCard :host-id="host.id" :host-name="host.name" />
 
-    <!-- 5. 宝塔面板接入（仅当 bt-panel 插件启用时展示，按主机独立配置） -->
-    <InkCard
-      v-if="btEnabled"
-      :seed="`host-settings-bt-${host.id}`"
-      density="crisp"
-      padding="sm"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="min-w-0 space-y-0.5">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <Link2 class="h-4 w-4 text-marker" />
-            <h2 class="font-hand text-[14.5px] font-semibold text-ink">宝塔面板接入</h2>
-            <Badge variant="outline" size="xs">按主机单独配置</Badge>
-            <InkBadge
-              v-if="!loadingBt"
-              :status="btBinding?.bound ? 'ok' : 'muted'"
-              :label="btBinding?.bound ? '已绑定' : '未绑定'"
-              size="xs"
-            />
-          </div>
-          <p class="font-mono-num text-[11px] text-ink-muted">
-            <template v-if="loadingBt">正在读取该主机宝塔绑定状态…</template>
-            <template v-else-if="btBinding?.bound">
-              已绑定 {{ btBinding.panelUrl }}
-              <template v-if="btBinding.apiKeyMasked"> · {{ btBinding.apiKeyMasked }}</template>
-            </template>
-            <template v-else>
-              当前主机尚未绑定宝塔面板 API，可前往「宝塔面板」页签配置连接地址与加密密钥。
-            </template>
-          </p>
-        </div>
-
-        <Button size="xs" variant="outline" class="shrink-0" @click="goBtPanelTab">
-          <span>{{ btBinding?.bound ? '管理宝塔配置' : '前往绑定宝塔' }}</span>
-          <ArrowUpRight class="h-3 w-3" />
-        </Button>
-      </div>
-    </InkCard>
+    <!-- 5. 插件注入的单机配置区块（自动根据已启用插件渲染，如宝塔面板按主机绑定） -->
+    <component
+      :is="section.component"
+      v-for="section in activePluginSettingsSections"
+      :key="section.id"
+      :host="host"
+    />
   </div>
 </template>

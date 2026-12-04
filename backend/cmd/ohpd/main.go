@@ -117,6 +117,9 @@ func runServe(args []string) error {
 		log.Printf("ohpd reconciled orphaned claude runs on startup (messages=%d, approvals=%d)", fixedMsgs, expiredApprs)
 	}
 	srv := ohpd.NewServer(cfg, store)
+	if syncErr := srv.SyncRegisteredPlugins(ctx); syncErr != nil {
+		log.Printf("ohpd warn: sync registered plugins failed: %v", syncErr)
+	}
 	srv.StartSweeper(ctx)
 
 	httpServer := &http.Server{

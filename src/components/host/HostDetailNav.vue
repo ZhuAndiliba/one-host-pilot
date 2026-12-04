@@ -19,8 +19,8 @@ const STORAGE_KEY = 'ohp_host_nav_collapsed'
 const props = defineProps<{
   tabs: readonly HostTabDefinition[]
   activeTab: HostDetailTabId | ''
-  icons: Record<HostDetailTabId, Component>
-  counters: Record<HostDetailTabId, HostTabCounter>
+  icons: Record<string, Component>
+  counters: Record<string, HostTabCounter>
 }>()
 
 const emit = defineEmits<{
@@ -106,7 +106,7 @@ function collapsedTooltip(tab: HostTabDefinition): string {
       "
       @click="emit('select', tab.id)"
     >
-      <component :is="icons[tab.id]" class="h-3.5 w-3.5 shrink-0" />
+      <component :is="icons[tab.id]" v-if="icons[tab.id]" class="h-3.5 w-3.5 shrink-0" />
       <span class="font-hand">{{ tab.label }}</span>
       <span
         v-if="showMissing(tab.id)"
@@ -195,7 +195,7 @@ function collapsedTooltip(tab: HostTabDefinition): string {
             ]"
             @click="emit('select', tab.id)"
           >
-            <component :is="icons[tab.id]" class="h-3.5 w-3.5 shrink-0" />
+            <component :is="icons[tab.id]" v-if="icons[tab.id]" class="h-3.5 w-3.5 shrink-0" />
 
             <template v-if="!collapsed">
               <span class="font-hand min-w-0 flex-1 truncate text-left">
