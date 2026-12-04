@@ -574,17 +574,17 @@ function jumpToSystemd(unitName: string) {
       <div v-else-if="filteredPorts.length > 0" class="overflow-x-auto">
         <table class="w-full min-w-[700px] border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-border text-[11px] text-ink-muted">
-              <th class="py-1.5 pr-2 font-medium">协议</th>
+            <tr class="border-b border-border bg-muted/50 text-xs font-medium text-muted-foreground">
+              <th class="py-1.5 pl-2 pr-2 font-medium">协议</th>
               <th class="py-1.5 px-2 font-medium">绑定地址</th>
               <th class="py-1.5 px-2 font-medium">端口</th>
               <th class="py-1.5 px-2 font-medium">进程名 / PID / 归属</th>
               <th class="py-1.5 px-2 font-medium">暴露面</th>
               <th class="py-1.5 px-2 font-medium">防火墙策略</th>
-              <th class="py-1.5 pl-2 text-right font-medium">快捷操作</th>
+              <th class="py-1.5 pl-2 pr-2 text-right font-medium">快捷操作</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-border/60">
+          <tbody class="divide-y divide-border">
             <tr
               v-for="item in filteredPorts"
               :key="item.id"
@@ -918,17 +918,17 @@ function jumpToSystemd(unitName: string) {
       <div v-else-if="filteredRules.length > 0" class="overflow-x-auto">
         <table class="w-full min-w-[640px] border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-border text-[11px] text-ink-muted">
-              <th class="py-1.5 pr-2 font-medium">引擎 / 方向</th>
+            <tr class="border-b border-border bg-muted/50 text-xs font-medium text-muted-foreground">
+              <th class="py-1.5 pl-2 pr-2 font-medium">引擎 / 方向</th>
               <th class="py-1.5 px-2 font-medium">端口与协议</th>
               <th class="py-1.5 px-2 font-medium">关联监听进程</th>
               <th class="py-1.5 px-2 font-medium">来源段</th>
               <th class="py-1.5 px-2 font-medium">动作</th>
               <th class="py-1.5 px-2 font-medium">规则说明</th>
-              <th class="py-1.5 pl-2 text-right font-medium">操作</th>
+              <th class="py-1.5 pl-2 pr-2 text-right font-medium">操作</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-border/60">
+          <tbody class="divide-y divide-border">
             <tr
               v-for="rule in filteredRules"
               :key="rule.id"

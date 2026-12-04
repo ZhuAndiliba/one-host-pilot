@@ -18,7 +18,7 @@ export default definePlugin({
   order: 60,
   icon: Globe,
   iconTileClass:
-    'bg-orange-50 text-orange-600 border-orange-200/80 dark:bg-orange-950/60 dark:text-orange-400 dark:border-orange-800/60',
+    'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]',
   tags: ['DNS', 'Cloudflare', '阿里云', '域名', 'TLS'],
   prerequisites: ['可选配置 Cloudflare API Token 或阿里云 AccessKey 以同步权威 DNS 记录'],
   contributes: {

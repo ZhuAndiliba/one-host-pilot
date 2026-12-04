@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <!-- OH Pilot · Microkernel Prism (Geist Light Polarity) -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#171717" />
+  <path d="M64 18L99.8 38.7L81.6 49.2L64 39L46.4 49.2L28.2 38.7Z" fill="#ffffff" />
+  <path d="M24.2 45.6L42.3 56.1V76.5L60 86.7V107.7L24.2 87Z" fill="#ffffff" fill-opacity="0.68" />
+  <path d="M103.8 45.6V87L68 107.7V86.7L85.7 76.5V56.1Z" fill="#ffffff" fill-opacity="0.4" />
+  <path d="M64 46.5C64 56.5 71.5 64 81.5 64C71.5 64 64 71.5 64 81.5C64 71.5 56.5 64 46.5 64C56.5 64 64 56.5 64 46.5Z" fill="#ffffff" />
+</svg>

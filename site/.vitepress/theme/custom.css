@@ -1,101 +1,268 @@
 :root {
-  --vp-c-brand-1: #2563eb;
-  --vp-c-brand-2: #1d4ed8;
-  --vp-c-brand-3: #1e40af;
-  --vp-c-brand-soft: rgba(37, 99, 235, 0.12);
+  /* Vercel Geist Typography */
+  --vp-font-family-base: 'Geist Variable', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', ui-sans-serif, system-ui, sans-serif;
+  --vp-font-family-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
+  /* Vercel Geist Brand Accent (calibrated Geist Blue for doc links & outline, zero glow) */
+  --vp-c-brand-1: #0070f3;
+  --vp-c-brand-2: #0060df;
+  --vp-c-brand-3: #0050b8;
+  --vp-c-brand-soft: rgba(0, 112, 243, 0.08);
+
+  /* Vercel Geist Light Surfaces & Neutrals */
   --vp-c-bg: #ffffff;
-  --vp-c-bg-alt: #f8fafc;
-  --vp-c-bg-soft: #f1f5f9;
+  --vp-c-bg-alt: #fafafa;
+  --vp-c-bg-soft: #f2f2f2;
   --vp-c-bg-elv: #ffffff;
-  --vp-c-divider: rgba(15, 23, 42, 0.09);
-  --vp-c-gutter: rgba(15, 23, 42, 0.08);
+  --vp-c-text-1: #171717;
+  --vp-c-text-2: #666666;
+  --vp-c-text-3: #8f8f8f;
+  --vp-c-divider: #eaeaea;
+  --vp-c-gutter: #eaeaea;
+  --vp-c-border: rgba(0, 0, 0, 0.08);
 
-  --vp-font-family-base: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --vp-font-family-mono: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --vp-code-block-bg: #fafafa;
+  --vp-code-tab-bg: #f5f5f5;
+  --vp-code-tab-divider: #eaeaea;
+  --vp-code-copy-code-bg: #ffffff;
+  --vp-code-copy-code-hover-bg: #f2f2f2;
+  --vp-code-copy-code-border-color: #eaeaea;
 
-  /* Landing Page Semantic Tokens (Light) */
+  /* Landing Page Semantic Tokens (Geist Light) */
   --lp-bg: #ffffff;
-  --lp-bg-alt: #f8fafc;
-  --lp-surface: rgba(255, 255, 255, 0.92);
-  --lp-surface-2: #f1f5f9;
-  --lp-border: rgba(15, 23, 42, 0.1);
-  --lp-border-strong: rgba(37, 99, 235, 0.34);
-  --lp-text: #09090b;
-  --lp-muted: #52525b;
-  --lp-dim: #71717a;
-  --lp-accent: #2563eb;
-  --lp-accent-2: #4f46e5;
-  --lp-spotlight: rgba(37, 99, 235, 0.08);
-  --lp-grid-line: rgba(15, 23, 42, 0.055);
-  --lp-window-bg: #0c101a;
-  --lp-window-bar: #111624;
-  --lp-window-border: rgba(148, 163, 184, 0.24);
-  --lp-shadow-xl: 0 24px 64px -20px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.06);
-  --lp-title-gradient: linear-gradient(115deg, #2563eb 8%, #4f46e5 52%, #0891b2 95%);
-  --lp-badge-green-fg: #047857;
-  --lp-badge-blue-fg: #1d4ed8;
-  --lp-badge-amber-fg: #b45309;
-  --lp-badge-red-fg: #dc2626;
-  --lp-badge-slate-fg: #475569;
+  --lp-bg-alt: #fafafa;
+  --lp-surface: #ffffff;
+  --lp-surface-hover: #fafafa;
+  --lp-surface-2: #f2f2f2;
+  --lp-border: #eaeaea;
+  --lp-border-strong: rgba(0, 0, 0, 0.2);
+  --lp-text: #171717;
+  --lp-muted: #666666;
+  --lp-dim: #8f8f8f;
+  --lp-accent: #0070f3;
+  --lp-accent-fg: #171717;
+  --lp-btn-primary-bg: #171717;
+  --lp-btn-primary-hover: #333333;
+  --lp-btn-primary-fg: #ffffff;
+  --lp-grid-line: rgba(0, 0, 0, 0.055);
+  --lp-crosshair: rgba(0, 0, 0, 0.24);
+  --lp-window-bg: #0a0a0a;
+  --lp-window-bar: #000000;
+  --lp-window-border: rgba(0, 0, 0, 0.16);
+  --lp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --lp-shadow-xl: 0 24px 56px -20px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.08);
+
+  /* Geist Semantic Badges (Light) */
+  --lp-badge-green-bg: #effbef;
+  --lp-badge-green-fg: #297a3a;
+  --lp-badge-green-border: rgba(41, 122, 58, 0.2);
+  --lp-badge-blue-bg: #edf6ff;
+  --lp-badge-blue-fg: #0068d6;
+  --lp-badge-blue-border: rgba(0, 104, 214, 0.2);
+  --lp-badge-amber-bg: #fff6e0;
+  --lp-badge-amber-fg: #a35200;
+  --lp-badge-amber-border: rgba(163, 82, 0, 0.22);
+  --lp-badge-red-bg: #fff0f0;
+  --lp-badge-red-fg: #cb2a2f;
+  --lp-badge-red-border: rgba(203, 42, 47, 0.22);
+  --lp-badge-slate-bg: #f2f2f2;
+  --lp-badge-slate-fg: #525252;
+  --lp-badge-slate-border: rgba(0, 0, 0, 0.08);
+
+  /* Geist Double-Ring Focus */
+  --lp-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #0070f3;
 }
 
 .dark {
-  --vp-c-brand-1: #60a5fa;
-  --vp-c-brand-2: #3b82f6;
-  --vp-c-brand-3: #2563eb;
-  --vp-c-brand-soft: rgba(96, 165, 250, 0.16);
+  /* Vercel Geist Brand Accent (Dark) */
+  --vp-c-brand-1: #52a8ff;
+  --vp-c-brand-2: #3291ff;
+  --vp-c-brand-3: #0070f3;
+  --vp-c-brand-soft: rgba(82, 168, 255, 0.12);
 
-  --vp-c-bg: #07090f;
-  --vp-c-bg-alt: #0b0e17;
-  --vp-c-bg-soft: #111625;
-  --vp-c-bg-elv: #0f1422;
-  --vp-c-divider: rgba(255, 255, 255, 0.085);
-  --vp-c-gutter: rgba(255, 255, 255, 0.08);
+  /* Vercel Geist Dark Surfaces & Neutrals */
+  --vp-c-bg: #000000;
+  --vp-c-bg-alt: #0a0a0a;
+  --vp-c-bg-soft: #141414;
+  --vp-c-bg-elv: #0a0a0a;
+  --vp-c-text-1: #ededed;
+  --vp-c-text-2: #a1a1a1;
+  --vp-c-text-3: #737373;
+  --vp-c-divider: rgba(255, 255, 255, 0.12);
+  --vp-c-gutter: rgba(255, 255, 255, 0.12);
+  --vp-c-border: rgba(255, 255, 255, 0.14);
 
-  /* Landing Page Semantic Tokens (Dark Obsidian) */
-  --lp-bg: #07090f;
-  --lp-bg-alt: #0b0e17;
-  --lp-surface: rgba(16, 21, 34, 0.76);
-  --lp-surface-2: rgba(255, 255, 255, 0.045);
-  --lp-border: rgba(255, 255, 255, 0.09);
-  --lp-border-strong: rgba(96, 165, 250, 0.42);
-  --lp-text: #f4f4f5;
-  --lp-muted: #a1a1aa;
-  --lp-dim: #71717a;
-  --lp-accent: #60a5fa;
-  --lp-accent-2: #818cf8;
-  --lp-spotlight: rgba(96, 165, 250, 0.12);
-  --lp-grid-line: rgba(255, 255, 255, 0.045);
-  --lp-window-bg: #0a0d16;
-  --lp-window-bar: #0f1422;
-  --lp-window-border: rgba(255, 255, 255, 0.12);
-  --lp-shadow-xl: 0 36px 90px -24px rgba(0, 0, 0, 0.8), 0 0 84px -20px rgba(59, 130, 246, 0.22);
-  --lp-title-gradient: linear-gradient(115deg, #93c5fd 5%, #60a5fa 45%, #a5b4fc 78%, #34d399 100%);
-  --lp-badge-green-fg: #6ee7b7;
-  --lp-badge-blue-fg: #93c5fd;
-  --lp-badge-amber-fg: #fcd34d;
-  --lp-badge-red-fg: #fca5a5;
-  --lp-badge-slate-fg: #cbd5e1;
+  --vp-code-block-bg: #0a0a0a;
+  --vp-code-tab-bg: #0a0a0a;
+  --vp-code-tab-divider: rgba(255, 255, 255, 0.12);
+  --vp-code-copy-code-bg: #141414;
+  --vp-code-copy-code-hover-bg: #1f1f1f;
+  --vp-code-copy-code-border-color: rgba(255, 255, 255, 0.12);
+
+  /* Landing Page Semantic Tokens (Geist Dark) */
+  --lp-bg: #000000;
+  --lp-bg-alt: #0a0a0a;
+  --lp-surface: #0a0a0a;
+  --lp-surface-hover: #111111;
+  --lp-surface-2: #141414;
+  --lp-border: rgba(255, 255, 255, 0.12);
+  --lp-border-strong: rgba(255, 255, 255, 0.26);
+  --lp-text: #ededed;
+  --lp-muted: #a1a1a1;
+  --lp-dim: #737373;
+  --lp-accent: #52a8ff;
+  --lp-accent-fg: #ededed;
+  --lp-btn-primary-bg: #ededed;
+  --lp-btn-primary-hover: #ffffff;
+  --lp-btn-primary-fg: #0a0a0a;
+  --lp-grid-line: rgba(255, 255, 255, 0.06);
+  --lp-crosshair: rgba(255, 255, 255, 0.28);
+  --lp-window-bg: #0a0a0a;
+  --lp-window-bar: #000000;
+  --lp-window-border: rgba(255, 255, 255, 0.14);
+  --lp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --lp-shadow-xl: 0 28px 72px -24px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.12);
+
+  /* Geist Semantic Badges (Dark) */
+  --lp-badge-green-bg: rgba(70, 167, 88, 0.14);
+  --lp-badge-green-fg: #62c073;
+  --lp-badge-green-border: rgba(98, 192, 115, 0.28);
+  --lp-badge-blue-bg: rgba(82, 168, 255, 0.14);
+  --lp-badge-blue-fg: #52a8ff;
+  --lp-badge-blue-border: rgba(82, 168, 255, 0.28);
+  --lp-badge-amber-bg: rgba(255, 178, 36, 0.14);
+  --lp-badge-amber-fg: #ffb224;
+  --lp-badge-amber-border: rgba(255, 178, 36, 0.28);
+  --lp-badge-red-bg: rgba(255, 97, 102, 0.14);
+  --lp-badge-red-fg: #ff6166;
+  --lp-badge-red-border: rgba(255, 97, 102, 0.28);
+  --lp-badge-slate-bg: rgba(255, 255, 255, 0.07);
+  --lp-badge-slate-fg: #a1a1a1;
+  --lp-badge-slate-border: rgba(255, 255, 255, 0.12);
+
+  /* Geist Double-Ring Focus */
+  --lp-focus-ring: 0 0 0 2px #000000, 0 0 0 4px #52a8ff;
 }
 
-/* Frosted Glass Navbar */
+/* Base Font Rendering */
+html {
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Frosted Geist Navbar with Crisp 1px Hairline Divider */
 .VPNavBar {
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  background-color: rgba(255, 255, 255, 0.8) !important;
+  border-bottom: 1px solid var(--vp-c-divider);
 }
 
-.VPNavBar:not(.home.top) .content-body {
-  background-color: rgba(255, 255, 255, 0.78) !important;
+.dark .VPNavBar {
+  background-color: rgba(0, 0, 0, 0.8) !important;
 }
 
-.dark .VPNavBar:not(.home.top) .content-body {
-  background-color: rgba(7, 9, 15, 0.78) !important;
+.VPNavBar .content-body {
+  background-color: transparent !important;
+}
+
+.VPNavBar .divider-line {
+  background-color: transparent !important;
 }
 
 .VPNavBarTitle .title {
-  font-weight: 760;
+  font-weight: 650;
   letter-spacing: -0.025em;
+  color: var(--vp-c-text-1);
+}
+
+/* Sidebar, Mobile Local Nav & Aside Outline Polish (Geist Docs Style) */
+.VPSidebar {
+  background-color: var(--vp-c-bg) !important;
+  border-right: 1px solid var(--vp-c-divider);
+}
+
+.VPSidebar .group + .group {
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.VPSidebarItem.level-0 > .item > .text {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--vp-c-text-1);
+}
+
+.VPSidebarItem.level-1 > .item > .link {
+  border-radius: 6px;
+  padding: 5px 10px;
+  margin: 1px -10px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.VPSidebarItem.level-1 > .item > .link:hover {
+  background-color: var(--vp-c-bg-alt);
+}
+
+.VPSidebarItem.level-1.is-active > .item > .link {
+  background-color: var(--vp-c-bg-soft);
+}
+
+.VPSidebarItem.is-active > .item > .link > .text {
+  color: var(--vp-c-text-1) !important;
+  font-weight: 600;
+}
+
+.VPLocalNav {
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  background-color: rgba(255, 255, 255, 0.85) !important;
+  border-bottom: 1px solid var(--vp-c-divider) !important;
+}
+
+.dark .VPLocalNav {
+  background-color: rgba(0, 0, 0, 0.85) !important;
+}
+
+.VPDocAsideOutline .content {
+  border-left: 1px solid var(--vp-c-divider);
+}
+
+.VPDocAsideOutline .outline-marker {
+  background-color: var(--vp-c-text-1);
+  width: 2px;
+}
+
+.VPDocAsideOutline .outline-link {
+  transition: color 140ms ease;
+}
+
+.VPDocAsideOutline .outline-link.active {
+  color: var(--vp-c-text-1);
+  font-weight: 500;
+}
+
+/* Prev / Next Guide Pager Cards (Geist Material Base) */
+.VPDocFooter .pager-link {
+  border-radius: 8px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.VPDocFooter .pager-link:hover {
+  border-color: var(--lp-border-strong);
+  background-color: var(--vp-c-bg-alt);
+}
+
+.VPDocFooter .pager-link .title {
+  color: var(--vp-c-text-1);
+  font-weight: 600;
+}
+
+.VPDocFooter .pager-link .desc {
+  color: var(--vp-c-text-3);
 }
 
 /* Full-bleed Landing Page clean integration */
@@ -109,15 +276,41 @@
   background-color: var(--vp-c-bg-alt) !important;
 }
 
-/* Documentation Typography & Tables */
+/* Documentation Typography, Code Blocks, Tables & Callouts */
 .vp-doc h1 {
   letter-spacing: -0.03em;
-  font-weight: 760;
+  font-weight: 700;
+  color: var(--vp-c-text-1);
 }
 
 .vp-doc h2 {
-  letter-spacing: -0.02em;
-  font-weight: 700;
+  letter-spacing: -0.025em;
+  font-weight: 650;
+  border-top: 1px solid var(--vp-c-divider);
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc h3 {
+  letter-spacing: -0.015em;
+  font-weight: 600;
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc a {
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+}
+
+.vp-doc blockquote {
+  border-left: 2px solid var(--lp-border-strong);
+  background-color: var(--vp-c-bg-alt);
+  border-radius: 0 6px 6px 0;
+  padding: 10px 16px;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc blockquote > p {
+  color: var(--vp-c-text-2);
 }
 
 .vp-doc table {
@@ -125,32 +318,144 @@
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
-  font-size: 0.88rem;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  border-radius: 8px;
+}
+
+.vp-doc tr {
+  background-color: var(--vp-c-bg);
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.vp-doc tr:nth-child(2n) {
+  background-color: var(--vp-c-bg-alt);
 }
 
 .vp-doc th,
 .vp-doc td {
+  border: 1px solid var(--vp-c-divider);
+  padding: 8px 12px;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .vp-doc th {
   font-weight: 600;
-  background-color: var(--vp-c-bg-soft);
+  font-size: 0.8125rem;
+  background-color: var(--vp-c-bg-alt);
+  color: var(--vp-c-text-1);
   white-space: nowrap;
 }
 
 .vp-doc :not(pre) > code {
-  font-size: 0.85em;
-  border-radius: 5px;
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.84em;
+  border-radius: 6px;
   padding: 2px 6px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg-alt);
+  color: var(--vp-c-text-1);
 }
 
 .vp-doc div[class*='language-'] {
   border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
+  border-radius: 8px;
+  background-color: var(--vp-code-block-bg);
+}
+
+.dark .vp-doc div[class*='language-'] {
+  background-color: #0a0a0a;
+}
+
+.vp-doc .vp-code-group .tabs {
+  border: 1px solid var(--vp-c-divider);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  background-color: var(--vp-code-tab-bg);
+}
+
+.vp-doc .vp-code-group .tabs label::after {
+  background-color: var(--vp-c-text-1);
+}
+
+.vp-doc .vp-code-group .blocks div[class*='language-'] {
+  border-radius: 0 0 8px 8px;
 }
 
 .vp-doc .custom-block {
-  border-radius: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg-alt);
+  padding: 14px 16px;
+}
+
+.vp-doc .custom-block .custom-block-title {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.vp-doc .custom-block.info {
+  border-color: var(--lp-badge-blue-border);
+  background-color: var(--lp-badge-blue-bg);
+}
+.vp-doc .custom-block.info .custom-block-title {
+  color: var(--lp-badge-blue-fg);
+}
+
+.vp-doc .custom-block.tip {
+  border-color: var(--lp-badge-green-border);
+  background-color: var(--lp-badge-green-bg);
+}
+.vp-doc .custom-block.tip .custom-block-title {
+  color: var(--lp-badge-green-fg);
+}
+
+.vp-doc .custom-block.warning {
+  border-color: var(--lp-badge-amber-border);
+  background-color: var(--lp-badge-amber-bg);
+}
+.vp-doc .custom-block.warning .custom-block-title {
+  color: var(--lp-badge-amber-fg);
+}
+
+.vp-doc .custom-block.danger {
+  border-color: var(--lp-badge-red-border);
+  background-color: var(--lp-badge-red-bg);
+}
+.vp-doc .custom-block.danger .custom-block-title {
+  color: var(--lp-badge-red-fg);
+}
+
+/* Search Button & Local Search Modal (Geist Material Modal) */
+.DocSearch-Button {
+  border-radius: 6px !important;
+  border: 1px solid var(--vp-c-divider) !important;
+  background-color: var(--vp-c-bg-alt) !important;
+}
+
+.DocSearch-Button:hover {
+  border-color: var(--lp-border-strong) !important;
+}
+
+.VPLocalSearchBox .shell {
+  border-radius: 12px !important;
+  border: 1px solid var(--vp-c-divider) !important;
+  background-color: var(--vp-c-bg) !important;
+  box-shadow: var(--lp-shadow-xl) !important;
+}
+
+.VPLocalSearchBox .search-bar {
+  border-radius: 8px !important;
+  border: 1px solid var(--vp-c-divider) !important;
+  background-color: var(--vp-c-bg-alt) !important;
+}
+
+.VPLocalSearchBox .search-bar:focus-within {
+  border-color: var(--lp-border-strong) !important;
+}
+
+.VPLocalSearchBox .result.selected {
+  border-color: var(--lp-border-strong) !important;
+  background-color: var(--vp-c-bg-soft) !important;
 }

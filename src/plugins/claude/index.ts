@@ -17,7 +17,7 @@ export default definePlugin({
   order: 95,
   icon: Sparkles,
   iconTileClass:
-    'bg-violet-50 text-violet-600 border-violet-200/80 dark:bg-violet-950/60 dark:text-violet-400 dark:border-violet-800/60',
+    'border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] text-[var(--ds-purple-900)]',
   tags: ['AI', 'Claude', '只读排查', '核心组件'],
   contributes: {
     navItems: ['排查抽屉'],

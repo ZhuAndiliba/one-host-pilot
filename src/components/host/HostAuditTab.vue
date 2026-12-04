@@ -126,7 +126,7 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
       <div v-else class="overflow-x-auto">
         <table class="w-full min-w-[680px] border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-[var(--ll-border)] bg-paper/70 text-[11px] text-ink-muted">
+            <tr class="border-b border-border bg-muted/50 text-xs font-medium text-muted-foreground">
               <th class="py-2 pl-3 pr-2 font-medium">时间</th>
               <th class="py-2 px-2 font-medium">操作者</th>
               <th class="py-2 px-2 font-medium">动作与对象</th>
@@ -135,7 +135,7 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
               <th class="py-2 pl-2 pr-3 font-medium">审计明细</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-[var(--ll-border-subtle)]">
+          <tbody class="divide-y divide-border">
             <tr
               v-for="entry in filteredLogs"
               :key="entry.id"

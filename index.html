@@ -1,9 +1,12 @@
 <!doctype html>
-<html lang="zh-CN" data-skin="shadcn">
+<html lang="zh-CN" data-skin="geist">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>OH Pilot · One-Host Pilot</title>
     <script>
       ;(function () {
@@ -18,7 +21,7 @@
           root.dataset.theme = isDark ? 'dark' : 'light'
           root.style.colorScheme = isDark ? 'dark' : 'light'
 
-          var skin = 'shadcn'
+          var skin = 'geist'
           var rawPlugins = localStorage.getItem('sc_plugins_v1')
           if (rawPlugins) {
             try {
@@ -31,7 +34,13 @@
                 skin = 'looseleaf'
               }
             }
+          } else if (localStorage.getItem('sc_theme_skin') === 'looseleaf') {
+            skin = 'looseleaf'
           }
+          if (localStorage.getItem('sc_theme_skin') === 'shadcn') {
+            localStorage.setItem('sc_theme_skin', 'geist')
+          }
+          delete root.dataset.preset
           root.dataset.skin = skin
         } catch (_) {}
       })()

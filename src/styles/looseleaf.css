@@ -1,5 +1,5 @@
 @import 'tailwindcss';
-@import './theme-shadcn.css';
+@import './theme-geist.css';
 @import './theme-looseleaf.css';
 
 /* Enable class-based dark mode synced with html.dark (light / dark / system) */
@@ -7,7 +7,7 @@
 
 /* ==========================================================================
    Shared Tailwind CSS v4 Theme Mapping & Core Operations Utilities
-   Active skin tokens come from theme-shadcn.css (default) or
+   Active skin tokens come from theme-geist.css (default) or
    theme-looseleaf.css (when html[data-skin='looseleaf'] is enabled).
    ========================================================================== */
 
@@ -44,7 +44,7 @@
   --color-status-muted: var(--ll-muted-state);
   --color-status-muted-bg: var(--ll-muted-state-bg);
 
-  /* shadcn-vue semantic utilities */
+  /* Semantic utilities */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -64,6 +64,86 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+
+  /* Vercel Geist Design System color scale utilities (--color-ds-*) */
+  --color-ds-background-100: var(--ds-background-100);
+  --color-ds-background-200: var(--ds-background-200);
+  --color-ds-gray-100: var(--ds-gray-100);
+  --color-ds-gray-200: var(--ds-gray-200);
+  --color-ds-gray-300: var(--ds-gray-300);
+  --color-ds-gray-400: var(--ds-gray-400);
+  --color-ds-gray-500: var(--ds-gray-500);
+  --color-ds-gray-600: var(--ds-gray-600);
+  --color-ds-gray-700: var(--ds-gray-700);
+  --color-ds-gray-800: var(--ds-gray-800);
+  --color-ds-gray-900: var(--ds-gray-900);
+  --color-ds-gray-1000: var(--ds-gray-1000);
+  --color-ds-gray-alpha-100: var(--ds-gray-alpha-100);
+  --color-ds-gray-alpha-200: var(--ds-gray-alpha-200);
+  --color-ds-gray-alpha-300: var(--ds-gray-alpha-300);
+  --color-ds-gray-alpha-400: var(--ds-gray-alpha-400);
+  --color-ds-gray-alpha-500: var(--ds-gray-alpha-500);
+  --color-ds-gray-alpha-600: var(--ds-gray-alpha-600);
+  --color-ds-gray-alpha-700: var(--ds-gray-alpha-700);
+  --color-ds-gray-alpha-800: var(--ds-gray-alpha-800);
+  --color-ds-gray-alpha-900: var(--ds-gray-alpha-900);
+  --color-ds-gray-alpha-1000: var(--ds-gray-alpha-1000);
+  --color-ds-blue-100: var(--ds-blue-100);
+  --color-ds-blue-200: var(--ds-blue-200);
+  --color-ds-blue-300: var(--ds-blue-300);
+  --color-ds-blue-400: var(--ds-blue-400);
+  --color-ds-blue-700: var(--ds-blue-700);
+  --color-ds-blue-800: var(--ds-blue-800);
+  --color-ds-blue-900: var(--ds-blue-900);
+  --color-ds-blue-1000: var(--ds-blue-1000);
+  --color-ds-green-100: var(--ds-green-100);
+  --color-ds-green-200: var(--ds-green-200);
+  --color-ds-green-300: var(--ds-green-300);
+  --color-ds-green-400: var(--ds-green-400);
+  --color-ds-green-700: var(--ds-green-700);
+  --color-ds-green-800: var(--ds-green-800);
+  --color-ds-green-900: var(--ds-green-900);
+  --color-ds-green-1000: var(--ds-green-1000);
+  --color-ds-amber-100: var(--ds-amber-100);
+  --color-ds-amber-200: var(--ds-amber-200);
+  --color-ds-amber-300: var(--ds-amber-300);
+  --color-ds-amber-400: var(--ds-amber-400);
+  --color-ds-amber-700: var(--ds-amber-700);
+  --color-ds-amber-800: var(--ds-amber-800);
+  --color-ds-amber-900: var(--ds-amber-900);
+  --color-ds-amber-1000: var(--ds-amber-1000);
+  --color-ds-red-100: var(--ds-red-100);
+  --color-ds-red-200: var(--ds-red-200);
+  --color-ds-red-300: var(--ds-red-300);
+  --color-ds-red-400: var(--ds-red-400);
+  --color-ds-red-700: var(--ds-red-700);
+  --color-ds-red-800: var(--ds-red-800);
+  --color-ds-red-900: var(--ds-red-900);
+  --color-ds-red-1000: var(--ds-red-1000);
+  --color-ds-teal-100: var(--ds-teal-100);
+  --color-ds-teal-200: var(--ds-teal-200);
+  --color-ds-teal-300: var(--ds-teal-300);
+  --color-ds-teal-400: var(--ds-teal-400);
+  --color-ds-teal-700: var(--ds-teal-700);
+  --color-ds-teal-800: var(--ds-teal-800);
+  --color-ds-teal-900: var(--ds-teal-900);
+  --color-ds-teal-1000: var(--ds-teal-1000);
+  --color-ds-purple-100: var(--ds-purple-100);
+  --color-ds-purple-200: var(--ds-purple-200);
+  --color-ds-purple-300: var(--ds-purple-300);
+  --color-ds-purple-400: var(--ds-purple-400);
+  --color-ds-purple-700: var(--ds-purple-700);
+  --color-ds-purple-800: var(--ds-purple-800);
+  --color-ds-purple-900: var(--ds-purple-900);
+  --color-ds-purple-1000: var(--ds-purple-1000);
+  --color-ds-pink-100: var(--ds-pink-100);
+  --color-ds-pink-200: var(--ds-pink-200);
+  --color-ds-pink-300: var(--ds-pink-300);
+  --color-ds-pink-400: var(--ds-pink-400);
+  --color-ds-pink-700: var(--ds-pink-700);
+  --color-ds-pink-800: var(--ds-pink-800);
+  --color-ds-pink-900: var(--ds-pink-900);
+  --color-ds-pink-1000: var(--ds-pink-1000);
 
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
@@ -105,10 +185,16 @@
     min-height: 100dvh;
   }
 
-  /* Accessible focus ring */
+  /* Accessible focus ring — Geist double-ring by default, crisp ink outline in Looseleaf */
   :focus-visible {
+    box-shadow: var(--ds-focus-ring);
+    outline: none;
+  }
+
+  html[data-skin='looseleaf'] :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+    box-shadow: none;
   }
 
   /* Clean, restrained scrollbars for dense ops tables & side panels */
@@ -137,6 +223,30 @@
   font-family: var(--ll-font-mono);
   font-variant-numeric: tabular-nums lining-nums;
   font-feature-settings: 'tnum' 1, 'zero' 1;
+}
+
+/* Geist double-ring focus helper */
+.geist-focus-ring:focus-visible {
+  box-shadow: var(--ds-focus-ring);
+  outline: none;
+}
+
+/* Geist inline code chip helper */
+.geist-code {
+  font-family: var(--ll-font-mono);
+  font-size: 0.875em;
+  font-variant-numeric: tabular-nums lining-nums;
+  padding: 0.125rem 0.375rem;
+  border-radius: 4px;
+  background-color: var(--ds-gray-100);
+  border: 1px solid var(--ds-gray-alpha-400);
+  color: var(--ds-gray-1000);
+}
+
+html[data-skin='looseleaf'] .geist-code {
+  background-color: var(--ll-paper-2);
+  border-color: var(--ll-border-subtle);
+  color: var(--ll-ink);
 }
 
 .ll-ink-svg {

@@ -495,7 +495,7 @@ onMounted(() => {
               >
                 <span
                   class="inline-block h-1.5 w-1.5 rounded-full"
-                  :class="config?.runnerOnline ? 'bg-emerald-500' : 'bg-amber-500'"
+                  :class="config?.runnerOnline ? 'bg-[var(--ll-ok-bar)]' : 'bg-[var(--ll-warn-bar)]'"
                 />
                 <span>
                   {{
@@ -883,7 +883,7 @@ onMounted(() => {
         <div class="space-y-2.5 border-t border-border/70 pt-3.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="inline-flex items-center gap-1 text-[11.5px] font-medium text-ink">
-              <Brain class="h-3.5 w-3.5 text-violet-500" />
+              <Brain class="h-3.5 w-3.5 text-[var(--ds-blue-900)]" />
               <span>默认扩展思考强度（Extended Thinking）</span>
             </span>
             <label class="inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-ink-2 select-none">
@@ -1052,10 +1052,10 @@ onMounted(() => {
                     class="inline-block h-2 w-2 shrink-0 rounded-full"
                     :class="
                       p.hostStatus === 'online'
-                        ? 'bg-emerald-500'
+                        ? 'bg-[var(--ll-ok-bar)]'
                         : p.hostStatus === 'stale'
-                          ? 'bg-amber-400'
-                          : 'bg-rose-500'
+                          ? 'bg-[var(--ll-warn-bar)]'
+                          : 'bg-[var(--ll-danger-bar)]'
                     "
                   />
                   <span class="font-medium text-ink">{{ p.hostName || p.hostId }}</span>
@@ -1089,7 +1089,7 @@ onMounted(() => {
               <td class="px-2 py-2">
                 <span
                   v-if="p.permissionTier === 'full_access'"
-                  class="inline-flex items-center gap-1 rounded-md border border-violet-500/45 bg-violet-500/12 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300"
+                  class="inline-flex items-center gap-1 rounded-md border border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-purple-900)]"
                   title="全授权模式已常开方案 2 自由调试命令（仍受全局急停与内核硬护栏约束）"
                 >
                   <Sparkles class="h-3 w-3 shrink-0" />

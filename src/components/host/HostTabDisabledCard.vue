@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Puzzle, ArrowLeft } from 'lucide-vue-next'
 import type { PluginId } from '@/types/domain'
 import { usePluginStore } from '@/stores/plugins'
+import { useThemeStore } from '@/stores/theme'
 import { InkCard, InkBadge } from '@/components/looseleaf'
 import { Button } from '@/components/ui'
 
@@ -18,6 +19,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const pluginStore = usePluginStore()
+const { isLooseleaf } = useThemeStore()
 
 const notice = computed(() => pluginStore.getDisabledNotice(props.pluginId))
 
@@ -38,7 +40,11 @@ function goToPlugins() {
     <div class="flex flex-col gap-3">
       <div class="flex flex-wrap items-center gap-2">
         <span
-          class="ll-ink-shadow-sm inline-flex h-7 w-7 items-center justify-center rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2 text-ink-muted"
+          :class="
+            isLooseleaf
+              ? 'll-ink-shadow-sm inline-flex h-7 w-7 items-center justify-center rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2 text-ink-muted'
+              : 'inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-muted/60 text-ink-muted'
+          "
         >
           <Puzzle class="h-4 w-4" />
         </span>

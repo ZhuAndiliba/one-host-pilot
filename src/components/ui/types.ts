@@ -127,6 +127,25 @@ export interface SheetProps {
   bodyClass?: HTMLAttributes['class']
 }
 
+export type SelectSize = 'xs' | 'sm' | 'default'
+
+export interface SelectOption {
+  value: string
+  label: string
+  disabled?: boolean
+}
+
+export interface SelectProps {
+  modelValue?: string
+  options: readonly SelectOption[]
+  placeholder?: string
+  ariaLabel?: string
+  size?: SelectSize
+  disabled?: boolean
+  class?: HTMLAttributes['class']
+  contentClass?: HTMLAttributes['class']
+}
+
 export interface TooltipProps {
   content?: string
   side?: 'top' | 'right' | 'bottom' | 'left'

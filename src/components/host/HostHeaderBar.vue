@@ -21,7 +21,7 @@ import { usePluginStore } from '@/stores/plugins'
 import { useClaudeStore } from '@/stores/claude'
 import { useThemeStore } from '@/stores/theme'
 import { InkBadge, InkCard } from '@/components/looseleaf'
-import { Badge, Button } from '@/components/ui'
+import { Badge, Button, Select } from '@/components/ui'
 import {
   anomalyTabToDetailTab,
   formatClockOnly,
@@ -104,8 +104,24 @@ function pctToneClass(v: number | null, warnAt = 75, dangerAt = 90): string {
   return 'text-ink'
 }
 
-function onHostSelectChange(event: Event) {
-  const nextId = (event.target as HTMLSelectElement).value
+const hostSwitchOptions = computed(() =>
+  props.allServers.map((item) => {
+    const suffix =
+      item.probeStatus === 'disconnected'
+        ? ' · 断联'
+        : item.probeStatus === 'stale'
+          ? ' · 旧样本'
+          : item.anomalies.length > 0
+            ? ` · ${item.anomalies.length}异常`
+            : ''
+    return {
+      value: item.id,
+      label: `${item.name} (${item.id})${suffix}`,
+    }
+  }),
+)
+
+function onHostSelectChange(nextId: string) {
   if (nextId && nextId !== props.host.id) {
     emit('switchHost', nextId)
   }
@@ -153,7 +169,13 @@ function toggleAck(anomaly: HostAnomaly) {
 <template>
   <div class="space-y-2">
     <!-- 顶部精简主机身份条（桌面端吸顶，移动端自然滚动避免占用首屏高度） -->
-    <div class="lg:sticky lg:top-[var(--sc-topbar-h,3rem)] lg:z-20 -mx-1 bg-paper/90 px-1 pt-0.5 pb-1 backdrop-blur-[3px]">
+    <div
+      :class="
+        isLooseleaf
+          ? 'lg:sticky lg:top-[var(--sc-topbar-h,3rem)] lg:z-20 -mx-1 bg-paper/90 px-1 pt-0.5 pb-1 backdrop-blur-[3px]'
+          : 'lg:sticky lg:top-[var(--sc-topbar-h,3rem)] lg:z-20 -mx-1 bg-background/85 px-1 pt-0.5 pb-1 backdrop-blur-md'
+      "
+    >
       <InkCard
         :seed="`host-identity-${host.id}`"
         :status="headerCardStatus"
@@ -217,32 +239,20 @@ function toggleAck(anomaly: HostAnomaly) {
 
             <!-- 右侧操作：多机时显示切换器 + 问 Claude -->
             <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-              <label
+              <div
                 v-if="allServers.length > 1"
                 class="inline-flex items-center gap-1 text-xs text-ink-muted"
               >
-                <Server class="h-3.5 w-3.5 shrink-0 text-ink-faint" />
-                <span class="sr-only">快速切换主机</span>
-                <select
-                  :value="host.id"
+                <Server class="h-3.5 w-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+                <Select
+                  :model-value="host.id"
+                  :options="hostSwitchOptions"
                   aria-label="切换管理的主机"
-                  :class="
-                    isLooseleaf
-                      ? 'll-ink-shadow-sm h-6 max-w-[175px] rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2 pr-5 text-xs text-ink focus:border-[var(--ll-marker)] focus:outline-none'
-                      : 'h-6 max-w-[175px] rounded-md border border-border bg-card px-2 pr-5 text-xs text-foreground focus:border-ring focus:outline-none'
-                  "
-                  @change="onHostSelectChange"
-                >
-                  <option
-                    v-for="item in allServers"
-                    :key="item.id"
-                    :value="item.id"
-                  >
-                    {{ item.name }} ({{ item.id }})
-                    {{ item.probeStatus === 'disconnected' ? '· 断联' : item.probeStatus === 'stale' ? '· 旧样本' : item.anomalies.length > 0 ? `· ${item.anomalies.length}异常` : '' }}
-                  </option>
-                </select>
-              </label>
+                  size="xs"
+                  class="min-w-[168px] max-w-[210px]"
+                  @update:model-value="onHostSelectChange"
+                />
+              </div>
 
               <Button
                 size="xs"
@@ -250,7 +260,7 @@ function toggleAck(anomaly: HostAnomaly) {
                 class="h-6 px-2 text-[11px]"
                 @click="openClaudeForHost"
               >
-                <Sparkles class="h-3 w-3 text-marker" />
+                <Sparkles class="h-3 w-3" :class="isLooseleaf ? 'text-marker' : 'text-foreground'" />
                 <span>问 AI</span>
               </Button>
             </div>
@@ -339,7 +349,7 @@ function toggleAck(anomaly: HostAnomaly) {
       :class="
         isLooseleaf
           ? 'll-ink-shadow-sm flex items-center gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-l-[4px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-status-danger'
-          : 'flex items-center gap-2 rounded-md border border-l-[3px] border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg px-3 py-2 text-xs text-status-danger'
+          : 'flex items-center gap-2 rounded-lg border border-[var(--ll-danger-border)] bg-status-danger-bg px-3 py-2 text-xs text-status-danger'
       "
       role="alert"
     >
@@ -354,7 +364,7 @@ function toggleAck(anomaly: HostAnomaly) {
       :class="
         isLooseleaf
           ? 'll-stale-hatch ll-ink-shadow-sm flex items-center gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-status-stale'
-          : 'flex items-center gap-2 rounded-md border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-status-stale'
+          : 'flex items-center gap-2 rounded-lg border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-3 py-2 text-xs text-status-stale'
       "
       role="status"
     >
@@ -366,7 +376,11 @@ function toggleAck(anomaly: HostAnomaly) {
 
     <div
       v-else-if="host.probeNote"
-      class="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-ink-2"
+      :class="
+        isLooseleaf
+          ? 'flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-ink-2'
+          : 'flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground'
+      "
     >
       <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
       <p class="leading-relaxed">
@@ -380,7 +394,7 @@ function toggleAck(anomaly: HostAnomaly) {
       :class="
         isLooseleaf
           ? 'll-ink-shadow rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-3 py-2'
-          : 'rounded-lg border border-border bg-card px-3 py-2'
+          : 'rounded-lg border border-border bg-card px-3 py-2.5 shadow-[var(--ds-shadow-small)]'
       "
     >
       <div class="mb-1.5 flex items-center justify-between gap-2">
@@ -398,14 +412,25 @@ function toggleAck(anomaly: HostAnomaly) {
         <div
           v-for="anom in host.anomalies"
           :key="anom.id"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-l-[3px] px-2.5 py-1.5 text-xs transition-all"
-          :class="[
-            anom.acknowledged
-              ? 'border-border border-l-[var(--ll-muted-state-bar)] bg-muted/30 opacity-75'
-              : anom.severity === 'critical'
-                ? 'border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg/70'
-                : 'border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] bg-status-warn-bg/70',
-          ]"
+          :class="
+            isLooseleaf
+              ? [
+                  'flex flex-wrap items-center justify-between gap-2 rounded-md border border-l-[3px] px-2.5 py-1.5 text-xs transition-all',
+                  anom.acknowledged
+                    ? 'border-border border-l-[var(--ll-muted-state-bar)] bg-muted/30 opacity-75'
+                    : anom.severity === 'critical'
+                      ? 'border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg/70'
+                      : 'border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] bg-status-warn-bg/70',
+                ]
+              : [
+                  'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors duration-150',
+                  anom.acknowledged
+                    ? 'border-border bg-background opacity-75'
+                    : anom.severity === 'critical'
+                      ? 'border-[var(--ll-danger-border)] bg-status-danger-bg/80'
+                      : 'border-[var(--ll-warn-border)] bg-status-warn-bg/80',
+                ]
+          "
         >
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
             <InkBadge
@@ -429,7 +454,11 @@ function toggleAck(anomaly: HostAnomaly) {
             <Button
               size="xs"
               variant="ghost"
-              class="h-6 px-1.5 text-[11px] text-marker hover:bg-marker/10 hover:text-marker"
+              :class="
+                isLooseleaf
+                  ? 'h-6 px-1.5 text-[11px] text-marker hover:bg-marker/10 hover:text-marker'
+                  : 'h-6 px-1.5 text-[11px] text-foreground hover:bg-[var(--ds-gray-alpha-100)] hover:text-foreground'
+              "
               :title="`让 Claude AI 排查「${anom.title}」`"
               @click="askClaudeAboutAnomaly(anom)"
             >

@@ -15,6 +15,7 @@ import {
 import type { Component } from 'vue'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
+import { useThemeStore } from '@/stores/theme'
 import { getRegisteredHostTabByIdOrAlias, getRegisteredHostTabs } from '@/plugins/registry'
 import type { RegisteredHostTab } from '@/plugins/types'
 import { InkCard } from '@/components/looseleaf'
@@ -37,6 +38,7 @@ const route = useRoute()
 const router = useRouter()
 const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
+const { isLooseleaf } = useThemeStore()
 
 const REGISTERED_PLUGIN_TABS = getRegisteredHostTabs()
 
@@ -344,7 +346,7 @@ function clearFocus() {
       <div class="space-y-3">
         <div class="flex items-center gap-2">
           <ServerOff class="h-5 w-5 text-status-danger" />
-          <h1 class="font-hand text-base font-semibold text-ink">
+          <h1 class="font-hand text-base font-semibold tracking-tight text-ink">
             加载主机 <span class="font-mono-num text-sm">{{ hostId }}</span> 失败
           </h1>
         </div>
@@ -366,7 +368,7 @@ function clearFocus() {
       <div class="space-y-3">
         <div class="flex items-center gap-2">
           <ServerOff class="h-5 w-5 text-status-warn" />
-          <h1 class="font-hand text-base font-semibold text-ink">
+          <h1 class="font-hand text-base font-semibold tracking-tight text-ink">
             未找到主机 <span class="font-mono-num text-sm">{{ hostId || '未知节点' }}</span>
           </h1>
         </div>
@@ -412,16 +414,21 @@ function clearFocus() {
         />
 
         <section class="min-w-0 flex-1 space-y-3">
-          <!-- 异常直达聚焦提示条（荧光笔高亮 + 浓墨硬影） -->
+          <!-- 异常直达聚焦提示条（纸墨荧光笔 / Geist 蓝色 Note） -->
         <div
           v-if="focusId && !disabledPluginId"
-          class="ll-marker-highlight ll-ink-shadow-sm flex flex-wrap items-center justify-between gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border-strong)] px-3 py-1.5 text-xs text-ink"
+          class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-xs"
+          :class="
+            isLooseleaf
+              ? 'll-marker-highlight ll-ink-shadow-sm rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border-strong)] text-ink'
+              : 'rounded-lg border border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] text-[var(--ds-blue-900)]'
+          "
         >
           <div class="flex min-w-0 items-center gap-1.5">
-            <Crosshair class="h-3.5 w-3.5 shrink-0 text-ink" />
+            <Crosshair class="h-3.5 w-3.5 shrink-0" />
             <span>
               已从异常直达定位至此对象：
-              <strong class="font-mono-num font-semibold text-ink">{{ focusDisplayLabel }}</strong>
+              <strong class="font-mono-num font-semibold">{{ focusDisplayLabel }}</strong>
             </span>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">

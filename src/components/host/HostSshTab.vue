@@ -218,16 +218,16 @@ const isPolicyUnavailable = computed(
       <div v-else class="overflow-x-auto">
         <table class="w-full min-w-[600px] border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-border text-[11px] text-ink-muted">
-              <th class="py-1.5 pr-3 font-medium">标识 / 归属</th>
+            <tr class="border-b border-border bg-muted/50 text-xs font-medium text-muted-foreground">
+              <th class="py-1.5 pl-2 pr-3 font-medium">标识 / 归属</th>
               <th class="py-1.5 px-3 font-medium">算法</th>
               <th class="py-1.5 px-3 font-medium">指纹</th>
               <th class="py-1.5 px-3 font-medium">添加日期</th>
               <th class="py-1.5 px-3 font-medium">最近登录</th>
-              <th class="py-1.5 pl-3 text-right font-medium">状态</th>
+              <th class="py-1.5 pl-3 pr-2 text-right font-medium">状态</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-border/60">
+          <tbody class="divide-y divide-border">
             <tr
               v-for="key in filteredKeys"
               :key="key.id"

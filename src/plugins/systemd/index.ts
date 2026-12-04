@@ -18,7 +18,7 @@ export default definePlugin({
   order: 20,
   icon: Cpu,
   iconTileClass:
-    'bg-amber-50 text-amber-600 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800/60',
+    'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]',
   tags: ['systemd', '守护进程', 'journald', '服务管理'],
   contributes: {
     cardSummaries: ['systemd 异常直达'],

@@ -18,7 +18,7 @@ export default definePlugin({
   order: 30,
   icon: Container,
   iconTileClass:
-    'bg-sky-50 text-sky-600 border-sky-200/80 dark:bg-sky-950/60 dark:text-sky-400 dark:border-sky-800/60',
+    'border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] text-[var(--ds-blue-900)]',
   tags: ['Docker', '容器', 'Compose', '运行时'],
   contributes: {
     cardSummaries: ['容器异常直达'],

@@ -530,16 +530,16 @@ function fmt1(v: number | null): string {
       <div v-else class="overflow-x-auto">
         <table class="w-full min-w-[540px] border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-border text-[11px] text-ink-muted">
-              <th class="py-1.5 pr-3 font-medium">本地时刻</th>
+            <tr class="border-b border-border bg-muted/50 text-xs font-medium text-muted-foreground">
+              <th class="py-1.5 pl-2 pr-3 font-medium">本地时刻</th>
               <th class="py-1.5 px-3 font-medium">CPU</th>
               <th class="py-1.5 px-3 font-medium">内存</th>
               <th class="py-1.5 px-3 font-medium">入站 (Rx)</th>
               <th class="py-1.5 px-3 font-medium">出站 (Tx)</th>
-              <th class="py-1.5 pl-3 text-right font-medium">样本判定</th>
+              <th class="py-1.5 pl-3 pr-2 text-right font-medium">样本判定</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-border/60">
+          <tbody class="divide-y divide-border">
             <tr
               v-for="pt in visibleSamples"
               :key="pt.at"

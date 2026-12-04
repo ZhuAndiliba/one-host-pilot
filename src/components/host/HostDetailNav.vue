@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from 'vue'
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-vue-next'
+import { useThemeStore } from '@/stores/theme'
 import {
   HOST_TAB_GROUPS,
   type HostDetailTabId,
@@ -26,6 +27,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   select: [tabId: HostDetailTabId]
 }>()
+
+const { isLooseleaf } = useThemeStore()
 
 function readStoredCollapsed(): boolean {
   if (typeof window === 'undefined') return false
@@ -90,7 +93,7 @@ function collapsedTooltip(tab: HostTabDefinition): string {
     aria-label="主机功能导航"
     role="tablist"
     aria-orientation="horizontal"
-    class="flex w-full items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-border/70 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:hidden"
+    class="flex w-full items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-border pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:hidden"
   >
     <button
       v-for="tab in tabs"
@@ -98,11 +101,15 @@ function collapsedTooltip(tab: HostTabDefinition): string {
       type="button"
       role="tab"
       :aria-selected="isActive(tab.id)"
-      class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1.5 text-xs transition-colors duration-150 select-none focus-visible:outline-none focus-visible:shadow-[var(--ds-focus-ring)]"
       :class="
-        isActive(tab.id)
-          ? 'bg-marker/10 font-medium text-marker'
-          : 'text-ink-2 hover:bg-muted/70 hover:text-ink'
+        isLooseleaf
+          ? isActive(tab.id)
+            ? 'bg-marker/10 font-medium text-marker'
+            : 'text-ink-2 hover:bg-muted/70 hover:text-ink'
+          : isActive(tab.id)
+            ? 'bg-[var(--ds-gray-100)] font-medium text-foreground'
+            : 'text-muted-foreground hover:bg-[var(--ds-gray-alpha-100)] hover:text-foreground'
       "
       @click="emit('select', tab.id)"
     >
@@ -110,7 +117,11 @@ function collapsedTooltip(tab: HostTabDefinition): string {
       <span class="font-hand">{{ tab.label }}</span>
       <span
         v-if="showMissing(tab.id)"
-        class="rounded bg-status-warn-bg px-1 py-0.5 text-[10px] font-medium leading-none text-status-warn"
+        :class="
+          isLooseleaf
+            ? 'rounded bg-status-warn-bg px-1 py-0.5 text-[10px] font-medium leading-none text-status-warn'
+            : 'rounded-full bg-status-warn-bg px-1.5 py-0.5 text-[10px] font-medium leading-none text-status-warn'
+        "
       >
         缺测
       </span>
@@ -120,9 +131,13 @@ function collapsedTooltip(tab: HostTabDefinition): string {
         :class="
           getCounter(tab.id).alert
             ? 'bg-status-danger-bg font-semibold text-status-danger'
-            : isActive(tab.id)
-              ? 'bg-marker/15 text-marker'
-              : 'bg-muted/80 text-ink-muted'
+            : isLooseleaf
+              ? isActive(tab.id)
+                ? 'bg-marker/15 text-marker'
+                : 'bg-muted/80 text-ink-muted'
+              : isActive(tab.id)
+                ? 'border border-border bg-card text-foreground'
+                : 'bg-[var(--ds-gray-100)] text-muted-foreground'
         "
       >
         {{ getCounter(tab.id).count }}
@@ -133,7 +148,7 @@ function collapsedTooltip(tab: HostTabDefinition): string {
   <!-- Desktop (>= lg): lightweight collapsible grouped left rail -->
   <aside
     aria-label="主机功能导航"
-    class="hidden shrink-0 transition-[width] duration-200 ease-out [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:sticky lg:top-[84px] lg:flex lg:max-h-[calc(100vh-104px)] lg:flex-col lg:self-start lg:overflow-y-auto lg:border-r lg:border-border/60 lg:pr-3"
+    class="hidden shrink-0 transition-[width] duration-200 ease-out [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:sticky lg:top-[84px] lg:flex lg:max-h-[calc(100vh-104px)] lg:flex-col lg:self-start lg:overflow-y-auto lg:border-r lg:border-border lg:pr-3"
     :class="collapsed ? 'lg:w-[48px]' : 'lg:w-[188px]'"
   >
     <!-- Compact header + collapse toggle -->
@@ -143,13 +158,17 @@ function collapsedTooltip(tab: HostTabDefinition): string {
     >
       <span
         v-if="!collapsed"
-        class="truncate text-[11px] font-medium tracking-wide text-ink-muted/80 select-none"
+        class="truncate text-[11px] font-medium tracking-wide text-muted-foreground select-none"
       >
         主机导航
       </span>
       <button
         type="button"
-        class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-muted/80 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        :class="
+          isLooseleaf
+            ? 'inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-muted/80 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
+            : 'inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-[var(--ds-gray-alpha-100)] hover:text-foreground focus-visible:outline-none focus-visible:shadow-[var(--ds-focus-ring)]'
+        "
         :title="collapsed ? '展开菜单' : '收起菜单'"
         :aria-label="collapsed ? '展开菜单' : '收起菜单'"
         :aria-expanded="!collapsed"
@@ -165,14 +184,14 @@ function collapsedTooltip(tab: HostTabDefinition): string {
       <template v-for="(section, gIdx) in groupedSections" :key="section.id">
         <div
           v-if="!collapsed"
-          class="px-2 pb-1 text-[11px] font-medium text-ink-muted/80 select-none"
+          class="px-2 pb-1 text-[11px] font-medium text-muted-foreground select-none"
           :class="gIdx === 0 ? 'pt-0.5' : 'pt-3'"
         >
           {{ section.label }}
         </div>
         <div
           v-else-if="gIdx > 0"
-          class="my-1.5 border-t border-border/50"
+          class="my-1.5 border-t border-border"
           aria-hidden="true"
         />
 
@@ -184,14 +203,18 @@ function collapsedTooltip(tab: HostTabDefinition): string {
             role="tab"
             :aria-selected="isActive(tab.id)"
             :title="collapsed ? collapsedTooltip(tab) : undefined"
-            class="relative flex cursor-pointer items-center rounded-md transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            class="relative flex cursor-pointer items-center rounded-[6px] transition-colors duration-150 select-none focus-visible:outline-none focus-visible:shadow-[var(--ds-focus-ring)]"
             :class="[
               collapsed
                 ? 'mx-auto h-8 w-8 justify-center'
-                : 'w-full gap-2 px-2 py-1.5 text-[13px]',
-              isActive(tab.id)
-                ? 'bg-marker/10 font-medium text-marker before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-full before:bg-marker'
-                : 'text-ink-2 hover:bg-muted/70 hover:text-ink',
+                : 'w-full gap-2 px-2.5 py-1.5 text-[13px]',
+              isLooseleaf
+                ? isActive(tab.id)
+                  ? 'bg-marker/10 font-medium text-marker before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-full before:bg-marker'
+                  : 'text-ink-2 hover:bg-muted/70 hover:text-ink'
+                : isActive(tab.id)
+                  ? 'bg-[var(--ds-gray-100)] font-medium text-foreground'
+                  : 'text-muted-foreground hover:bg-[var(--ds-gray-alpha-100)] hover:text-foreground',
             ]"
             @click="emit('select', tab.id)"
           >
@@ -204,7 +227,11 @@ function collapsedTooltip(tab: HostTabDefinition): string {
 
               <span
                 v-if="showMissing(tab.id)"
-                class="shrink-0 rounded bg-status-warn-bg px-1 py-0.5 text-[10px] font-medium leading-none text-status-warn"
+                :class="
+                  isLooseleaf
+                    ? 'shrink-0 rounded bg-status-warn-bg px-1 py-0.5 text-[10px] font-medium leading-none text-status-warn'
+                    : 'shrink-0 rounded-full bg-status-warn-bg px-1.5 py-0.5 text-[10px] font-medium leading-none text-status-warn'
+                "
               >
                 缺测
               </span>
@@ -214,9 +241,13 @@ function collapsedTooltip(tab: HostTabDefinition): string {
                 :class="
                   getCounter(tab.id).alert
                     ? 'bg-status-danger-bg font-semibold text-status-danger'
-                    : isActive(tab.id)
-                      ? 'bg-marker/15 text-marker'
-                      : 'bg-muted/80 text-ink-muted'
+                    : isLooseleaf
+                      ? isActive(tab.id)
+                        ? 'bg-marker/15 text-marker'
+                        : 'bg-muted/80 text-ink-muted'
+                      : isActive(tab.id)
+                        ? 'border border-border bg-card text-foreground'
+                        : 'bg-[var(--ds-gray-100)] text-muted-foreground'
                 "
               >
                 {{ getCounter(tab.id).count }}

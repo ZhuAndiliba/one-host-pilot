@@ -50,7 +50,7 @@ const { isLooseleaf } = useThemeStore()
               'll-animate-fade-in z-50 max-w-[280px] px-2.5 py-1.5 text-xs leading-snug select-none',
               isLooseleaf
                 ? 'rounded-[5px] border-[1.5px] border-[var(--ll-border-strong)] bg-surface text-ink shadow-[var(--ll-shadow)]'
-                : 'rounded-md bg-primary text-primary-foreground shadow-md',
+                : 'rounded-[6px] bg-primary text-primary-foreground shadow-[var(--ds-shadow-tooltip)]',
               props.class
             )
           "

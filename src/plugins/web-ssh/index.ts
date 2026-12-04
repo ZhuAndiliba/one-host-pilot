@@ -18,7 +18,7 @@ export default definePlugin({
   order: 80,
   icon: Terminal,
   iconTileClass:
-    'bg-indigo-50 text-indigo-600 border-indigo-200/80 dark:bg-indigo-950/60 dark:text-indigo-400 dark:border-indigo-800/60',
+    'border-border bg-[var(--ds-gray-100)] text-foreground',
   tags: ['终端', 'WebSSH', 'xterm', '远程交互'],
   prerequisites: ['目标主机需在「主机设置」中完成主控 SSH 公钥连通测试（主控本机除外）'],
   contributes: {

@@ -221,7 +221,7 @@ watch(remainingSec, (sec, prev) => {
           />
           <span
             v-if="isFullAccess"
-            class="inline-flex items-center gap-1 rounded-md border border-violet-500/45 bg-violet-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-violet-700 dark:text-violet-300"
+            class="inline-flex items-center gap-1 rounded-md border border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-purple-900)]"
           >
             <Terminal class="h-3 w-3" />
             <span>方案 2 常开</span>
@@ -292,9 +292,9 @@ watch(remainingSec, (sec, prev) => {
               :class="
                 formTier === tier.value
                   ? tier.value === 'full_access'
-                    ? 'border-violet-500 bg-violet-500/10 ring-1 ring-violet-500/35'
-                    : 'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)]/55 ring-1 ring-[var(--ll-marker)]/30'
-                  : 'border-border bg-card hover:border-[var(--ll-border-strong)] hover:bg-muted/40'
+                    ? 'border-[var(--ds-purple-700)] bg-[var(--ds-purple-100)] ring-1 ring-[var(--ds-purple-400)]'
+                    : 'border-foreground bg-[var(--ds-gray-100)] ring-1 ring-foreground/15'
+                  : 'border-border bg-card hover:border-[var(--ds-gray-alpha-600)] hover:bg-muted/40'
               "
               @click="formTier = tier.value"
             >
@@ -305,8 +305,8 @@ watch(remainingSec, (sec, prev) => {
                   :class="
                     formTier === tier.value
                       ? tier.value === 'full_access'
-                        ? 'bg-violet-500'
-                        : 'bg-[var(--ll-marker)]'
+                        ? 'bg-[var(--ds-purple-700)]'
+                        : 'bg-foreground'
                       : 'bg-border'
                   "
                 />
@@ -326,7 +326,7 @@ watch(remainingSec, (sec, prev) => {
             v-model="formHostNote"
             rows="2"
             placeholder="例如：承载生产主库与网关，严禁随意重启数据库容器；Nginx 变更后需确认 /health 返回 200。"
-            class="w-full resize-y rounded-md border border-input bg-card px-2.5 py-1.5 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground shadow-xs focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
+            class="w-full resize-y rounded-[6px] border border-border bg-card px-2.5 py-1.5 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-[var(--ds-gray-alpha-600)] focus:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)] focus:outline-none"
           />
         </div>
 
@@ -354,7 +354,7 @@ watch(remainingSec, (sec, prev) => {
           class="rounded-lg border p-3"
           :class="
             isFullAccess
-              ? 'border-violet-500/45 bg-violet-500/8'
+              ? 'border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)]'
               : isDebugShellLive
                 ? 'border-[var(--ll-warn-border)] bg-status-warn-bg/55'
                 : 'border-dashed border-border bg-muted/30'
@@ -365,14 +365,14 @@ watch(remainingSec, (sec, prev) => {
               <div class="flex flex-wrap items-center gap-1.5">
                 <Terminal
                   class="h-3.5 w-3.5 shrink-0"
-                  :class="isFullAccess ? 'text-violet-500' : 'text-status-warn'"
+                  :class="isFullAccess ? 'text-[var(--ds-purple-900)]' : 'text-status-warn'"
                 />
                 <span class="text-xs font-semibold text-ink">
                   方案 2 · 自由调试命令通道（SSH Debug Shell）
                 </span>
                 <span
                   v-if="isFullAccess"
-                  class="inline-flex items-center gap-1 rounded-md border border-violet-500/45 bg-violet-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-violet-700 dark:text-violet-300"
+                  class="inline-flex items-center gap-1 rounded-md border border-[var(--ds-purple-400)] bg-[var(--ds-background-100)]/60 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-purple-900)]"
                 >
                   方案 2 已随全授权常开（受急停约束）
                 </span>
@@ -393,7 +393,7 @@ watch(remainingSec, (sec, prev) => {
 
             <!-- Permanent under full_access: no TTL timer needed -->
             <div v-if="isFullAccess" class="flex shrink-0 items-center">
-              <span class="text-[11px] font-medium text-violet-600 dark:text-violet-300">
+              <span class="text-[11px] font-medium text-[var(--ds-purple-900)]">
                 无需倒计时开关
               </span>
             </div>

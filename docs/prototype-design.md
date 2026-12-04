@@ -107,33 +107,37 @@ erDiagram
 
 ---
 
-## 3. 主题架构：默认 `shadcn/ui` 内核基线与 Looseleaf 外观主题插件
+## 3. 主题架构：默认 Vercel Geist 内核基线与 Looseleaf 外观主题插件
 
-OH Pilot 将视觉外观拆分为 **「不可移除的默认内核主题」** 与 **「可开关的内置外观主题插件」** 两层，既保证开箱即用的现代工程默认观感，也允许用户随时按需切换至手绘纸墨风格：
+OH Pilot 将视觉外观拆分为 **「不可移除的默认内核主题」** 与 **「可开关的内置外观主题插件」** 两层，既保证开箱即用的现代极简工程默认观感，也允许用户随时按需切换至手绘纸墨风格：
 
-### 3.0 内核默认主题（`shadcn/ui`）与主题插件化机制
+### 3.0 默认内核主题（Vercel Geist，`html[data-skin="geist"]`）与主题插件化机制
 
-1. **默认内核主题（`html[data-skin="shadcn"]`）**：
-   - 遵循 [`shadcn/ui`](https://ui.shadcn.com/docs/components) Neutral / Zinc 现代极简工程风，作为内核内置默认主题常驻，**始终作为所有外观主题插件停用后的回退基线**。
-   - 日间采用纯白卡片、浅灰画布、1px 细边框、近黑主色与极轻阴影；夜间采用纯净深空灰黑底色与高对比细边框；不渲染手绘抖动 SVG 边框、点阵纸面或荧光笔装饰。
-2. **内置外观主题插件（`looseleaf-theme`，`html[data-skin="looseleaf"]`）**：
-   - 作为 `category: 'appearance'` 内置插件随主控一同发行，**默认关闭（`defaultEnabled: false`）**，确保首次访问直接呈现标准 `shadcn/ui` 主题。
-   - 在插件中心（或侧栏主题快捷入口）开启后即时切换为 Looseleaf 纸墨手绘外观层；停用后立即无刷新回退至内核默认 `shadcn/ui` 主题，且每次启停切换同样写入内核审计日志（不删任何数据、不影响宿主机服务）。
+1. **默认内核主题（`html[data-skin="geist"]`）**：
+   - 遵循 [Vercel Geist Design System](https://vercel.com/geist/introduction) 极简高对比工程语言，作为内核内置默认主题常驻，**始终作为所有外观主题插件停用后的回退基线**。
+   - **Geist 自托管字体栈**：通过 `@fontsource-variable/geist` 与 `@fontsource-variable/geist-mono` 随 Vite 本地打包（零外部 CDN 依赖），正文采用 `'Geist Variable'` + 中文无衬线回退栈，所有读数与代码统一采用 `'Geist Mono Variable'` 并开启 `tabular-nums`。
+   - **10 阶中性色与语义色标**：定义完整的 `--ds-background-100/200`、`--ds-gray-100..1000`、`--ds-gray-alpha-100..1000` 及 `--ds-blue/green/amber/red/teal/purple/pink-*` 语义色阶。日间采用 `#ffffff` 卡片 / `#fafafa` 画布 / `#eaeaea`（`rgba(0,0,0,0.08)`）细线 / `#171717` 主前景 / `#666666` 次级前景；夜间采用 `#0a0a0a` 卡片 / `#000000` 纯黑画布 / `rgba(255,255,255,0.14)` 细线 / `#ededed` 主前景 / `#a1a1a1` 次级前景；所有语义色均满足 WCAG AA+ 对比度且零霓虹发光。
+   - **Materials 细线边框与克制圆角**：以 `1px` 半透明细线（`--ds-shadow-border` / `--ds-gray-alpha-400`）替代厚重阴影或高饱和描边，阶梯圆角收敛为控件 `6px`（`0.375rem`）、卡片 `8px`（`0.5rem`）、浮层/弹窗 `12px`（`0.75rem`），并配套 `--ds-shadow-small/medium/menu/modal/tooltip` 纯中性微阴影。
+   - **Double-Ring Focus（双环无障碍焦点）**：交互控件 `:focus-visible` 统一使用 `box-shadow: var(--ds-focus-ring)`（`0 0 0 2px var(--ds-background-100), 0 0 0 4px var(--ds-blue-700)`），兼顾高对比辨识度与零布局抖动。
+   - **同极性左侧导航栏（Same-Polarity Left Rail）**：左侧导航通过 `--sb-*` Token 与主工作区保持同一明暗极性（日间 `#ffffff`/`#fafafa` + 细线分割 + `#171717` 激活指示条；夜间 `#000000`/`#0a0a0a` + 细线分割 + `#ededed` 激活指示条），消除深浅拼接割裂感。不渲染手绘抖动 SVG 边框、点阵纸面或荧光笔装饰。
+2. **可选内置外观主题插件（`looseleaf-theme`，`html[data-skin="looseleaf"]`）**：
+   - 作为 `category: 'appearance'` 内置插件随主控一同发行，**默认关闭（`defaultEnabled: false`）**，确保首次访问直接呈现标准 Vercel Geist 主题。
+   - 在插件中心（或侧栏主题快捷入口）开启后即时切换为 Looseleaf 纸墨手绘外观层；停用后立即无刷新回退至内核默认 Vercel Geist 主题，且每次启停切换同样写入内核审计日志（不删任何数据、不影响宿主机服务）。
 3. **状态联动与首屏零闪烁**：
-   - `useThemeStore()` 单向读取 `usePluginStore().isEnabled('looseleaf-theme')`（避免 store 循环依赖），导出响应式 `activeSkin: ComputedRef<'shadcn' | 'looseleaf'>`、`isLooseleaf: ComputedRef<boolean>` 与便捷方法 `toggleLooseleafTheme()`。
-   - `activeSkin` 变更时实时同步 `document.documentElement.dataset.skin` 并写入轻量缓存 `localStorage('sc_theme_skin')`；`index.html` 内联首屏脚本在页面挂载前同步依据 `sc_theme_mode`（暗色模式）与 `sc_plugins_v1['looseleaf-theme']`（外观皮肤）预设 `html.dark`、`html[data-theme]` 与 `html[data-skin]`，彻底杜绝刷新闪烁。
+   - `useThemeStore()` 单向读取 `usePluginStore().isEnabled('looseleaf-theme')`（避免 store 循环依赖），导出响应式 `activeSkin: ComputedRef<'geist' | 'looseleaf'>`、`activeThemeChoice: ComputedRef<ThemeSkin>`、`isLooseleaf: ComputedRef<boolean>` 及 `selectTheme(choice)` / `toggleLooseleafTheme()`。
+   - `activeSkin` 变更时实时同步 `document.documentElement.dataset.skin` 并写入轻量缓存 `localStorage('sc_theme_skin')`；`index.html` 默认声明 `<html lang="zh-CN" data-skin="geist">`，内联首屏脚本在页面挂载前同步依据 `sc_theme_mode`（暗色模式）与 `sc_plugins_v1['looseleaf-theme']`（外观皮肤）预设 `html.dark`、`html[data-theme]` 与 `html[data-skin]`，彻底杜绝刷新闪烁。
 
 ### 3.1 Looseleaf (`kevintngo/looseleaf`) 纸墨主题插件三平面架构
 
-`kevintngo/looseleaf` 原为基于 React 与 shadcn/ui 的手绘纸墨组件系统。本项目将其核心架构思想移植并封装为可插拔的 **`looseleaf-theme` 外观主题插件**，在 **Vue 3 + `shadcn-vue` (`reka-ui`) + Tailwind CSS** 的高密度运维场景中按需启用：
+`kevintngo/looseleaf` 原为基于 React 与 shadcn/ui 的手绘纸墨组件系统。本项目将其核心架构思想移植并封装为可插拔的 **`looseleaf-theme` 外观主题插件**，在 **Vue 3 + `reka-ui` + Tailwind CSS** 的高密度运维场景中按需启用：
 
 ```text
-Layer 3 (前景)  Semantic DOM Controls     reka-ui / shadcn-vue 交互控件（两种主题共用键盘导航、ARIA 与焦点环）
+Layer 3 (前景)  Semantic DOM Controls     reka-ui 语义化交互控件（两种主题共用键盘导航、ARIA 与无障碍焦点环）
 Layer 2 (中层)  Deterministic SVG Ink     仅在 looseleaf-theme 启用时由 src/lib/ink.ts 渲染固定种子手绘墨线（pointer-events: none）
-Layer 1 (底层)  Theme CSS Surface         默认 shadcn/ui Neutral/Zinc 表面，或启用插件后切换为温暖宣纸/深炭笔记纸面
+Layer 1 (底层)  Theme CSS Surface         默认 Vercel Geist 10 阶中性表面与 Materials 细线，或启用插件后切换为温暖宣纸/深炭笔记纸面
 ```
 
-1. **Paper Surface（纸面层）**：在 `looseleaf-theme` 启用时使用低饱和度纸张底色层级区分画布、卡片与浮层，提供极克制的微纸纹（噪声不透明度控制在 `2%–4%`，不影响文字对比度）；停用后自动回退为干净平滑的 `shadcn/ui` 背景层。
+1. **Paper Surface（纸面层）**：在 `looseleaf-theme` 启用时使用低饱和度纸张底色层级区分画布、卡片与浮层，提供极克制的微纸纹（噪声不透明度控制在 `2%–4%`，不影响文字对比度）；停用后自动回退为干净锐利的 Vercel Geist 背景与 Materials 表面层。
 2. **Deterministic Seeded SVG Ink（确定性墨线层）**：
    - `src/lib/ink.ts` 采用确定性伪随机算法（如基于 `seed` 字符串哈希驱动 Mulberry32），根据容器尺寸与 `seed` 生成圆角矩形边框、水平/垂直分割线与轻微标记路径。
    - **确定性约束**：相同 `seed` 在重渲染、切路由、刷新页面后永远产出完全一致的 SVG 路径，避免画面“抖动闪烁”。
@@ -142,18 +146,19 @@ Layer 1 (底层)  Theme CSS Surface         默认 shadcn/ui Neutral/Zinc 表面
 
 ### 3.2 设计 Token 与明暗切换（Light / Dark / System）
 
-核心语义变量在默认主题（`shadcn/ui`）与外观插件（`[data-skin='looseleaf']`）下共用统一 Token 契约，通过 `useThemeStore()` 同时管理明暗模式 `'light' | 'dark' | 'system'`（持久化于 `localStorage('sc_theme_mode')`，监听 `prefers-color-scheme` 并同步 `html.dark`）与外观皮肤 `'shadcn' | 'looseleaf'`（由插件开关驱动并同步 `html[data-skin]`）：
+核心语义变量在默认主题（`html[data-skin="geist"]`，定义于 `src/styles/theme-geist.css`）与外观插件（`html[data-skin="looseleaf"]`，定义于 `src/styles/theme-looseleaf.css`）下共用统一 Token 契约，通过 `useThemeStore()` 同时管理明暗模式 `'light' | 'dark' | 'system'`（持久化于 `localStorage('sc_theme_mode')`，监听 `prefers-color-scheme` 并同步 `html.dark`）与外观皮肤 `'geist' | 'looseleaf'`（由插件开关驱动并同步 `html[data-skin]`）：
 
-| Token 类别 | 核心变量 | 默认内核主题（`shadcn/ui` 日 / 夜） | Looseleaf 插件主题（温暖宣纸 / 深炭笔记） |
+| Token 类别 | 核心变量 | 默认内核主题（`geist` 日 / 夜） | Looseleaf 插件主题（温暖宣纸 / 深炭笔记） |
 | :--- | :--- | :--- | :--- |
-| **背景与表面** | `--ll-paper-bg` / `--ll-paper-surface` / `--ll-paper-elevated` | `#fafafa` / `#ffffff` 极简白（夜 `#09090b` / `#18181b` Zinc） | 暖米白画布、浅宣纸卡片（夜深炭蓝黑画布、炭灰卡片，禁纯 `#000`） |
-| **前景文字** | `--ll-ink-primary` / `--ll-ink-secondary` / `--ll-ink-muted` | Zinc-950 / Zinc-700 / Zinc-500（夜 Zinc-50 / Zinc-300 / Zinc-400） | 深炭墨黑、中墨灰、淡铅灰（夜柔和暖粉笔白、浅灰墨） |
-| **边框与分割线** | `--ll-ink-stroke` / `--ll-ink-divider` | `1px solid #e4e4e7`（夜 `#27272a`）极简锐利细线 | 细腻钢笔墨线与双笔 SVG 描边（夜柔和银灰粉笔线） |
-| **状态语义色** | `--ll-status-ok` / `warn` / `error` / `stale` / `offline` | 克制现代语义绿 / 琥珀 / 红 / 灰褐 / 中性灰 | 松墨绿 / 赭石琥珀 / 朱砂红 / 褪色茶褐 / 铅灰 |
+| **背景与表面** | `--ds-background-200` / `--ds-background-100`（映射 `--ll-paper` / `--ll-surface`） | `#fafafa` 画布 / `#ffffff` 卡片（夜 `#000000` 纯黑画布 / `#0a0a0a` 卡片） | 暖米白画布、浅宣纸卡片（夜深炭蓝黑画布、炭灰卡片，禁纯 `#000`） |
+| **前景文字** | `--ds-gray-1000` / `--ds-gray-900` / `--ds-gray-700`（映射 `--ll-ink` / `--ll-ink-muted`） | `#171717` / `#666666` 极简高对比（夜 `#ededed` / `#a1a1a1`） | 深炭墨黑、中墨灰、淡铅灰（夜柔和暖粉笔白、浅灰墨） |
+| **边框与 Materials** | `--ds-gray-alpha-400` / `--ds-shadow-border` / `--ll-border` | `1px` 透明叠加细线（日 `#eaeaea` / `rgba(0,0,0,0.08)`，夜 `rgba(255,255,255,0.14)`）与纯中性微阴影 | 细腻钢笔墨线与双笔 SVG 描边（夜柔和银灰粉笔线） |
+| **左侧导航（同极性）** | `--sb-bg` / `--sb-border` / `--sb-active-bg` / `--sb-active-bar` | 同极性浅灰/白侧栏 + `#171717` 激活条（夜 `#000000`/`#0a0a0a` + `#ededed` 激活条） | 纸张侧边活页装订栏与墨线分隔 |
+| **焦点环与状态语义** | `--ds-focus-ring` / `--ds-green/amber/red-*`（映射 `--ll-ok/warn/danger`） | Double-Ring Focus（`2px` 表面隔离 + `4px` `--ds-blue-700`）与 Geist 10 阶无发光语义色 | 钢笔轮廓焦点环与松墨绿 / 赭石琥珀 / 朱砂红 / 褪色茶褐 |
 
 ### 3.3 高密度对齐读数规范
 
-- **字体栈**：中文界面使用系统无衬线字体栈；所有数值、百分比、IP、端口、时间戳、容器 ID、公钥指纹强制使用 `IBM Plex Mono`（回退等宽字体）并开启 `font-variant-numeric: tabular-nums`。
+- **字体栈**：主界面采用自托管 `'Geist Variable'` 搭配中文系统无衬线字体栈（`PingFang SC` / `Hiragino Sans GB` / `Noto Sans SC` / `Microsoft YaHei`）；所有数值、百分比、IP、端口、时间戳、容器 ID、公钥指纹强制使用自托管 `'Geist Mono Variable'`（`@fontsource-variable/geist-mono`）并开启 `font-variant-numeric: tabular-nums`。
 - **标准化读数单元（`MetricReading.vue`）**：
   - 统一“短中文标签 + 右对齐等宽读数 + 极细水平墨条（可选）”结构，确保跨卡片纵向扫视时小数点与单位对齐。
   - **缺测渲染铁律**：当指标为 `null | undefined` 时必须显示 `缺测` 或 `—`（配合 muted 样式），**严禁渲染 `0%` 或空进度条冒充低负载**。
@@ -165,9 +170,9 @@ Layer 1 (底层)  Theme CSS Surface         默认 shadcn/ui Neutral/Zinc 表面
 | :--- | :--- | :--- |
 | **无大 Banner** | 顶部铺设欢迎横幅、插画头图或营销口号 | 页面打开首屏即进入可扫视的「服务器总览」紧凑卡片 |
 | **无装饰性英文** | 为凑设计感堆砌无意义英文副标题（如 `SYSTEM TELEMETRY HUB`） | 全界面采用准确、简练的中文专业术语，仅保留必要技术专有名词（systemd、Docker、Nginx、TLS、HTTP、SSH） |
-| **无霓虹与发光** | 暗黑模式使用高饱和青/紫霓虹边框、玻璃拟态重模糊与发光投影 | 夜间模式延续纸墨隐喻（深炭纸面 + 粉笔墨线），靠清晰色阶区分状态 |
+| **无霓虹与发光** | 暗黑模式使用高饱和青/紫霓虹边框、玻璃拟态重模糊与彩色发光投影 | 默认 Geist 夜间采用 `#000000` / `#0a0a0a` 高对比与 `1px` 细线层次，Looseleaf 启用时延续深炭纸墨隐喻，均靠清晰色阶区分状态 |
 | **无大数字卡片** | 首屏摆放 4 个巨型 KPI 方块（如 64px 字号显示“在线 5 台”） | 统计计数压缩为顶部筛选条中的紧凑状态胶囊（≤28px 高），把 85% 面积留给主机卡片与对象明细 |
-| **无过度手绘噪点** | 使用大号卡通贴纸、倾斜印章或粗抖动线条破坏数据对齐 | 仅在容器边线、分割线与小号状态墨标上施加克制的确定性微扰 |
+| **无过度手绘噪点** | 使用大号卡通贴纸、倾斜印章或粗抖动线条破坏数据对齐 | 仅在启用 `looseleaf-theme` 时对容器边线、分割线与小号状态墨标施加克制的确定性微扰 |
 
 ---
 
@@ -182,7 +187,7 @@ Layer 1 (底层)  Theme CSS Surface         默认 shadcn/ui Neutral/Zinc 表面
 3. **权限与护栏（Permission & Guardrails）**：控制用户身份/只读模式，统一强制执行 Claude 只读限制。
 4. **统一高危确认闸门（Confirmation Gate）**：任何可能影响运行状态的交互（重启容器、重载 systemd/Nginx、切换防火墙规则、添加/吊销 SSH 公钥）都必须调用内核 `requestConfirm(action)`，展示影响主机、目标对象、动作说明与风险提示，经用户显式确认后才可执行。
 5. **统一审计日志（Audit Trail）**：记录每笔已确认操作与插件配置变更（`timestamp`、`actor`、`hostId?`、`targetType`、`targetLabel`、`action`、`result`、`detail`、`viaConfirmation`），支持全局审计与单机审计双视角检索。
-6. **默认主题引擎（Default `shadcn/ui` Theme Baseline）**：内置标准 `shadcn/ui`（Neutral/Zinc）外观基线与日/夜/跟随系统三态明暗切换，确保在未启用或停用任何外观主题插件时界面始终稳定回退。
+6. **默认主题引擎（Default Vercel Geist Theme Baseline）**：内置标准 Vercel Geist（`html[data-skin="geist"]`）10 阶中性/语义色标、Materials 细线、Double-Ring Focus、同极性左侧栏与日/夜/跟随系统三态明暗切换，确保在未启用或停用任何外观主题插件时界面始终稳定回退。
 
 ### 4.2 9 个内置可开关插件与扩展点清单（8 个功能插件 + 1 个外观主题插件）
 
@@ -198,13 +203,13 @@ Layer 1 (底层)  Theme CSS Surface         默认 shadcn/ui Neutral/Zinc 表面
 | `domains` | 域名资产 | 外部入口 (`edge`) | 启用 | — | 域名资产 (`/domains`) | — | 注册域/入口互跳 |
 | `ssh` | SSH 与公钥 | 访问安全 (`security`) | 启用 | — | — | SSH 与公钥 | 公钥增删与策略审计 |
 | `claude` | Claude 快捷排查 | 辅助排障 (`assistant`) | 启用 | — | — | — | 全局侧栏抽屉 + 各页上下文唤起按钮 |
-| `looseleaf-theme` | Looseleaf 纸墨手绘主题 | 外观主题 (`appearance`) | **关闭** | — | — | — | 扩展外观主题层（双笔 SVG 墨线、活页点阵纸面、硬偏移阴影、装订边与手写标题）；停用回退内核默认 `shadcn/ui` |
+| `looseleaf-theme` | Looseleaf 纸墨手绘主题 | 外观主题 (`appearance`) | **关闭** | — | — | — | 扩展外观主题层（双笔 SVG 墨线、活页点阵纸面、硬偏移阴影、装订边与手写标题）；停用回退内核默认 Vercel Geist |
 
 ### 4.3 插件停用降级规则（四条硬约束）
 
 当管理员在「插件中心」停用任意插件（例如停用 `docker`、`domains` 或外观插件 `looseleaf-theme`）时，系统严格执行以下降级行为：
 
-1. **撤入口 / 回退默认外观**：功能插件立即隐藏其注册的所有 `navItems`、`hostTabs`、`cardSummaries` 区块及全局快捷唤起按钮，界面布局平滑重排不留空白残影；外观主题插件停用后立即将 `html[data-skin]` 切回 `shadcn`，无刷新回退至内核默认 `shadcn/ui` 外观。
+1. **撤入口 / 回退默认外观**：功能插件立即隐藏其注册的所有 `navItems`、`hostTabs`、`cardSummaries` 区块及全局快捷唤起按钮，界面布局平滑重排不留空白残影；外观主题插件停用后立即将 `html[data-skin]` 切回 `geist`，无刷新回退至内核默认 Vercel Geist 外观。
 2. **旧链接提示已停用**：通过浏览器书签、历史引用、服务/域名互跳链接或审计记录点击进入已停用插件的路由或 Tab 时，路由守卫与 Tab 容器统一渲染「该内置插件已停用」受控降级页，标明插件名称、当前数据安全说明，并提供“前往插件中心重新启用”按钮（不白屏、不报 404）。
 3. **不删数据**：停用仅作用于控制面装配与可见性，**绝不清理或清空**数据库（或原型 `localStorage`）中的历史监控数据、域名台账、历史聊天会话与内核审计日志；重新启用后数据原样恢复。
 4. **不停服务**：停用面板插件仅停止控制台对该模块的展示与入口挂载，**绝不向受管服务器下发任何停止容器、停止 systemd 单元、关闭 Nginx 或改动 SSH 配置的操作**。同时，插件的启停切换本身作为一次配置变更写入内核审计日志。
@@ -358,5 +363,5 @@ DELETE /api/v1/claude/sessions/:id             # 删除会话记录（写内核�
 2. **探针三铁律可视化**：数据集明确覆盖「部分指标缺测（显示缺测非 0%）」、「重复旧样本（`stale` + `lastSampleChangedAt` 滞后）」与「节点断联仍保留未确认异常（断联≠恢复）」。
 3. **跨机拓扑与边界**：覆盖「香港 Docker + 东京 systemd 跨机混布服务（单实例退出但入口 200）」与「同名 `node`/`worker` 进程不自动合并」。
 4. **域名双层与互跳**：覆盖「注册域手动续费临期」、「DNS 匹配但站点 502」、「单点观测免责提示」、「TLS 临期」及域名 ↔ 服务 ↔ 主机 Nginx 三方双向跳转。
-5. **微内核控制流与主题插件化**：9 个内置插件（8 个功能插件默认启用 + 1 个 `looseleaf-theme` 外观主题插件默认关闭，开箱呈现标准 `shadcn/ui` 默认主题）独立开关且持久化；功能插件停用后入口消失、旧链给出优雅停用提示、数据与审计留存，外观插件停用后秒回 `shadcn/ui`；模拟写入操作（公钥增删、防火墙切换、服务重载等）与插件开关变更全部落盘审计日志。
+5. **微内核控制流与主题插件化**：9 个内置插件（8 个功能插件默认启用 + 1 个 `looseleaf-theme` 外观主题插件默认关闭，开箱呈现标准 Vercel Geist 默认主题）独立开关且持久化；功能插件停用后入口消失、旧链给出优雅停用提示、数据与审计留存，外观插件停用后秒回 Vercel Geist（`html[data-skin="geist"]`）；模拟写入操作（公钥增删、防火墙切换、服务重载等）与插件开关变更全部落盘审计日志。
 6. **Claude 作用域隔离**：支持从首页、单机、服务、域名带上下文一键唤起，切换页面恢复历史会话不串台，输入运维执行类指令时触发只读拦截。

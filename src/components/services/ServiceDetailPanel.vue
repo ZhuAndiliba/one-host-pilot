@@ -28,6 +28,7 @@ import { getRegisteredPlugin } from '@/plugins/registry'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
+import { useThemeStore } from '@/stores/theme'
 import type { BusinessService, DeploymentInstance } from '@/types/domain'
 import {
   formatIsoTime,
@@ -60,6 +61,7 @@ const router = useRouter()
 const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 const claudeStore = useClaudeStore()
+const { isLooseleaf } = useThemeStore()
 
 const project = computed(() => opsStore.projectById(props.service.projectId))
 const linkedEndpoints = computed(() => opsStore.getEndpointsByService(props.service.id))
@@ -658,7 +660,12 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
             v-model="draftNote"
             rows="2"
             placeholder="填写服务备注…"
-            class="ll-ink-shadow-sm w-full resize-y rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper/75 px-2.5 py-1.5 text-xs leading-relaxed text-ink placeholder:text-ink-faint focus:border-[var(--ll-marker)] focus:outline-none"
+            class="w-full resize-y px-2.5 py-1.5 text-xs leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none"
+            :class="
+              isLooseleaf
+                ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper/75 focus:border-[var(--ll-marker)]'
+                : 'rounded-[6px] border border-border bg-card focus:border-[var(--ds-gray-alpha-600)] focus:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)]'
+            "
           />
 
           <div class="flex items-center justify-between gap-2">

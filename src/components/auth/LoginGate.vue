@@ -2,6 +2,7 @@
 import { nextTick, onMounted, ref } from 'vue'
 import { AlertTriangle, Eye, EyeOff, KeyRound, Loader2, Lock } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
+import OhpLogo from '@/components/brand/OhpLogo.vue'
 import { Button } from '@/components/ui'
 
 const authStore = useAuthStore()
@@ -29,16 +30,12 @@ async function handleSubmit() {
 
 <template>
   <main class="flex min-h-dvh items-center justify-center bg-background px-4 py-8 text-foreground">
-    <div class="w-full max-w-sm rounded-lg border border-border bg-card p-6 shadow-xs">
+    <div class="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-[var(--ds-shadow-medium)]">
       <!-- Brand header -->
       <div class="mb-5 flex items-center gap-2.5">
-        <span
-          class="font-mono-num flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-semibold tracking-tight text-primary-foreground shadow-xs"
-        >
-          OH
-        </span>
+        <OhpLogo size="md" />
         <div class="min-w-0 leading-tight">
-          <h1 class="text-base font-semibold tracking-tight text-foreground">OH Pilot</h1>
+          <h1 class="text-base font-semibold tracking-[-0.02em] text-foreground">OH Pilot</h1>
           <p class="mt-0.5 text-xs text-muted-foreground">请输入主控管理密钥以继续</p>
         </div>
       </div>
@@ -61,12 +58,12 @@ async function handleSubmit() {
               autocomplete="current-password"
               spellcheck="false"
               placeholder="输入 OHP_ADMIN_KEY…"
-              class="font-mono-num flex h-9 w-full rounded-md border border-border bg-background pl-8 pr-9 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
+              class="font-mono-num flex h-9 w-full rounded-[6px] border border-border bg-card pl-8 pr-9 text-xs text-foreground placeholder:text-muted-foreground transition-[border-color,box-shadow] duration-150 focus:border-[var(--ds-gray-alpha-600)] focus:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)] focus:outline-none focus-visible:outline-none focus-visible:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)]"
               @input="authStore.clearError()"
             />
             <button
               type="button"
-              class="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground"
+              class="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:shadow-[var(--ds-focus-ring)]"
               :title="showKey ? '隐藏密钥' : '显示密钥'"
               :aria-label="showKey ? '隐藏密钥' : '显示密钥'"
               @click="showKey = !showKey"
@@ -80,7 +77,7 @@ async function handleSubmit() {
         <div
           v-if="authStore.error.value"
           role="alert"
-          class="flex items-start gap-2 rounded-md border border-[var(--ll-danger-border)] bg-status-danger-bg px-2.5 py-2 text-xs text-status-danger"
+          class="flex items-start gap-2 rounded-lg border border-[var(--ll-danger-border)] bg-status-danger-bg px-3 py-2 text-xs text-status-danger"
         >
           <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{{ authStore.error.value }}</span>
@@ -99,7 +96,7 @@ async function handleSubmit() {
         </Button>
       </form>
 
-      <p class="mt-5 border-t border-border/70 pt-3 font-mono-num text-[11px] leading-relaxed text-muted-foreground">
+      <p class="mt-5 border-t border-border pt-3 font-mono-num text-[11px] leading-relaxed text-muted-foreground">
         单一管理密钥保存在主控 /etc/ohp/ohpd.env（OHP_ADMIN_KEY）
       </p>
     </div>

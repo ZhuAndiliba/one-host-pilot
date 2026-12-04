@@ -15,9 +15,10 @@ import {
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import type { InkCardStatus } from '@/components/looseleaf'
-import { Badge, Button, Input } from '@/components/ui'
+import { Badge, Button, Input, Select } from '@/components/ui'
 import AddHostDialog from '@/components/host/AddHostDialog.vue'
 import PluginDisabledNotice from '@/components/kernel/PluginDisabledNotice.vue'
+import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
@@ -25,9 +26,14 @@ import { formatClockOnly, formatFullLocalTime } from '@/components/host/hostForm
 import type { HostAnomaly, ProbeStatus, ServerNode } from '@/types/domain'
 
 const router = useRouter()
+const claudeStore = useClaudeStore()
 const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 const { isLooseleaf } = useThemeStore()
+
+const isClaudeDocked = computed(
+  () => claudeStore.isOpen.value && claudeStore.dockMode.value === 'docked',
+)
 
 const searchQuery = ref('')
 const selectedRegion = ref<string>('all')
@@ -44,6 +50,11 @@ const regions = computed<string[]>(() => {
   }
   return Array.from(seen)
 })
+
+const regionOptions = computed(() => [
+  { value: 'all', label: `全部地域 (${regions.value.length})` },
+  ...regions.value.map((reg) => ({ value: reg, label: reg })),
+])
 
 const abnormalHostCount = computed(
   () =>
@@ -121,7 +132,9 @@ const serverGridClass = computed(() => {
   const count = filteredServers.value.length
   if (count <= 1) return 'grid grid-cols-1 gap-3 max-w-2xl'
   if (count === 2) return 'grid grid-cols-1 gap-3 md:grid-cols-2 max-w-5xl'
-  return 'grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3'
+  return isClaudeDocked.value
+    ? 'grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3'
+    : 'grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3'
 })
 
 function formatClock(iso: string): string {
@@ -260,13 +273,15 @@ function handleRefresh() {
             <div class="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 border px-2.5 text-xs font-medium transition-colors"
                 :class="
                   selectedProbeStatus === 'all'
                     ? isLooseleaf
-                      ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
-                      : 'border-primary bg-primary text-primary-foreground shadow-xs'
-                    : 'border-border bg-secondary/70 text-ink-2 hover:bg-surface-hover hover:text-ink'
+                      ? 'll-marker-highlight ll-ink-shadow-sm rounded-md border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
+                      : 'rounded-full border-primary bg-primary text-primary-foreground'
+                    : isLooseleaf
+                      ? 'rounded-md border-border bg-secondary/70 text-ink-2 hover:bg-surface-hover hover:text-ink'
+                      : 'rounded-full border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink'
                 "
                 @click="selectedProbeStatus = 'all'"
               >
@@ -276,12 +291,15 @@ function handleRefresh() {
 
               <button
                 type="button"
-                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
-                :class="
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 border px-2.5 text-xs font-medium transition-colors"
+                :class="[
+                  isLooseleaf ? 'rounded-md' : 'rounded-full',
                   selectedProbeStatus === 'online'
                     ? 'border-[var(--ll-ok-border)] bg-status-ok-bg font-semibold text-status-ok'
-                    : 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
-                "
+                    : isLooseleaf
+                      ? 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
+                      : 'border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink',
+                ]"
                 @click="selectedProbeStatus = selectedProbeStatus === 'online' ? 'all' : 'online'"
               >
                 <span class="h-1.5 w-1.5 rounded-full bg-status-ok" aria-hidden="true" />
@@ -291,12 +309,15 @@ function handleRefresh() {
 
               <button
                 type="button"
-                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
-                :class="
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 border px-2.5 text-xs font-medium transition-colors"
+                :class="[
+                  isLooseleaf ? 'rounded-md' : 'rounded-full',
                   selectedProbeStatus === 'stale'
                     ? 'border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg font-semibold text-status-stale'
-                    : 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
-                "
+                    : isLooseleaf
+                      ? 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
+                      : 'border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink',
+                ]"
                 @click="selectedProbeStatus = selectedProbeStatus === 'stale' ? 'all' : 'stale'"
               >
                 <span
@@ -309,12 +330,15 @@ function handleRefresh() {
 
               <button
                 type="button"
-                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-all"
-                :class="
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 border px-2.5 text-xs font-medium transition-colors"
+                :class="[
+                  isLooseleaf ? 'rounded-md' : 'rounded-full',
                   selectedProbeStatus === 'disconnected'
                     ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
-                    : 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
-                "
+                    : isLooseleaf
+                      ? 'border-border bg-secondary/40 text-ink-2 hover:bg-surface-hover'
+                      : 'border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink',
+                ]"
                 @click="
                   selectedProbeStatus =
                     selectedProbeStatus === 'disconnected' ? 'all' : 'disconnected'
@@ -385,29 +409,23 @@ function handleRefresh() {
               />
             </div>
 
-            <select
+            <Select
               v-model="selectedRegion"
+              :options="regionOptions"
               aria-label="按地域筛选"
-              :class="
-                isLooseleaf
-                  ? 'll-ink-shadow-sm h-7 cursor-pointer rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-surface px-2 text-xs text-ink focus:border-[var(--ll-marker)] focus:outline-none'
-                  : 'h-7 cursor-pointer rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-ring focus:outline-none'
-              "
-            >
-              <option value="all">全部地域 ({{ regions.length }})</option>
-              <option v-for="reg in regions" :key="reg" :value="reg">
-                {{ reg }}
-              </option>
-            </select>
+              size="sm"
+              class="min-w-[152px]"
+            />
 
             <button
               type="button"
-              class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors"
-              :class="
+              class="inline-flex h-7 cursor-pointer items-center gap-1.5 border px-2.5 text-xs font-medium transition-colors"
+              :class="[
+                isLooseleaf ? 'rounded-md' : 'rounded-full',
                 onlyAbnormal
                   ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
-                  : 'border-border bg-card text-ink-2 hover:bg-surface-hover'
-              "
+                  : 'border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink',
+              ]"
               @click="onlyAbnormal = !onlyAbnormal"
             >
               <AlertTriangle class="h-3 w-3" aria-hidden="true" />
@@ -497,26 +515,29 @@ function handleRefresh() {
         interactive
         padding="sm"
         as="article"
-        class="flex flex-col"
+        class="h-full"
         @click="openHost(srv)"
       >
         <!-- ① 节点信息 + ② 探针状态 -->
         <template #header>
           <div class="flex items-start justify-between gap-2">
-            <div class="min-w-0 space-y-0.5">
+            <div class="min-w-0 flex-1 space-y-0.5">
               <div class="flex min-w-0 items-center gap-1.5">
-                <h2 class="font-hand truncate text-[14.5px] font-semibold leading-tight text-ink">
+                <h2 class="font-hand truncate text-[14.5px] font-semibold leading-tight tracking-tight text-ink">
                   {{ srv.name }}
                 </h2>
                 <span class="font-mono-num shrink-0 text-[11px] text-ink-muted">
                   {{ srv.id }}
                 </span>
               </div>
-              <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink-muted">
+              <div
+                class="min-h-[16px] truncate text-[11px] text-ink-muted"
+                :title="`${srv.region} · ${srv.os} · ${srv.ip}`"
+              >
                 <span>{{ srv.region }}</span>
-                <span aria-hidden="true">·</span>
+                <span class="mx-1" aria-hidden="true">·</span>
                 <span>{{ srv.os }}</span>
-                <span aria-hidden="true">·</span>
+                <span class="mx-1" aria-hidden="true">·</span>
                 <span class="font-mono-num text-ink-2">{{ srv.ip }}</span>
               </div>
             </div>
@@ -545,10 +566,24 @@ function handleRefresh() {
           </div>
         </template>
 
-        <div class="space-y-2.5">
-          <!-- ③ 关键资源读数（大号粗体等宽读数 + 浅底子瓦片） -->
-          <div v-if="monitoringEnabled" class="grid grid-cols-2 gap-2">
-            <div class="rounded-md border border-border/70 bg-muted/35 p-2">
+        <div class="flex flex-1 flex-col gap-2.5">
+          <!-- ③ 关键资源读数（Geist 2×2 Swiss 细线网格 / 纸墨子瓦片） -->
+          <div
+            v-if="monitoringEnabled"
+            :class="
+              isLooseleaf
+                ? 'grid grid-cols-2 gap-2'
+                : 'grid grid-cols-2 gap-px overflow-hidden rounded-md border border-border bg-border'
+            "
+          >
+            <div
+              class="flex min-h-[68px] flex-col justify-between p-2"
+              :class="
+                isLooseleaf
+                  ? 'rounded-md border border-border/70 bg-muted/35'
+                  : 'bg-[var(--ds-background-200)]'
+              "
+            >
               <MetricReading
                 label="CPU"
                 :value="srv.metrics.cpuPct"
@@ -563,7 +598,14 @@ function handleRefresh() {
               />
             </div>
 
-            <div class="rounded-md border border-border/70 bg-muted/35 p-2">
+            <div
+              class="flex min-h-[68px] flex-col justify-between p-2"
+              :class="
+                isLooseleaf
+                  ? 'rounded-md border border-border/70 bg-muted/35'
+                  : 'bg-[var(--ds-background-200)]'
+              "
+            >
               <MetricReading
                 label="内存"
                 :value="getMemPercent(srv)"
@@ -576,7 +618,14 @@ function handleRefresh() {
               />
             </div>
 
-            <div class="rounded-md border border-border/70 bg-muted/35 p-2">
+            <div
+              class="flex min-h-[68px] flex-col justify-between p-2"
+              :class="
+                isLooseleaf
+                  ? 'rounded-md border border-border/70 bg-muted/35'
+                  : 'bg-[var(--ds-background-200)]'
+              "
+            >
               <MetricReading
                 label="磁盘峰值"
                 :value="srv.metrics.diskMaxPct"
@@ -591,7 +640,14 @@ function handleRefresh() {
             </div>
 
             <!-- 网络收发（区分下行/上行，null 独立显示缺测绝不为 0） -->
-            <div class="flex min-w-0 flex-col justify-between gap-1 rounded-md border border-border/70 bg-muted/35 p-2">
+            <div
+              class="flex min-h-[68px] min-w-0 flex-col justify-between gap-1 p-2"
+              :class="
+                isLooseleaf
+                  ? 'rounded-md border border-border/70 bg-muted/35'
+                  : 'bg-[var(--ds-background-200)]'
+              "
+            >
               <div class="flex items-center justify-between gap-1">
                 <span class="truncate text-[11px] text-ink-muted">网络收发</span>
                 <span
@@ -604,7 +660,7 @@ function handleRefresh() {
               <div class="flex flex-col gap-1">
                 <div class="flex items-center justify-between gap-1 text-[11px]">
                   <span class="inline-flex items-center gap-0.5 text-ink-muted">
-                    <ArrowDown class="h-2.5 w-2.5 text-sky-500" aria-hidden="true" />
+                    <ArrowDown class="h-2.5 w-2.5 text-[var(--ds-blue-900)]" aria-hidden="true" />
                     收
                   </span>
                   <MetricReading
@@ -617,7 +673,7 @@ function handleRefresh() {
                 </div>
                 <div class="flex items-center justify-between gap-1 text-[11px]">
                   <span class="inline-flex items-center gap-0.5 text-ink-muted">
-                    <ArrowUp class="h-2.5 w-2.5 text-emerald-500" aria-hidden="true" />
+                    <ArrowUp class="h-2.5 w-2.5 text-[var(--ds-green-900)]" aria-hidden="true" />
                     发
                   </span>
                   <MetricReading
@@ -644,15 +700,15 @@ function handleRefresh() {
           <InkDivider :seed="`srv-div:${srv.id}`" tone="subtle" />
 
           <!-- ④ 采样时间（在线单行显示；仅 stale / disconnected 展开最近收到 vs 内容变化） -->
-          <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-ink-muted">
+          <div class="flex min-h-[20px] flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-ink-muted">
             <template v-if="srv.probeStatus === 'online' && !isStaleSample(srv)">
               <span
                 class="font-mono-num inline-flex items-center gap-1.5 text-ink-muted"
                 :title="`最近采样：${formatFullLocalTime(srv.lastSampleAt)}`"
               >
                 <span class="relative flex h-2 w-2" aria-hidden="true">
-                  <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-                  <span class="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                  <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--ll-ok-bar)] opacity-55" />
+                  <span class="relative inline-flex h-2 w-2 rounded-full bg-[var(--ll-ok-bar)]" />
                 </span>
                 <span class="font-medium text-status-ok">在线</span>
                 <span>· {{ formatAgeLabel(srv.sampleAgeSec) }}</span>
@@ -701,20 +757,22 @@ function handleRefresh() {
             </template>
           </div>
 
-          <!-- ⑤ 首要异常（点击直达目标对象，绝不让用户从概览重新找） -->
+          <!-- ⑤ 首要异常（统一最小高度，确保同行卡片底栏像素级对齐） -->
           <button
             v-if="getPrimaryAnomaly(srv)"
             type="button"
-            class="group/anom ll-ink-shadow-sm ll-ink-press flex w-full cursor-pointer items-center justify-between gap-2 px-2 py-1.5 text-left text-xs"
+            class="group/anom mt-auto flex min-h-[50px] w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors"
             :class="[
               isLooseleaf
-                ? 'rounded-[5px] border-[1.5px] border-l-[3.5px]'
-                : 'rounded-md border border-l-[3px]',
+                ? 'll-ink-shadow-sm ll-ink-press rounded-[5px] border-[1.5px] border-l-[3.5px]'
+                : 'rounded-md border',
               getPrimaryAnomaly(srv)!.severity === 'critical'
-                ? 'border-red-300 border-l-red-600 bg-red-50/90 text-red-700 dark:border-red-800/70 dark:border-l-red-500 dark:bg-red-950/50 dark:text-red-300'
+                ? isLooseleaf
+                  ? 'border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg text-status-danger'
+                  : 'border-[var(--ds-red-400)] bg-[var(--ds-red-100)] text-[var(--ds-red-900)] hover:bg-[var(--ds-red-200)]'
                 : isLooseleaf
                   ? 'll-marker-highlight border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] text-ink'
-                  : 'border-amber-300 border-l-amber-500 bg-amber-50/90 text-amber-800 dark:border-amber-800/70 dark:border-l-amber-500 dark:bg-amber-950/45 dark:text-amber-300',
+                  : 'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)] hover:bg-[var(--ds-amber-200)]',
             ]"
             @click.stop="openAnomaly(srv, getPrimaryAnomaly(srv)!)"
           >
@@ -759,7 +817,12 @@ function handleRefresh() {
           <button
             v-else-if="isStaleSample(srv)"
             type="button"
-            class="ll-stale-hatch ll-ink-shadow-sm ll-ink-press flex w-full cursor-pointer items-center justify-between gap-2 rounded-[5px] border-[1.5px] border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-2 py-1.5 text-left text-xs text-status-stale"
+            class="mt-auto flex min-h-[50px] w-full cursor-pointer items-center justify-between gap-2 border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-2.5 py-1.5 text-left text-xs text-status-stale transition-colors"
+            :class="
+              isLooseleaf
+                ? 'll-stale-hatch ll-ink-shadow-sm ll-ink-press rounded-[5px] border-[1.5px]'
+                : 'rounded-md border hover:bg-muted/60'
+            "
             @click.stop="openStaleMonitor(srv)"
           >
             <span class="truncate font-semibold">连续读到重复旧样本 · 排查探针采集</span>
@@ -768,7 +831,7 @@ function handleRefresh() {
 
           <div
             v-else
-            class="flex items-center gap-1.5 rounded-[5px] border border-[var(--ll-border-subtle)] bg-paper-2/50 px-2 py-1.5 text-[11px] text-ink-muted"
+            class="mt-auto flex min-h-[50px] items-center gap-1.5 rounded-[5px] border border-[var(--ll-border-subtle)] bg-paper-2/50 px-2.5 py-1.5 text-[11px] text-ink-muted"
           >
             <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-status-ok" aria-hidden="true" />
             <span>无活跃异常</span>

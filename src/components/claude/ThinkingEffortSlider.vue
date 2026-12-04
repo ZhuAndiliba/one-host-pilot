@@ -54,28 +54,26 @@ const headerTextClass = computed<string>(() => {
     case 'off':
       return 'text-ink-muted'
     case 'low':
-      return 'bg-gradient-to-r from-sky-500 to-teal-500 bg-clip-text text-transparent'
     case 'medium':
-      return 'bg-gradient-to-r from-blue-500 to-indigo-500 bg-clip-text text-transparent'
+      return 'text-foreground'
     case 'high':
-      return 'bg-gradient-to-r from-indigo-500 via-violet-500 to-purple-500 bg-clip-text text-transparent'
     case 'max':
-      return 'bg-gradient-to-r from-blue-500 via-violet-500 to-fuchsia-500 bg-clip-text text-transparent'
+      return 'text-[var(--ds-blue-900)]'
   }
 })
 
 const trackFillClass = computed<string>(() => {
   switch (props.modelValue) {
     case 'off':
-      return 'from-slate-300 to-slate-400 dark:from-slate-600 dark:to-slate-500'
+      return 'bg-[var(--ds-gray-300)] text-foreground'
     case 'low':
-      return 'from-sky-400 to-cyan-500'
+      return 'bg-[var(--ds-gray-800)] text-[var(--ds-background-100)]'
     case 'medium':
-      return 'from-sky-500 via-blue-500 to-indigo-500'
+      return 'bg-primary text-primary-foreground'
     case 'high':
-      return 'from-blue-500 via-indigo-500 to-violet-500'
+      return 'bg-[var(--ds-blue-700)] text-white'
     case 'max':
-      return 'from-blue-500 via-violet-500 to-fuchsia-500'
+      return 'bg-[var(--ds-blue-800)] text-white'
   }
 })
 
@@ -187,9 +185,9 @@ function handleKeydown(event: KeyboardEvent) {
             class="h-3.5 w-3.5 shrink-0 transition-colors"
             :class="
               modelValue === 'max' || modelValue === 'high'
-                ? 'text-violet-500'
+                ? 'text-[var(--ds-blue-700)]'
                 : modelValue === 'medium' || modelValue === 'low'
-                  ? 'text-blue-500'
+                  ? 'text-foreground'
                   : 'text-ink-faint'
             "
           />
@@ -219,7 +217,7 @@ function handleKeydown(event: KeyboardEvent) {
       </span>
     </div>
 
-    <!-- Starry Luminous Gradient Pill Slider Track -->
+    <!-- Geist Crisp Pill Slider Track -->
     <div
       ref="trackRef"
       role="slider"
@@ -230,7 +228,7 @@ function handleKeydown(event: KeyboardEvent) {
       :aria-valuenow="activeIndex"
       :aria-valuetext="`${activeOption.label}思考 (${activeOption.budgetLabel})`"
       :aria-disabled="disabled"
-      class="relative h-8 w-full touch-none overflow-hidden rounded-full border border-border/80 bg-muted/80 shadow-inner outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 dark:bg-slate-900/90"
+      class="relative h-8 w-full touch-none overflow-hidden rounded-full border border-border bg-[var(--ds-gray-100)] outline-none focus-visible:shadow-[var(--ds-focus-ring)]"
       :class="disabled ? 'cursor-not-allowed' : isDragging ? 'cursor-grabbing' : 'cursor-pointer'"
       @pointerdown="handlePointerDown"
       @pointermove="handlePointerMove"
@@ -238,16 +236,13 @@ function handleKeydown(event: KeyboardEvent) {
       @pointercancel="handlePointerUp"
       @keydown="handleKeydown"
     >
-      <!-- Active Luminous Gradient Fill + Subtle Starry Shimmer -->
+      <!-- Active Track Fill + Subtle Starry Shimmer -->
       <div
-        class="pointer-events-none absolute inset-y-0 left-0 overflow-hidden rounded-full bg-gradient-to-r transition-[width] duration-150 ease-out"
-        :class="[
-          trackFillClass,
-          modelValue === 'max' ? 'shadow-[0_0_18px_rgba(139,92,246,0.55)]' : '',
-        ]"
+        class="pointer-events-none absolute inset-y-0 left-0 overflow-hidden rounded-full transition-[width,background-color] duration-150 ease-out"
+        :class="trackFillClass"
         :style="{ width: fillWidthStyle }"
       >
-        <!-- Starry white sparkles & dots scaling with intensity -->
+        <!-- Subtle sparkles & dots scaling with intensity -->
         <svg
           v-if="activeIndex > 0"
           class="h-full w-full"
@@ -264,14 +259,16 @@ function handleKeydown(event: KeyboardEvent) {
               <path
                 v-if="dot.sparkle"
                 :d="`M ${dot.x} ${(dot.y / 100) * 32 - dot.size * 0.45} L ${dot.x + dot.size * 0.14} ${(dot.y / 100) * 32 - dot.size * 0.14} L ${dot.x + dot.size * 0.45} ${(dot.y / 100) * 32} L ${dot.x + dot.size * 0.14} ${(dot.y / 100) * 32 + dot.size * 0.14} L ${dot.x} ${(dot.y / 100) * 32 + dot.size * 0.45} L ${dot.x - dot.size * 0.14} ${(dot.y / 100) * 32 + dot.size * 0.14} L ${dot.x - dot.size * 0.45} ${(dot.y / 100) * 32} L ${dot.x - dot.size * 0.14} ${(dot.y / 100) * 32 - dot.size * 0.14} Z`"
-                fill="rgba(255,255,255,0.9)"
+                fill="currentColor"
+                fill-opacity="0.85"
               />
               <circle
                 v-else
                 :cx="dot.x"
                 :cy="(dot.y / 100) * 32"
                 :r="dot.size * 0.35"
-                fill="rgba(255,255,255,0.75)"
+                fill="currentColor"
+                fill-opacity="0.65"
               />
             </g>
           </template>
@@ -287,38 +284,25 @@ function handleKeydown(event: KeyboardEvent) {
           :class="
             idx <= activeIndex
               ? 'opacity-0'
-              : 'bg-ink-faint/45 opacity-80 dark:bg-slate-600'
+              : 'bg-[var(--ds-gray-alpha-400)] opacity-90'
           "
         />
       </div>
 
-      <!-- Tactile White Circular Thumb -->
+      <!-- Tactile Circular Thumb -->
       <div
-        class="pointer-events-none absolute top-1 h-6 w-6 rounded-full bg-white shadow-[0_2px_8px_rgba(15,23,42,0.32)] ring-2 transition-[left,transform] duration-150 ease-out"
-        :class="[
-          isDragging ? 'scale-105' : 'scale-100',
-          modelValue === 'max'
-            ? 'ring-fuchsia-400/70'
-            : modelValue === 'high'
-              ? 'ring-violet-400/60'
-              : modelValue === 'off'
-                ? 'ring-slate-300/80'
-                : 'ring-blue-400/50',
-        ]"
+        class="pointer-events-none absolute top-1 h-6 w-6 rounded-full bg-[var(--ds-background-100)] shadow-[var(--ds-shadow-small)] ring-1 ring-border transition-[left,transform] duration-150 ease-out"
+        :class="isDragging ? 'scale-105' : 'scale-100'"
         :style="{ left: thumbLeftStyle }"
       >
         <span
           class="absolute inset-[6px] rounded-full transition-colors"
           :class="
-            modelValue === 'max'
-              ? 'bg-gradient-to-br from-violet-500 to-fuchsia-500'
-              : modelValue === 'high'
-                ? 'bg-violet-500'
-                : modelValue === 'medium'
-                  ? 'bg-indigo-500'
-                  : modelValue === 'low'
-                    ? 'bg-sky-400'
-                    : 'bg-slate-300'
+            modelValue === 'max' || modelValue === 'high'
+              ? 'bg-[var(--ds-blue-700)]'
+              : modelValue === 'medium' || modelValue === 'low'
+                ? 'bg-primary'
+                : 'bg-[var(--ds-gray-400)]'
           "
         />
       </div>
@@ -331,14 +315,12 @@ function handleKeydown(event: KeyboardEvent) {
         :key="step.value"
         type="button"
         :disabled="disabled"
-        class="cursor-pointer rounded py-0.5 text-center text-[11px] font-medium transition-colors disabled:cursor-not-allowed"
+        class="cursor-pointer rounded-[6px] py-0.5 text-center text-[11px] font-medium transition-colors disabled:cursor-not-allowed"
         :class="
           idx === activeIndex
             ? step.value === 'max' || step.value === 'high'
-              ? 'bg-violet-500/12 font-semibold text-violet-600 dark:text-violet-300'
-              : step.value === 'off'
-                ? 'bg-muted font-semibold text-ink'
-                : 'bg-blue-500/12 font-semibold text-blue-600 dark:text-blue-300'
+              ? 'bg-[var(--ds-blue-100)] font-semibold text-[var(--ds-blue-900)]'
+              : 'bg-[var(--ds-gray-100)] font-semibold text-foreground'
             : 'text-ink-muted hover:text-ink'
         "
         @click="selectStep(idx)"

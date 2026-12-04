@@ -18,7 +18,7 @@ export default definePlugin({
   order: 70,
   icon: KeyRound,
   iconTileClass:
-    'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800/70 dark:text-slate-300 dark:border-slate-700/60',
+    'border-border bg-[var(--ds-gray-100)] text-foreground',
   tags: ['SSH', '公钥', 'sshd', '安全基线'],
   contributes: {
     hostTabs: ['SSH 与公钥'],

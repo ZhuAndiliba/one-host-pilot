@@ -71,8 +71,8 @@ const trackSecondaryPath = computed(() =>
               size === 'sm' ? 'h-[18px] w-[30px]' : 'h-[22px] w-[38px]',
             ]
           : [
-              'group/switch peer relative inline-flex shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50',
-              'data-[state=checked]:bg-primary data-[state=unchecked]:bg-input dark:data-[state=unchecked]:bg-zinc-700',
+              'group/switch peer relative inline-flex shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-[background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:shadow-[var(--ds-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50',
+              'data-[state=checked]:bg-[var(--ds-blue-700)] data-[state=unchecked]:bg-[var(--ds-gray-300)]',
               size === 'sm' ? 'h-[18px] w-[30px]' : 'h-[20px] w-[36px]',
             ],
         props.class
@@ -118,7 +118,7 @@ const trackSecondaryPath = computed(() =>
                   : 'h-3.5 w-3.5 data-[state=checked]:translate-x-[20px] data-[state=unchecked]:translate-x-[3.5px]',
               ]
             : [
-                'pointer-events-none block rounded-full bg-background shadow-sm ring-0 transition-transform duration-150',
+                'pointer-events-none block rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.18)] ring-0 transition-transform duration-150',
                 size === 'sm'
                   ? 'h-3.5 w-3.5 data-[state=checked]:translate-x-3 data-[state=unchecked]:translate-x-0'
                   : 'h-4 w-4 data-[state=checked]:translate-x-4 data-[state=unchecked]:translate-x-0',

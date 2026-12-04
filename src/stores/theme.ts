@@ -1,15 +1,13 @@
 import { computed, ref, watch } from 'vue'
-import type { ThemeMode, ThemePreset, ThemeSkin } from '../types/domain'
+import type { ThemeMode, ThemeSkin } from '../types/domain'
 import { usePluginStore } from './plugins'
 
 export const THEME_SETTLED_EVENT = 'ohp:theme-settled'
 
 const THEME_STORAGE_KEY = 'sc_theme_mode'
 const THEME_SKIN_STORAGE_KEY = 'sc_theme_skin'
-const THEME_PRESET_STORAGE_KEY = 'sc_theme_preset'
 
 const VALID_MODES: readonly ThemeMode[] = ['light', 'dark', 'system']
-const VALID_PRESETS: readonly ThemePreset[] = ['console', 'teal']
 
 function readStoredMode(): ThemeMode {
   if (typeof window === 'undefined') return 'system'
@@ -33,28 +31,6 @@ function writeStoredMode(next: ThemeMode): void {
   }
 }
 
-function readStoredPreset(): ThemePreset {
-  if (typeof window === 'undefined') return 'console'
-  try {
-    const raw = window.localStorage.getItem(THEME_PRESET_STORAGE_KEY)
-    if (raw && (VALID_PRESETS as readonly string[]).includes(raw)) {
-      return raw as ThemePreset
-    }
-  } catch {
-    // ignore
-  }
-  return 'console'
-}
-
-function writeStoredPreset(next: ThemePreset): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(THEME_PRESET_STORAGE_KEY, next)
-  } catch {
-    // ignore
-  }
-}
-
 function writeStoredSkin(skin: ThemeSkin): void {
   if (typeof window === 'undefined') return
   try {
@@ -72,7 +48,6 @@ function getSystemPrefersDark(): boolean {
 }
 
 const mode = ref<ThemeMode>(readStoredMode())
-const preset = ref<ThemePreset>(readStoredPreset())
 const systemPrefersDark = ref<boolean>(getSystemPrefersDark())
 const themeRevision = ref<number>(0)
 let initialized = false
@@ -91,14 +66,12 @@ const resolvedTheme = computed<'light' | 'dark'>(() => {
 const isDark = computed<boolean>(() => resolvedTheme.value === 'dark')
 
 const activeSkin = computed<ThemeSkin>(() =>
-  pluginStore.isEnabled('looseleaf-theme') ? 'looseleaf' : 'shadcn',
+  pluginStore.isEnabled('looseleaf-theme') ? 'looseleaf' : 'geist',
 )
 
 const isLooseleaf = computed<boolean>(() => activeSkin.value === 'looseleaf')
 
-const activeThemeChoice = computed<ThemePreset | 'looseleaf'>(() =>
-  isLooseleaf.value ? 'looseleaf' : preset.value,
-)
+const activeThemeChoice = computed<ThemeSkin>(() => activeSkin.value)
 
 function dispatchThemeSettled(): void {
   if (typeof window === 'undefined') return
@@ -137,19 +110,17 @@ function scheduleThemeRepaint(): void {
 function syncDomThemeState(): void {
   const theme = resolvedTheme.value
   const skin = activeSkin.value
-  const nextPreset = preset.value
 
   if (typeof document !== 'undefined') {
     const root = document.documentElement
     root.classList.toggle('dark', theme === 'dark')
     root.dataset.theme = theme
     root.dataset.skin = skin
-    root.dataset.preset = nextPreset
+    delete root.dataset.preset
     root.style.colorScheme = theme
   }
 
   writeStoredSkin(skin)
-  writeStoredPreset(nextPreset)
   scheduleThemeRepaint()
 }
 
@@ -173,7 +144,7 @@ function initTheme(): void {
   }
 
   watch(
-    [resolvedTheme, activeSkin, preset],
+    [resolvedTheme, activeSkin],
     () => {
       syncDomThemeState()
     },
@@ -193,18 +164,12 @@ function cycleMode(): void {
   setMode(next)
 }
 
-function setPreset(next: ThemePreset): void {
-  preset.value = next
-  syncDomThemeState()
-}
-
-function selectTheme(choice: ThemePreset | 'looseleaf'): void {
+function selectTheme(choice: ThemeSkin): void {
   if (choice === 'looseleaf') {
     pluginStore.setPluginEnabled('looseleaf-theme', true)
     syncDomThemeState()
     return
   }
-  preset.value = choice
   if (pluginStore.isEnabled('looseleaf-theme')) {
     pluginStore.setPluginEnabled('looseleaf-theme', false)
   }
@@ -222,7 +187,6 @@ export function useThemeStore() {
 
   return {
     mode,
-    preset,
     themeRevision,
     systemPrefersDark,
     resolvedTheme,
@@ -232,7 +196,6 @@ export function useThemeStore() {
     activeThemeChoice,
     setMode,
     cycleMode,
-    setPreset,
     selectTheme,
     toggleLooseleafTheme,
     scheduleThemeRepaint,

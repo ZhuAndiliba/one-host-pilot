@@ -227,13 +227,13 @@ const statusLabel = computed<string>(() => {
 const statusDotClass = computed<string>(() => {
   switch (sessionState.value) {
     case 'connecting':
-      return 'bg-amber-400 animate-pulse'
+      return 'bg-[var(--ll-warn-bar)] animate-pulse'
     case 'connected':
-      return 'bg-emerald-400'
+      return 'bg-[var(--ll-ok-bar)]'
     case 'disconnected':
-      return sessionError.value ? 'bg-rose-400' : 'bg-slate-400'
+      return sessionError.value ? 'bg-[var(--ll-danger-bar)]' : 'bg-ink-faint'
     default:
-      return 'bg-slate-400'
+      return 'bg-ink-faint'
   }
 })
 
@@ -312,14 +312,14 @@ function initTerminalInstance() {
     fontSize: fontSize.value,
     lineHeight: 1.28,
     fontFamily:
-      "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+      "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
     allowProposedApi: false,
     theme: {
-      background: '#0d1117',
-      foreground: '#e6edf3',
-      cursor: '#58a6ff',
-      cursorAccent: '#0d1117',
-      selectionBackground: 'rgba(88, 166, 255, 0.28)',
+      background: '#0a0a0a',
+      foreground: '#ededed',
+      cursor: '#52a8ff',
+      cursorAccent: '#0a0a0a',
+      selectionBackground: 'rgba(82, 168, 255, 0.28)',
       black: '#484f58',
       red: '#ff7b72',
       green: '#3fb950',
@@ -1030,7 +1030,7 @@ onBeforeUnmount(() => {
 
       <!-- Dark Terminal Canvas Wrapper -->
       <div
-        class="relative w-full bg-[#0d1117]"
+        class="relative w-full bg-[#0a0a0a]"
         :class="
           isFullscreen
             ? 'h-[calc(100vh-4.75rem)] min-h-[360px]'
@@ -1046,16 +1046,16 @@ onBeforeUnmount(() => {
         <!-- Pre-connect Ready / Blocked Overlay (hidden once user initiates a session) -->
         <div
           v-if="!hasEverConnected"
-          class="absolute inset-0 z-10 flex items-center justify-center bg-[#0d1117]/88 p-4 backdrop-blur-[1px]"
+          class="absolute inset-0 z-10 flex items-center justify-center bg-[#0a0a0a]/88 p-4 backdrop-blur-[1px]"
         >
-          <div class="w-full max-w-md space-y-3 rounded-lg border border-slate-700/80 bg-[#161b22] p-5 text-center text-slate-200 shadow-xl">
-            <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-slate-700 bg-[#0d1117] text-sky-400">
+          <div class="w-full max-w-md space-y-3 rounded-xl border border-white/12 bg-[#141414] p-5 text-center text-[#ededed] shadow-[var(--ds-shadow-modal)]">
+            <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-white/12 bg-[#0a0a0a] text-[#52a8ff]">
               <RefreshCw v-if="loadingPreflight" class="h-5 w-5 animate-spin" />
               <TerminalIcon v-else class="h-5 w-5" />
             </div>
 
             <div class="space-y-1">
-              <h3 class="text-sm font-semibold text-slate-100">
+              <h3 class="text-sm font-semibold tracking-tight text-[#ededed]">
                 {{
                   loadingPreflight
                     ? '正在检查 SSH 终端就绪状态…'
@@ -1069,11 +1069,11 @@ onBeforeUnmount(() => {
                 }}
               </h3>
 
-              <p v-if="targetDisplay" class="font-mono-num text-xs text-slate-400">
+              <p v-if="targetDisplay" class="font-mono-num text-xs text-[#a1a1a1]">
                 目标：{{ targetDisplay }}
               </p>
 
-              <p class="text-xs leading-relaxed text-slate-400">
+              <p class="text-xs leading-relaxed text-[#a1a1a1]">
                 <template v-if="loadingPreflight">
                   正在校验主控 SSH 密钥、主机状态与连接配置。
                 </template>
@@ -1107,7 +1107,7 @@ onBeforeUnmount(() => {
                 v-if="canConnect && suggestedCmd"
                 size="sm"
                 variant="outline"
-                class="border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 hover:text-sky-200"
+                class="border-[#52a8ff]/40 bg-[#52a8ff]/12 text-[#52a8ff] hover:bg-[#52a8ff]/22 hover:text-[#ededed]"
                 @click="runSuggestedCmd"
               >
                 <Play class="h-3.5 w-3.5 fill-current" />
@@ -1128,7 +1128,7 @@ onBeforeUnmount(() => {
                 v-else-if="!loadingPreflight"
                 size="sm"
                 variant="outline"
-                class="border-slate-600 bg-slate-800/80 text-slate-100 hover:bg-slate-700"
+                class="border-white/15 bg-white/8 text-[#ededed] hover:bg-white/15"
                 @click="loadPreflight"
               >
                 <RefreshCw class="h-3.5 w-3.5" />

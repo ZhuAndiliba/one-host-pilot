@@ -66,7 +66,14 @@ const activeCommand = computed(() => claudeStore.pipActiveCommand.value)
 const isLiveRunning = computed(() => isResponding.value || Boolean(activeCommand.value))
 
 const floatingStyle = computed<CSSProperties>(() => {
-  const width = isMinimized.value ? 'auto' : `min(${cardWidth.value}px, 92vw)`
+  const shiftForDocked =
+    claudeStore.isOpen.value && claudeStore.dockMode.value === 'docked' && isXlViewport.value
+  const shiftForDrawer =
+    claudeStore.isOpen.value && claudeStore.dockMode.value === 'drawer' && isXlViewport.value
+  const rightOffset = shiftForDocked ? 456 : shiftForDrawer ? 516 : 16
+  const maxAvailWidth =
+    rightOffset > 16 ? `calc(100vw - ${rightOffset + 16}px)` : '92vw'
+  const width = isMinimized.value ? 'auto' : `min(${cardWidth.value}px, ${maxAvailWidth})`
   const height = isMinimized.value ? 'auto' : `min(${cardHeight.value}px, 78vh)`
   if (customPos.value) {
     return {
@@ -76,10 +83,8 @@ const floatingStyle = computed<CSSProperties>(() => {
       height,
     }
   }
-  const shiftForDocked =
-    claudeStore.isOpen.value && claudeStore.dockMode.value === 'docked' && isXlViewport.value
   return {
-    right: shiftForDocked ? '456px' : '16px',
+    right: `${rightOffset}px`,
     bottom: '16px',
     width,
     height,
@@ -150,14 +155,14 @@ function initXterm() {
     fontSize: 12,
     lineHeight: 1.32,
     fontFamily:
-      "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+      "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
     allowProposedApi: false,
     theme: {
-      background: '#0d1117',
-      foreground: '#e6edf3',
-      cursor: '#58a6ff',
-      cursorAccent: '#0d1117',
-      selectionBackground: 'rgba(88, 166, 255, 0.28)',
+      background: '#0a0a0a',
+      foreground: '#ededed',
+      cursor: '#52a8ff',
+      cursorAccent: '#0a0a0a',
+      selectionBackground: 'rgba(82, 168, 255, 0.28)',
       black: '#484f58',
       red: '#ff7b72',
       green: '#3fb950',
@@ -373,24 +378,24 @@ onBeforeUnmount(() => {
         <!-- Minimized sleek floating pill -->
         <div
           v-if="isMinimized"
-          class="flex cursor-grab items-center gap-2 rounded-full border border-slate-700/90 bg-[#0d1117]/95 px-3 py-1.5 text-xs text-slate-100 shadow-2xl backdrop-blur-md active:cursor-grabbing"
+          class="flex cursor-grab items-center gap-2 rounded-full border border-white/12 bg-[#0a0a0a]/95 px-3 py-1.5 text-xs text-[#ededed] shadow-[var(--ds-shadow-modal)] backdrop-blur-md active:cursor-grabbing"
           @pointerdown="startDrag"
         >
           <span
             class="inline-block h-2 w-2 shrink-0 rounded-full"
-            :class="isLiveRunning ? 'animate-pulse bg-emerald-400' : 'bg-slate-500'"
+            :class="isLiveRunning ? 'animate-pulse bg-[#62c073]' : 'bg-[#666666]'"
           />
           <span class="font-mono-num text-[11px] font-semibold tracking-wide">
             {{ isLiveRunning ? 'LIVE' : 'IDLE' }}
           </span>
-          <span class="text-slate-500">·</span>
-          <span class="max-w-[180px] truncate text-[11.5px] text-slate-200">
+          <span class="text-[#666666]">·</span>
+          <span class="max-w-[180px] truncate text-[11.5px] text-[#ededed]">
             Claude → {{ activeHostName }}
           </span>
           <button
             v-if="isResponding"
             type="button"
-            class="inline-flex h-5 cursor-pointer items-center gap-1 rounded-full bg-rose-500/20 px-1.5 text-[10.5px] font-medium text-rose-300 transition-colors hover:bg-rose-500/35"
+            class="inline-flex h-5 cursor-pointer items-center gap-1 rounded-full bg-[#e5484d]/20 px-1.5 text-[10.5px] font-medium text-[#ff6166] transition-colors hover:bg-[#e5484d]/35"
             title="中断当前 AI 执行"
             @click="handleCancelRun"
           >
@@ -399,7 +404,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+            class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[#a1a1a1] transition-colors hover:bg-white/10 hover:text-[#ededed]"
             title="展开悬浮终端"
             aria-label="展开悬浮终端"
             @click="claudeStore.togglePipMinimized(false)"
@@ -408,7 +413,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+            class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[#a1a1a1] transition-colors hover:bg-white/10 hover:text-[#ededed]"
             title="关闭悬浮终端"
             aria-label="关闭悬浮终端"
             @click="claudeStore.closePip()"
@@ -420,32 +425,32 @@ onBeforeUnmount(() => {
         <!-- Expanded Draggable & Resizable Live Terminal Window -->
         <div
           v-else
-          class="flex h-full w-full flex-col overflow-hidden rounded-xl border border-slate-700/90 bg-[#0d1117] text-slate-100 shadow-2xl ring-1 ring-white/5"
+          class="flex h-full w-full flex-col overflow-hidden rounded-xl border border-white/12 bg-[#0a0a0a] text-[#ededed] shadow-[var(--ds-shadow-modal)]"
         >
           <!-- Draggable Header Bar -->
           <div
-            class="flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-slate-800 bg-[#161b22] px-2.5 py-1.5 active:cursor-grabbing"
+            class="flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-white/12 bg-[#141414] px-2.5 py-1.5 active:cursor-grabbing"
             @pointerdown="startDrag"
           >
             <div class="flex min-w-0 items-center gap-2">
-              <GripHorizontal class="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+              <GripHorizontal class="h-3.5 w-3.5 shrink-0 text-[#666666]" aria-hidden="true" />
               <span
                 class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono-num text-[10px] font-semibold tracking-wide"
                 :class="
                   isLiveRunning
-                    ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                    : 'bg-slate-800 text-slate-400 ring-1 ring-slate-700'
+                    ? 'bg-[#46a758]/15 text-[#62c073] ring-1 ring-[#46a758]/30'
+                    : 'bg-white/6 text-[#a1a1a1] ring-1 ring-white/12'
                 "
               >
                 <span
                   class="inline-block h-1.5 w-1.5 rounded-full"
-                  :class="isLiveRunning ? 'animate-pulse bg-emerald-400' : 'bg-slate-500'"
+                  :class="isLiveRunning ? 'animate-pulse bg-[#62c073]' : 'bg-[#666666]'"
                 />
                 <span>{{ isLiveRunning ? 'LIVE' : 'IDLE' }}</span>
               </span>
 
               <span
-                class="inline-flex min-w-0 items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 font-mono-num text-[11px] text-sky-300"
+                class="inline-flex min-w-0 items-center gap-1 rounded bg-white/6 px-1.5 py-0.5 font-mono-num text-[11px] text-[#52a8ff]"
               >
                 <TerminalIcon class="h-3 w-3 shrink-0" />
                 <span class="truncate">{{ activeHostName }}</span>
@@ -459,8 +464,8 @@ onBeforeUnmount(() => {
                 class="inline-flex h-6 cursor-pointer items-center gap-1 rounded border px-1.5 text-[10.5px] font-medium transition-colors"
                 :class="
                   pipMode === 'auto'
-                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
-                    : 'border-slate-700 bg-slate-800/80 text-slate-400 hover:text-slate-200'
+                    ? 'border-[#52a8ff]/40 bg-[#52a8ff]/15 text-[#52a8ff] hover:bg-[#52a8ff]/25'
+                    : 'border-white/12 bg-white/6 text-[#a1a1a1] hover:text-[#ededed]'
                 "
                 :title="
                   pipMode === 'auto'
@@ -478,7 +483,7 @@ onBeforeUnmount(() => {
               <button
                 v-if="isResponding"
                 type="button"
-                class="inline-flex h-6 cursor-pointer items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-1.5 text-[10.5px] font-medium text-rose-300 transition-colors hover:bg-rose-500/30"
+                class="inline-flex h-6 cursor-pointer items-center gap-1 rounded border border-[#e5484d]/40 bg-[#e5484d]/15 px-1.5 text-[10.5px] font-medium text-[#ff6166] transition-colors hover:bg-[#e5484d]/30"
                 title="中断 AI 当前执行"
                 @click="handleCancelRun"
               >
@@ -490,7 +495,7 @@ onBeforeUnmount(() => {
               <button
                 v-if="activeHostId"
                 type="button"
-                class="inline-flex h-6 cursor-pointer items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 text-[10.5px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20"
+                class="inline-flex h-6 cursor-pointer items-center gap-1 rounded border border-[#ffb224]/35 bg-[#ffb224]/10 px-1.5 text-[10.5px] font-medium text-[#ffb224] transition-colors hover:bg-[#ffb224]/20"
                 :title="`打开主机 ${activeHostName} 的交互式 Web SSH 终端接管操作`"
                 @click="handleTakeoverSsh"
               >
@@ -501,7 +506,7 @@ onBeforeUnmount(() => {
               <!-- Clear screen -->
               <button
                 type="button"
-                class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-100"
+                class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[#a1a1a1] transition-colors hover:bg-white/10 hover:text-[#ededed]"
                 title="清屏"
                 aria-label="清屏"
                 @click="handleClearScreen"
@@ -512,7 +517,7 @@ onBeforeUnmount(() => {
               <!-- Minimize -->
               <button
                 type="button"
-                class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-100"
+                class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[#a1a1a1] transition-colors hover:bg-white/10 hover:text-[#ededed]"
                 title="最小化为悬浮胶囊"
                 aria-label="最小化悬浮终端"
                 @click="claudeStore.togglePipMinimized(true)"
@@ -523,7 +528,7 @@ onBeforeUnmount(() => {
               <!-- Close -->
               <button
                 type="button"
-                class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-100"
+                class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[#a1a1a1] transition-colors hover:bg-white/10 hover:text-[#ededed]"
                 title="关闭悬浮终端"
                 aria-label="关闭悬浮终端"
                 @click="claudeStore.closePip()"
@@ -536,19 +541,19 @@ onBeforeUnmount(() => {
           <!-- Active command sub-bar -->
           <div
             v-if="activeCommand"
-            class="flex shrink-0 items-center gap-1.5 border-b border-slate-800/90 bg-[#0d1117] px-3 py-1 font-mono-num text-[11px] text-cyan-300"
+            class="flex shrink-0 items-center gap-1.5 border-b border-white/12 bg-[#0a0a0a] px-3 py-1 font-mono-num text-[11px] text-[#52a8ff]"
           >
-            <span class="shrink-0 text-slate-500">$</span>
+            <span class="shrink-0 text-[#666666]">$</span>
             <span class="truncate">{{ activeCommand }}</span>
           </div>
 
           <!-- Read-only xterm.js viewport -->
-          <div class="relative min-h-0 flex-1 bg-[#0d1117] p-1.5 select-text">
+          <div class="relative min-h-0 flex-1 bg-[#0a0a0a] p-1.5 select-text">
             <div ref="terminalHostRef" class="h-full w-full overflow-hidden" />
 
             <!-- Bottom-right resize grip -->
             <div
-              class="absolute right-0 bottom-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-slate-600 hover:text-slate-300"
+              class="absolute right-0 bottom-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[#666666] hover:text-[#ededed]"
               title="拖拽调整终端窗大小"
               @pointerdown="startResize"
             >

@@ -18,7 +18,7 @@ export default definePlugin({
   order: 50,
   icon: Waypoints,
   iconTileClass:
-    'bg-teal-50 text-teal-600 border-teal-200/80 dark:bg-teal-950/60 dark:text-teal-400 dark:border-teal-800/60',
+    'border-[var(--ds-teal-400)] bg-[var(--ds-teal-100)] text-[var(--ds-teal-900)]',
   tags: ['Nginx', '反代', 'TLS', '证书'],
   contributes: {
     cardSummaries: ['Nginx 站点异常直达'],

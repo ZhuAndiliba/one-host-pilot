@@ -1,3 +1,11 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./site/public/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./site/public/logo-light.svg" />
+    <img src="./site/public/logo.svg" width="52" height="52" alt="OH Pilot Logo" />
+  </picture>
+</p>
+
 # OH Pilot · One-Host Pilot
 
 **一台主控统管多台 Linux 服务器的微内核运维面板。**

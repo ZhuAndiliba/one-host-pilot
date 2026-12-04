@@ -5,6 +5,7 @@ import { PowerOff, Puzzle, RotateCw } from 'lucide-vue-next'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Button } from '@/components/ui'
 import { usePluginStore } from '@/stores/plugins'
+import { useThemeStore } from '@/stores/theme'
 import type { PluginId } from '@/types/domain'
 
 export interface PluginDisabledNoticeProps {
@@ -31,6 +32,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const pluginStore = usePluginStore()
+const { isLooseleaf } = useThemeStore()
 
 const notice = computed(() => pluginStore.getDisabledNotice(props.pluginId))
 
@@ -47,7 +49,12 @@ function goPlugins() {
 <template>
   <div
     v-if="compact"
-    class="ll-ink-shadow-sm flex flex-wrap items-center justify-between gap-2 rounded-[var(--ll-radius)] border-[1.5px] border-dashed border-[var(--ll-border)] bg-paper-2/75 px-2.5 py-2 text-xs text-ink-2"
+    class="flex flex-wrap items-center justify-between gap-2 border-dashed px-2.5 py-2 text-xs text-ink-2"
+    :class="
+      isLooseleaf
+        ? 'll-ink-shadow-sm rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2/75'
+        : 'rounded-md border border-border bg-muted/40'
+    "
   >
     <div class="flex min-w-0 items-center gap-2">
       <PowerOff class="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
@@ -85,7 +92,12 @@ function goPlugins() {
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <span
-            class="ll-ink-shadow-sm flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper-2 text-ink-muted"
+            class="flex h-6 w-6 shrink-0 items-center justify-center text-ink-muted"
+            :class="
+              isLooseleaf
+                ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper-2'
+                : 'rounded-md border border-border bg-muted/60'
+            "
             aria-hidden="true"
           >
             <PowerOff class="h-3.5 w-3.5" />

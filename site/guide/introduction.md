@@ -85,7 +85,7 @@ OH Pilot 采用**微内核 + 随主控统一发行的内置插件**架构，不�
 | :--- | :--- |
 | **控制面与探针** | Go 1.24 单二进制（`ohpd`、`ohp-probe`、`ohp-docker-ro-proxy`），交叉编译 `linux/amd64` 与 `linux/arm64` |
 | **数据库与加密** | PostgreSQL 18（`postgres:18-alpine`），敏感凭据采用 AES-256-GCM 静态加密 |
-| **前端控制台** | Vue 3.5 · TypeScript · Vite · Tailwind CSS v4 · shadcn-vue · `@xterm/xterm` |
+| **前端控制台** | Vue 3.5 · TypeScript · Vite · Tailwind CSS v4 · Reka UI · Vercel Geist 设计体系 · `@xterm/xterm` |
 | **AI 执行引擎** | 独立 `node:22-slim` 容器运行官方 `@anthropic-ai/claude-code` + Go 原生直连 API 双引擎 |
 
 ---

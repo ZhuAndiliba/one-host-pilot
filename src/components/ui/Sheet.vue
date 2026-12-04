@@ -24,6 +24,7 @@ import { buildInkLinePath } from '@/lib/ink'
 import { registerOverlayEscape } from '@/lib/overlayStack'
 import { cn } from '@/lib/utils'
 import { THEME_SETTLED_EVENT, useThemeStore } from '@/stores/theme'
+import { useClaudeStore, useViewportXl } from '@/stores/claude'
 
 export type SheetSide = 'right' | 'left' | 'bottom'
 export type SheetSize = 'sm' | 'md' | 'lg' | 'xl' | 'full'
@@ -59,6 +60,27 @@ const emit = defineEmits<{
 }>()
 
 const { isLooseleaf } = useThemeStore()
+const claudeStore = useClaudeStore()
+const isXlViewport = useViewportXl()
+
+/** True when Claude is docked side-by-side on the right edge (440px on xl+) */
+const isClaudeDockedRight = computed(
+  () =>
+    !props.elevated &&
+    claudeStore.isOpen.value &&
+    claudeStore.dockMode.value === 'docked' &&
+    isXlViewport.value
+)
+
+/** True when Claude is open as an overlay right drawer with its own scrim */
+const isClaudeOverlayDrawerOpen = computed(
+  () =>
+    !props.elevated &&
+    claudeStore.isOpen.value &&
+    (claudeStore.dockMode.value === 'drawer' ||
+      (claudeStore.dockMode.value === 'docked' && !isXlViewport.value))
+)
+
 const uid = useId()
 const contentRef = ref<ComponentPublicInstance | HTMLElement | null>(null)
 const box = ref({ width: 440, height: 680 })
@@ -178,7 +200,7 @@ const sideClasses = computed(() => {
       'll-animate-sheet-left inset-y-0 left-0 h-full',
       isLooseleaf.value
         ? 'shadow-[4px_0_0_rgba(28,25,21,0.84)] dark:shadow-[5px_0_0_rgba(5,7,10,0.95)]'
-        : 'border-r border-border shadow-xl',
+        : 'border-r border-border shadow-[var(--ds-shadow-modal)]',
       widthMap[props.size]
     )
   }
@@ -192,10 +214,11 @@ const sideClasses = computed(() => {
       full: 'h-[94vh]',
     }
     return cn(
-      'll-animate-sheet-bottom inset-x-0 bottom-0 w-full',
+      'll-animate-sheet-bottom bottom-0 transition-[right] duration-200',
+      isClaudeDockedRight.value ? 'left-0 right-[440px]' : 'inset-x-0 w-full',
       isLooseleaf.value
         ? 'rounded-t-[8px] shadow-[0_-4px_0_rgba(28,25,21,0.84)] dark:shadow-[0_-5px_0_rgba(5,7,10,0.95)]'
-        : 'rounded-t-xl border-t border-border shadow-xl',
+        : 'rounded-t-xl border-t border-border shadow-[var(--ds-shadow-modal)]',
       heightMap[props.size]
     )
   }
@@ -208,11 +231,14 @@ const sideClasses = computed(() => {
     full: 'w-screen',
   }
   return cn(
-    'll-animate-sheet-right inset-y-0 right-0 h-full',
+    'll-animate-sheet-right inset-y-0 h-full transition-[right] duration-200',
     isLooseleaf.value
       ? 'shadow-[-4px_0_0_rgba(28,25,21,0.84)] dark:shadow-[-5px_0_0_rgba(5,7,10,0.95)]'
-      : 'border-l border-border shadow-xl',
-    widthMap[props.size]
+      : 'border-l border-border shadow-[var(--ds-shadow-modal)]',
+    widthMap[props.size],
+    isClaudeDockedRight.value
+      ? 'right-[440px] max-w-[calc(100vw-440px-1rem)]'
+      : 'right-0'
   )
 })
 const localOpen = ref<boolean>(Boolean(props.open ?? props.defaultOpen))
@@ -244,6 +270,10 @@ watch(
   (openNow) => {
     clearEscRegistration()
     if (openNow) {
+      // Prevent stacking a standard Sheet underneath an open overlay Claude drawer.
+      if (isClaudeOverlayDrawerOpen.value) {
+        claudeStore.closeDrawer()
+      }
       unregisterEsc = registerOverlayEscape(`sheet:${uid}`, () => {
         if (!props.preventClose) {
           handleOpenChange(false)
@@ -253,6 +283,14 @@ watch(
   },
   { immediate: true }
 )
+
+// When Claude opens as an overlay drawer (non-docked, non-floating), dismiss any
+// underlying non-elevated Sheet so two right-side overlay drawers & scrims never stack.
+watch(isClaudeOverlayDrawerOpen, (overlayOpen) => {
+  if (overlayOpen && isSheetOpen.value && !props.preventClose) {
+    handleOpenChange(false)
+  }
+})
 
 onBeforeUnmount(() => {
   clearEscRegistration()
@@ -325,7 +363,8 @@ function onEscapeKeyDown(e: KeyboardEvent) {
         :data-overlay-layer="elevated ? 'true' : undefined"
         :class="
           cn(
-            'll-animate-fade-in fixed inset-0 bg-[var(--ll-scrim)] backdrop-blur-[1px]',
+            'll-animate-fade-in fixed bg-[var(--ll-scrim)] backdrop-blur-[1px] transition-[right] duration-200',
+            isClaudeDockedRight ? 'inset-y-0 left-0 right-[440px]' : 'inset-0',
             sheetZClass
           )
         "
@@ -429,7 +468,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
           :class="
             isLooseleaf
               ? 'relative z-[2] flex shrink-0 items-start justify-between gap-3 border-b border-ink-border-subtle bg-paper-2/70 px-4 py-3'
-              : 'relative z-[2] flex shrink-0 items-start justify-between gap-3 border-b border-border bg-muted/30 px-4 py-3'
+              : 'relative z-[2] flex shrink-0 items-start justify-between gap-3 border-b border-border bg-card px-4 py-3'
           "
         >
           <div class="min-w-0 flex-1">
@@ -450,7 +489,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
               :class="
                 isLooseleaf
                   ? 'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[5px] border border-[var(--ll-border)] bg-surface text-ink-muted shadow-[var(--ll-shadow-sm)] transition-[background-color,color,transform,box-shadow] duration-120 hover:bg-surface-hover hover:text-ink active:translate-x-[1px] active:translate-y-[1px] active:shadow-none'
-                  : 'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
+                  : 'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border border-transparent text-muted-foreground transition-colors hover:bg-[var(--ds-gray-alpha-100)] hover:text-foreground focus-visible:outline-none focus-visible:shadow-[var(--ds-focus-ring)]'
               "
               aria-label="关闭抽屉"
             >
@@ -470,7 +509,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
           :class="
             isLooseleaf
               ? 'relative z-[2] shrink-0 border-t border-ink-border-subtle bg-paper-2/75 px-4 py-2.5'
-              : 'relative z-[2] shrink-0 border-t border-border bg-muted/30 px-4 py-2.5'
+              : 'relative z-[2] shrink-0 border-t border-border bg-background px-4 py-2.5'
           "
         >
           <slot name="footer" />

@@ -31,8 +31,8 @@ const looseleafBadgeVariants = cva(
   }
 )
 
-const shadcnBadgeVariants = cva(
-  'relative inline-flex shrink-0 items-center justify-center gap-1 rounded-md border font-medium leading-none whitespace-nowrap select-none',
+const geistBadgeVariants = cva(
+  'relative inline-flex shrink-0 items-center justify-center gap-1 rounded-full border font-medium leading-none whitespace-nowrap select-none tabular-nums',
   {
     variants: {
       variant: {
@@ -46,8 +46,8 @@ const shadcnBadgeVariants = cva(
         muted: 'border-border bg-muted text-muted-foreground',
       },
       size: {
-        xs: 'h-[19px] px-1.5 text-[11px]',
-        sm: 'h-[22px] px-2 text-xs',
+        xs: 'h-5 px-2 text-[11px]',
+        sm: 'h-[22px] px-2.5 text-xs',
       },
     },
     defaultVariants: {
@@ -203,7 +203,7 @@ const fillPath = computed(() =>
               looseleafBadgeVariants({ variant, size }),
               !hasMeasured && ['border', palette.dashed && 'border-dashed'],
             ]
-          : shadcnBadgeVariants({ variant, size }),
+          : geistBadgeVariants({ variant, size }),
         mono && 'font-mono-num',
         props.class
       )

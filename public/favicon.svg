@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <style>
+    .bg { fill: #171717; }
+    .rim { stroke: rgba(0, 0, 0, 0.12); }
+    .top { fill: #ffffff; }
+    .left { fill: #ffffff; fill-opacity: 0.68; }
+    .right { fill: #ffffff; fill-opacity: 0.4; }
+    .core { fill: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #ededed; }
+      .rim { stroke: rgba(255, 255, 255, 0.16); }
+      .top { fill: #0a0a0a; }
+      .left { fill: #0a0a0a; fill-opacity: 0.68; }
+      .right { fill: #0a0a0a; fill-opacity: 0.4; }
+      .core { fill: #0a0a0a; }
+    }
+  </style>
+  <rect class="bg" x="4" y="4" width="120" height="120" rx="28" />
+  <rect class="rim" x="5.5" y="5.5" width="117" height="117" rx="26.5" stroke-width="3" />
+  <!-- Microkernel Prism: 3 isolated container plates + central pilot core -->
+  <path class="top" d="M64 18L99.8 38.7L81.6 49.2L64 39L46.4 49.2L28.2 38.7Z" />
+  <path class="left" d="M24.2 45.6L42.3 56.1V76.5L60 86.7V107.7L24.2 87Z" />
+  <path class="right" d="M103.8 45.6V87L68 107.7V86.7L85.7 76.5V56.1Z" />
+  <path class="core" d="M64 46.5C64 56.5 71.5 64 81.5 64C71.5 64 64 71.5 64 81.5C64 71.5 56.5 64 46.5 64C56.5 64 64 56.5 64 46.5Z" />
+</svg>

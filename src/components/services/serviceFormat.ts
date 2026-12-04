@@ -138,7 +138,7 @@ export function getHostRuntimeCategory(instances: DeploymentInstance[]): Service
 }
 
 export const PORT_PILL_CLASS =
-  'font-mono-num rounded border border-sky-200/90 bg-sky-50 px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/55 dark:text-sky-300'
+  'font-mono-num rounded border border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[var(--ds-blue-900)]'
 
 export function getRuntimePillClass(
   category: ServiceRuntimeCategory,
@@ -146,16 +146,16 @@ export function getRuntimePillClass(
 ): string {
   switch (category) {
     case 'compose':
-      return 'border-blue-200/90 bg-blue-50 text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/55 dark:text-blue-300'
+      return 'border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] text-[var(--ds-blue-900)]'
     case 'bt':
-      return 'border-violet-200/90 bg-violet-50 text-violet-700 dark:border-violet-800/70 dark:bg-violet-950/55 dark:text-violet-300'
+      return 'border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] text-[var(--ds-purple-900)]'
     case 'systemd':
-      return 'border-amber-200/90 bg-amber-50 text-amber-700 dark:border-amber-800/70 dark:bg-amber-950/55 dark:text-amber-300'
+      return 'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]'
     default:
       if (hasPool) {
-        return 'border-cyan-200/90 bg-cyan-50 text-cyan-700 dark:border-cyan-800/70 dark:bg-cyan-950/55 dark:text-cyan-300'
+        return 'border-[var(--ds-teal-400)] bg-[var(--ds-teal-100)] text-[var(--ds-teal-900)]'
       }
-      return 'border-indigo-200/90 bg-indigo-50 text-indigo-700 dark:border-indigo-800/70 dark:bg-indigo-950/55 dark:text-indigo-300'
+      return 'border-border bg-[var(--ds-gray-100)] text-foreground'
   }
 }
 

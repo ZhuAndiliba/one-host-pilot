@@ -4,9 +4,11 @@ import { ShieldAlert, Terminal, WifiOff } from 'lucide-vue-next'
 import { InkBadge } from '@/components/looseleaf'
 import { Badge, Dialog } from '@/components/ui'
 import { useOpsStore } from '@/stores/ops'
+import { useThemeStore } from '@/stores/theme'
 import type { AuditTargetType } from '@/types/domain'
 
 const opsStore = useOpsStore()
+const { isLooseleaf } = useThemeStore()
 
 const action = computed(() => opsStore.pendingAction.value)
 const isOpen = computed(() => action.value !== null)
@@ -65,7 +67,14 @@ function handleCancel() {
   >
     <div v-if="action" class="space-y-3">
       <!-- Structured operation metadata -->
-      <div class="ll-ink-shadow-sm rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2/75 p-2.5 text-xs">
+      <div
+        class="p-2.5 text-xs"
+        :class="
+          isLooseleaf
+            ? 'll-ink-shadow-sm rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2/75'
+            : 'rounded-lg border border-border bg-muted/40'
+        "
+      >
         <dl class="grid grid-cols-[74px_minmax(0,1fr)] gap-x-2 gap-y-1.5">
           <dt class="text-ink-muted">操作对象</dt>
           <dd class="flex flex-wrap items-center gap-1.5 font-medium text-ink">
@@ -128,7 +137,12 @@ function handleCancel() {
           <span>受控动作预览</span>
         </div>
         <pre
-          class="font-mono-num ll-ink-shadow-sm overflow-x-auto rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper-2 px-2.5 py-2 text-[11px] leading-relaxed text-ink"
+          class="font-mono-num overflow-x-auto px-2.5 py-2 text-[11px] leading-relaxed text-ink"
+          :class="
+            isLooseleaf
+              ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper-2'
+              : 'rounded-md border border-border bg-muted/50'
+          "
         >{{ action.commandPreview }}</pre>
       </div>
 

@@ -18,7 +18,7 @@ export default definePlugin({
   order: 40,
   icon: Network,
   iconTileClass:
-    'bg-emerald-50 text-emerald-600 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800/60',
+    'border-[var(--ds-green-400)] bg-[var(--ds-green-100)] text-[var(--ds-green-900)]',
   tags: ['端口', '防火墙', 'UFW', 'nftables'],
   contributes: {
     hostTabs: ['网络与防火墙'],

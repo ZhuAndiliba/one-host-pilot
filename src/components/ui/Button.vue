@@ -52,23 +52,23 @@ const looseleafButtonVariants = cva(
   }
 )
 
-const shadcnButtonVariants = cva(
-  'relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors duration-150 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
+const geistButtonVariants = cva(
+  'relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[6px] font-medium whitespace-nowrap transition-[background-color,border-color,color,box-shadow] duration-150 select-none focus-visible:outline-none focus-visible:shadow-[var(--ds-focus-ring)] disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground shadow-xs hover:bg-primary/90',
+        default: 'bg-primary text-primary-foreground hover:bg-primary/88',
         outline:
-          'border border-border bg-card text-foreground shadow-xs hover:bg-accent hover:text-accent-foreground',
+          'border border-border bg-card text-foreground hover:bg-[var(--ds-gray-100)]',
         secondary:
-          'bg-secondary text-secondary-foreground shadow-xs hover:bg-secondary/80',
+          'bg-secondary text-secondary-foreground hover:bg-[var(--ds-gray-200)]',
         ghost:
-          'bg-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+          'bg-transparent text-muted-foreground hover:bg-[var(--ds-gray-alpha-100)] hover:text-foreground',
         destructive:
-          'bg-destructive text-destructive-foreground shadow-xs hover:bg-destructive/90',
+          'bg-[var(--ds-red-700)] text-white hover:bg-[var(--ds-red-800)]',
         'destructive-outline':
-          'border border-[var(--ll-danger-border)] bg-card text-status-danger shadow-xs hover:bg-status-danger-bg',
-        link: 'bg-transparent text-primary underline-offset-4 hover:underline px-0 h-auto',
+          'border border-[var(--ll-danger-border)] bg-card text-status-danger hover:bg-status-danger-bg',
+        link: 'bg-transparent text-[var(--ds-blue-900)] underline-offset-4 hover:underline px-0 h-auto',
       },
       size: {
         xs: 'h-6 px-2 text-[11px]',
@@ -231,7 +231,7 @@ const framePaths = computed(() =>
       cn(
         isLooseleaf
           ? looseleafButtonVariants({ variant, size })
-          : shadcnButtonVariants({ variant, size }),
+          : geistButtonVariants({ variant, size }),
         isLooseleaf &&
           asChild &&
           variant !== 'ghost' &&

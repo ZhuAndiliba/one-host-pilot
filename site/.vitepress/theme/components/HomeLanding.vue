@@ -88,15 +88,6 @@ async function copyText(text: string, target: 'hero' | 'install') {
   }
 }
 
-// Mouse spotlight tracking for bento cards
-function onCardMove(e: MouseEvent) {
-  const el = e.currentTarget as HTMLElement | null
-  if (!el) return
-  const rect = el.getBoundingClientRect()
-  el.style.setProperty('--mx', `${e.clientX - rect.left}px`)
-  el.style.setProperty('--my', `${e.clientY - rect.top}px`)
-}
-
 const flowMeta: Record<
   FlowMode,
   {
@@ -138,13 +129,11 @@ function jumpToClaudeDiagnosis() {
     <section class="lp-hero">
       <div class="lp-hero-bg" aria-hidden="true">
         <div class="lp-hero-grid" />
-        <div class="lp-hero-glow lp-hero-glow-1" />
-        <div class="lp-hero-glow lp-hero-glow-2" />
       </div>
 
       <div class="lp-container lp-hero-inner">
         <a class="lp-pill-badge" :href="withBase('/guide/claude-ai.html')">
-          <span class="lp-pulse-dot" />
+          <span class="lp-status-indicator" />
           <span>4 容器物理隔离 · 原生 Claude Code 运维中枢 · 个人非商业免费</span>
           <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M5 12h14m-6-6 6 6-6 6" />
@@ -153,7 +142,7 @@ function jumpToClaudeDiagnosis() {
 
         <h1 class="lp-hero-title">
           一台主控，优雅掌控<br />
-          <span class="lp-gradient-text">每一台 Linux 服务器</span>
+          <span class="lp-hero-emphasis">每一台 Linux 服务器</span>
         </h1>
 
         <p class="lp-hero-sub">
@@ -225,14 +214,13 @@ function jumpToClaudeDiagnosis() {
 
         <!-- ==================== HERO INTERACTIVE SHOWCASE WINDOW ==================== -->
         <div class="lp-showcase-outer">
-          <div class="lp-showcase-shine" aria-hidden="true" />
           <div class="lp-window">
             <!-- Window Top Bar -->
             <div class="lp-window-bar">
               <div class="lp-window-dots" aria-hidden="true">
-                <span class="dot-r" />
-                <span class="dot-y" />
-                <span class="dot-g" />
+                <span />
+                <span />
+                <span />
               </div>
 
               <div class="lp-preview-tabs" role="tablist" aria-label="产品界面预览">
@@ -287,7 +275,14 @@ function jumpToClaudeDiagnosis() {
               <div v-if="activePreview === 'overview'" class="lp-mock-shell">
                 <aside class="lp-mock-sidebar">
                   <div class="lp-mock-brand">
-                    <span class="lp-mock-logo-dot" />
+                    <span class="lp-mock-logo-mark" aria-hidden="true">
+                      <svg viewBox="14 13 100 100" fill="none">
+                        <path d="M64 18L99.8 38.7L81.6 49.2L64 39L46.4 49.2L28.2 38.7Z" fill="currentColor" />
+                        <path d="M24.2 45.6L42.3 56.1V76.5L60 86.7V107.7L24.2 87Z" fill="currentColor" fill-opacity="0.68" />
+                        <path d="M103.8 45.6V87L68 107.7V86.7L85.7 76.5V56.1Z" fill="currentColor" fill-opacity="0.4" />
+                        <path d="M64 46.5C64 56.5 71.5 64 81.5 64C71.5 64 64 71.5 64 81.5C64 71.5 56.5 64 46.5 64C56.5 64 64 56.5 64 46.5Z" fill="currentColor" />
+                      </svg>
+                    </span>
                     <span>OH Pilot</span>
                   </div>
                   <div class="lp-mock-nav">
@@ -630,27 +625,29 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
     <!-- ==================== KEY METRICS PILLAR STRIP ==================== -->
     <section class="lp-strip">
-      <div class="lp-container lp-strip-grid">
-        <div class="lp-stat">
-          <div class="lp-stat-num">0 端口</div>
-          <div class="lp-stat-desc">被管机探针纯出站零监听</div>
-        </div>
-        <div class="lp-stat">
-          <div class="lp-stat-num">4 容器</div>
-          <div class="lp-stat-desc">数据库与 Claude 物理零端口隔离</div>
-        </div>
-        <div class="lp-stat">
-          <div class="lp-stat-num">10 插件</div>
-          <div class="lp-stat-desc">内置热开关，停用绝不删数据</div>
-        </div>
-        <div class="lp-stat">
-          <div class="lp-stat-num">30 秒</div>
-          <div class="lp-stat-desc">GHCR 免拉代码一键部署</div>
+      <div class="lp-container">
+        <div class="lp-strip-grid">
+          <div class="lp-stat">
+            <div class="lp-stat-num">0 端口</div>
+            <div class="lp-stat-desc">被管机探针纯出站零监听</div>
+          </div>
+          <div class="lp-stat">
+            <div class="lp-stat-num">4 容器</div>
+            <div class="lp-stat-desc">数据库与 Claude 物理零端口隔离</div>
+          </div>
+          <div class="lp-stat">
+            <div class="lp-stat-num">10 插件</div>
+            <div class="lp-stat-desc">内置热开关，停用绝不删数据</div>
+          </div>
+          <div class="lp-stat">
+            <div class="lp-stat-num">30 秒</div>
+            <div class="lp-stat-desc">GHCR 免拉代码一键部署</div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== ASYMMETRIC BENTO GRID ==================== -->
+    <!-- ==================== ASYMMETRIC SWISS HAIRLINE BENTO GRID ==================== -->
     <section class="lp-section">
       <div class="lp-container">
         <div class="lp-sec-header">
@@ -661,7 +658,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
         <div class="lp-bento">
           <!-- BENTO 1 (Span 7): Native Claude Code Container -->
-          <div class="lp-card span-7" @mousemove="onCardMove">
+          <div class="lp-card span-7">
             <div class="lp-card-tag">
               <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z" />
@@ -673,10 +670,10 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
               支持官方 CLI 容器（原生 <code>--resume</code> 与 <code>/compact</code>）和直连 API 双引擎、中转站 Base URL 与实时模型拉取；AI 执行的每条 SSH 命令实时投屏到悬浮终端，写操作强制走审批与审计。
             </p>
 
-            <!-- Interactive Starry Thinking Slider -->
+            <!-- Interactive Thinking Effort Selector -->
             <div class="lp-bento-widget">
               <div class="lp-widget-head">
-                <span>5 档星光思考强度（可点选体验）</span>
+                <span>5 档思考强度（可点选体验）</span>
                 <span class="lp-thinking-badge">{{ currentThinking.label }} · {{ currentThinking.id }}</span>
               </div>
               <div class="lp-thinking-track">
@@ -703,7 +700,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
           </div>
 
           <!-- BENTO 2 (Span 5): Three Semantic Iron Rules -->
-          <div class="lp-card span-5" @mousemove="onCardMove">
+          <div class="lp-card span-5">
             <div class="lp-card-tag">
               <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
@@ -739,7 +736,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
           </div>
 
           <!-- BENTO 3 (Span 5): Read/Write Separation -->
-          <div class="lp-card span-5" @mousemove="onCardMove">
+          <div class="lp-card span-5">
             <div class="lp-card-tag">
               <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4" />
@@ -768,7 +765,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
           </div>
 
           <!-- BENTO 4 (Span 7): Full Host Governance -->
-          <div class="lp-card span-7" @mousemove="onCardMove">
+          <div class="lp-card span-7">
             <div class="lp-card-tag">
               <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="2" y="3" width="20" height="14" rx="2" />
@@ -816,7 +813,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
           </div>
 
           <!-- BENTO 5 (Span 6): Services & Multi-Account DNS -->
-          <div class="lp-card span-6" @mousemove="onCardMove">
+          <div class="lp-card span-6">
             <div class="lp-card-tag">
               <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="12" cy="12" r="9" />
@@ -838,7 +835,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
           </div>
 
           <!-- BENTO 6 (Span 6): Microkernel & Interactive Plugin Toggles -->
-          <div class="lp-card span-6" @mousemove="onCardMove">
+          <div class="lp-card span-6">
             <div class="lp-card-tag">
               <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="2" y="7" width="20" height="10" rx="5" />
@@ -847,7 +844,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
               <span>微内核 + 内置可开关插件</span>
             </div>
             <h3>按需热开关，双主题随心切</h3>
-            <p>停用插件仅隐藏 UI 并返回 <code>403 plugin_disabled</code>，绝不删数据、绝不停宿主机服务。</p>
+            <p>默认搭载 Vercel Geist 工程基线，可一键热切 Looseleaf 纸墨主题；停用插件仅隐藏 UI 并返回 <code>403 plugin_disabled</code>，绝不删数据、绝不停宿主机服务。</p>
 
             <div class="lp-plugin-list">
               <button
@@ -917,7 +914,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
         <div class="lp-arch-box">
           <div class="lp-arch-net-badge">
-            <span class="lp-pulse-dot blue" />
+            <span class="lp-status-indicator blue" />
             <span>内部隔离网络 ohp-net（宿主机本身通过 host.docker.internal:22 纳管）</span>
           </div>
 
@@ -998,7 +995,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
             <button
               type="button"
-              class="lp-copy-btn"
+              class="lp-copy-btn lp-copy-btn-dark"
               :class="{ copied: installCopied }"
               @click="copyText(installCommands[activeInstall].code, 'install')"
             >
@@ -1040,7 +1037,10 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
     <section class="lp-section lp-cta-sec">
       <div class="lp-container">
         <div class="lp-cta-banner">
-          <div class="lp-cta-glow" aria-hidden="true" />
+          <span class="lp-crosshair tl" aria-hidden="true" />
+          <span class="lp-crosshair tr" aria-hidden="true" />
+          <span class="lp-crosshair bl" aria-hidden="true" />
+          <span class="lp-crosshair br" aria-hidden="true" />
           <h2>把服务器的掌控权，收归自己手中</h2>
           <p>
             数据 100% 留存在你自己的 PostgreSQL，无外部遥测、无供应商锁定。<br />
@@ -1070,6 +1070,13 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   color: var(--lp-text);
   background: var(--lp-bg);
   overflow-x: hidden;
+  font-family: var(--vp-font-family-base);
+}
+
+.ohp-lp button:focus-visible,
+.ohp-lp a:focus-visible {
+  outline: none;
+  box-shadow: var(--lp-focus-ring);
 }
 
 .lp-container {
@@ -1109,33 +1116,9 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   background-image:
     linear-gradient(to right, var(--lp-grid-line) 1px, transparent 1px),
     linear-gradient(to bottom, var(--lp-grid-line) 1px, transparent 1px);
-  background-size: 44px 44px;
-  mask-image: radial-gradient(ellipse 75% 58% at 50% 18%, #000 10%, transparent 82%);
-  -webkit-mask-image: radial-gradient(ellipse 75% 58% at 50% 18%, #000 10%, transparent 82%);
-}
-
-.lp-hero-glow {
-  position: absolute;
-  border-radius: 999px;
-  filter: blur(90px);
-}
-
-.lp-hero-glow-1 {
-  top: -140px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 740px;
-  height: 360px;
-  background: radial-gradient(circle, rgba(59, 130, 246, 0.24), rgba(99, 102, 241, 0.1) 50%, transparent 75%);
-}
-
-.lp-hero-glow-2 {
-  top: 260px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 920px;
-  height: 300px;
-  background: radial-gradient(circle, rgba(14, 165, 233, 0.14), rgba(16, 185, 129, 0.06) 55%, transparent 75%);
+  background-size: 48px 48px;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
 }
 
 .lp-hero-inner {
@@ -1151,57 +1134,52 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px;
+  padding: 5px 14px;
   border-radius: 999px;
   border: 1px solid var(--lp-border);
   background: var(--lp-surface);
-  backdrop-filter: blur(10px);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 500;
   color: var(--lp-muted);
   text-decoration: none;
-  transition: border-color 0.2s, color 0.2s, transform 0.2s;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
 }
 
 .lp-pill-badge:hover {
   border-color: var(--lp-border-strong);
+  background: var(--lp-surface-hover);
   color: var(--lp-text);
-  transform: translateY(-1px);
 }
 
-.lp-pulse-dot {
+.lp-status-indicator {
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: #10b981;
-  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22);
+  background: #46a758;
+  flex-shrink: 0;
 }
 
-.lp-pulse-dot.blue {
-  background: #3b82f6;
-  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.22);
+.lp-status-indicator.blue {
+  background: var(--lp-accent);
 }
 
 .lp-hero-title {
   margin: 24px 0 0;
-  font-size: clamp(2.35rem, 5.1vw, 4.1rem);
-  font-weight: 760;
-  line-height: 1.12;
-  letter-spacing: -0.04em;
+  font-size: clamp(2.35rem, 5.1vw, 4.15rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.045em;
   color: var(--lp-text);
 }
 
-.lp-gradient-text {
-  background: var(--lp-title-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+.lp-hero-emphasis {
+  color: var(--lp-text);
 }
 
 .lp-hero-sub {
   margin: 20px 0 0;
   max-width: 660px;
-  font-size: clamp(0.98rem, 1.45vw, 1.12rem);
+  font-size: clamp(0.98rem, 1.45vw, 1.1rem);
   line-height: 1.72;
   color: var(--lp-muted);
 }
@@ -1211,86 +1189,82 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .lp-btn {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 44px;
-  padding: 0 20px;
-  border-radius: 11px;
-  font-size: 0.92rem;
-  font-weight: 600;
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 550;
+  letter-spacing: -0.01em;
   text-decoration: none;
-  transition: transform 0.18s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
-}
-
-.lp-btn:hover {
-  transform: translateY(-1px);
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 
 .lp-btn-primary {
-  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
-  color: #ffffff !important;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 8px 24px -6px rgba(37, 99, 235, 0.55);
+  background: var(--lp-btn-primary-bg);
+  color: var(--lp-btn-primary-fg) !important;
+  border: 1px solid var(--lp-btn-primary-bg);
 }
 
 .lp-btn-primary:hover {
-  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.3) inset, 0 12px 30px -6px rgba(37, 99, 235, 0.72);
+  background: var(--lp-btn-primary-hover);
+  border-color: var(--lp-btn-primary-hover);
 }
 
 .lp-btn-demo {
   border: 1px solid var(--lp-border-strong);
   background: var(--lp-surface);
   color: var(--lp-text) !important;
-  backdrop-filter: blur(10px);
 }
 
 .lp-btn-demo:hover {
-  border-color: var(--lp-accent);
+  background: var(--lp-surface-2);
+  border-color: var(--lp-text);
 }
 
 .lp-demo-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
-  background: #10b981;
-  box-shadow: 0 0 10px #10b981;
+  background: #46a758;
 }
 
 .lp-btn-ghost {
   border: 1px solid var(--lp-border);
-  background: transparent;
+  background: var(--lp-surface);
   color: var(--lp-muted) !important;
 }
 
 .lp-btn-ghost:hover {
   border-color: var(--lp-border-strong);
+  background: var(--lp-surface-2);
   color: var(--lp-text) !important;
 }
 
-/* 1-line Copyable Command Pill */
+/* 1-line Copyable Command Pill (Geist Mono) */
 .lp-cmd-pill {
   margin-top: 22px;
   max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 8px 7px 14px;
-  border-radius: 12px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 8px;
   border: 1px solid var(--lp-border);
-  background: var(--lp-surface);
-  backdrop-filter: blur(10px);
+  background: var(--lp-bg-alt);
   font-family: var(--vp-font-family-mono);
   font-size: 0.78rem;
 }
 
 .lp-cmd-prompt {
-  color: #10b981;
-  font-weight: 700;
+  color: var(--lp-dim);
+  font-weight: 600;
   user-select: none;
 }
 
@@ -1301,6 +1275,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   text-overflow: ellipsis;
   max-width: min(640px, 64vw);
   background: transparent !important;
+  border: none !important;
   padding: 0 !important;
 }
 
@@ -1309,58 +1284,76 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   gap: 5px;
   padding: 5px 10px;
-  border-radius: 8px;
+  border-radius: 6px;
   border: 1px solid var(--lp-border);
-  background: var(--lp-surface-2);
+  background: var(--lp-surface);
   color: var(--lp-text);
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-family: var(--vp-font-family-base);
+  font-size: 0.74rem;
+  font-weight: 550;
   cursor: pointer;
-  transition: border-color 0.18s, background 0.18s, color 0.18s;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
 .lp-copy-btn:hover {
   border-color: var(--lp-border-strong);
+  background: var(--lp-surface-2);
 }
 
 .lp-copy-btn.copied {
-  border-color: rgba(16, 185, 129, 0.5);
-  background: rgba(16, 185, 129, 0.14);
-  color: #10b981;
+  border-color: var(--lp-badge-green-border);
+  background: var(--lp-badge-green-bg);
+  color: var(--lp-badge-green-fg);
 }
 
-/* ==================== HERO PRODUCT SHOWCASE WINDOW ==================== */
+.lp-copy-btn-dark {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: #141414;
+  color: #ededed;
+}
+
+.lp-copy-btn-dark:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: #1f1f1f;
+}
+
+.lp-copy-btn-dark.copied {
+  border-color: rgba(98, 192, 115, 0.36);
+  background: rgba(70, 167, 88, 0.14);
+  color: #62c073;
+}
+
+/* ==================== HERO PRODUCT SHOWCASE WINDOW (GEIST DARK CONSOLE) ==================== */
 .lp-showcase-outer {
   position: relative;
   width: 100%;
   max-width: 1080px;
-  margin-top: 46px;
+  margin-top: 44px;
   text-align: left;
 }
 
-.lp-showcase-shine {
-  position: absolute;
-  top: -1px;
-  left: 12%;
-  right: 12%;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, rgba(96, 165, 250, 0.75), rgba(167, 139, 250, 0.65), transparent);
-  z-index: 2;
-  pointer-events: none;
-}
-
 .lp-window {
-  --lp-badge-green-fg: #6ee7b7;
-  --lp-badge-blue-fg: #93c5fd;
-  --lp-badge-amber-fg: #fcd34d;
-  --lp-badge-red-fg: #fca5a5;
-  --lp-badge-slate-fg: #cbd5e1;
-  border-radius: 16px;
+  --lp-badge-green-bg: rgba(70, 167, 88, 0.14);
+  --lp-badge-green-fg: #62c073;
+  --lp-badge-green-border: rgba(98, 192, 115, 0.28);
+  --lp-badge-blue-bg: rgba(82, 168, 255, 0.14);
+  --lp-badge-blue-fg: #52a8ff;
+  --lp-badge-blue-border: rgba(82, 168, 255, 0.28);
+  --lp-badge-amber-bg: rgba(255, 178, 36, 0.14);
+  --lp-badge-amber-fg: #ffb224;
+  --lp-badge-amber-border: rgba(255, 178, 36, 0.28);
+  --lp-badge-red-bg: rgba(255, 97, 102, 0.14);
+  --lp-badge-red-fg: #ff6166;
+  --lp-badge-red-border: rgba(255, 97, 102, 0.28);
+  --lp-badge-slate-bg: rgba(255, 255, 255, 0.06);
+  --lp-badge-slate-fg: #a1a1a1;
+  --lp-badge-slate-border: rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
   border: 1px solid var(--lp-window-border);
-  background: var(--lp-window-bg);
+  background: #000000;
   box-shadow: var(--lp-shadow-xl);
   overflow: hidden;
-  color: #e4e4e7;
+  color: #ededed;
 }
 
 .lp-window-bar {
@@ -1370,122 +1363,150 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 12px;
   padding: 10px 16px;
-  background: var(--lp-window-bar);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0a0a0a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .lp-window-dots {
   display: flex;
-  gap: 7px;
+  gap: 6px;
 }
 
 .lp-window-dots span {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
 }
-
-.dot-r { background: #ef4444; opacity: 0.85; }
-.dot-y { background: #f59e0b; opacity: 0.85; }
-.dot-g { background: #10b981; opacity: 0.85; }
 
 .lp-preview-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 3px;
   padding: 3px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  background: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .lp-ptab {
-  padding: 5px 12px;
-  border-radius: 7px;
-  border: none;
+  padding: 4px 11px;
+  border-radius: 6px;
+  border: 1px solid transparent;
   background: transparent;
-  color: #a1a1aa;
-  font-size: 0.77rem;
-  font-weight: 550;
+  color: #a1a1a1;
+  font-size: 0.76rem;
+  font-weight: 500;
   cursor: pointer;
-  transition: background 0.16s, color 0.16s;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .lp-ptab:hover {
-  color: #f4f4f5;
+  color: #ededed;
 }
 
 .lp-ptab.active {
-  background: rgba(59, 130, 246, 0.22);
-  color: #93c5fd;
-  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.35);
+  background: #ededed;
+  color: #0a0a0a;
+  font-weight: 600;
 }
 
 .lp-window-addr {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.73rem;
-  color: #71717a;
+  font-size: 0.72rem;
+  color: #737373;
 }
 
 .lp-window-body {
   min-height: 368px;
-  padding: 18px;
+  padding: 16px;
+  background: #000000;
 }
 
-/* Mock Tab 1: Overview */
+/* Mock Tab 1: Overview (Geist Same-Polarity Left Rail + Hairline Cards) */
 .lp-mock-shell {
   display: grid;
   grid-template-columns: 168px 1fr;
-  gap: 16px;
+  gap: 14px;
 }
 
 .lp-mock-sidebar {
   display: flex;
   flex-direction: column;
   padding: 12px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  background: #0a0a0a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .lp-mock-brand {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.86rem;
-  font-weight: 700;
-  color: #f4f4f5;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 0.84rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: #ededed;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
 
-.lp-mock-logo-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  background: linear-gradient(135deg, #3b82f6, #818cf8);
+.lp-mock-logo-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: #ededed;
+  color: #0a0a0a;
+  flex-shrink: 0;
+}
+
+.lp-mock-logo-mark svg {
+  width: 13px;
+  height: 13px;
+  display: block;
 }
 
 .lp-mock-nav {
   margin-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   flex: 1;
 }
 
 .lp-mock-nav-item {
-  padding: 7px 10px;
-  border-radius: 8px;
-  font-size: 0.78rem;
-  color: #a1a1aa;
+  position: relative;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 0.77rem;
+  color: #a1a1a1;
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.lp-mock-nav-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #ededed;
 }
 
 .lp-mock-nav-item.active {
-  background: rgba(59, 130, 246, 0.16);
-  color: #93c5fd;
-  font-weight: 600;
+  background: #1a1a1a;
+  color: #ededed;
+  font-weight: 550;
+}
+
+.lp-mock-nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: #ededed;
 }
 
 .lp-mock-claude-btn {
@@ -1493,70 +1514,82 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(129, 140, 248, 0.35);
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(129, 140, 248, 0.18));
-  color: #e0e7ff;
-  font-size: 0.76rem;
-  font-weight: 600;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #141414;
+  color: #ededed;
+  font-size: 0.75rem;
+  font-weight: 550;
   cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.lp-mock-claude-btn:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+  background: #1f1f1f;
 }
 
 .lp-spark {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
-  background: linear-gradient(135deg, #60a5fa, #c084fc);
-  box-shadow: 0 0 10px rgba(129, 140, 248, 0.9);
+  background: #ededed;
+  flex-shrink: 0;
 }
 
 .lp-mini-tag {
   margin-left: auto;
   padding: 1px 5px;
-  border-radius: 5px;
-  font-size: 0.65rem;
-  background: rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.64rem;
+  background: rgba(255, 255, 255, 0.08);
+  color: #a1a1a1;
+  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .lp-mock-main {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .lp-mock-kpi-bar {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 1px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .lp-kpi {
   padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: #0a0a0a;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .lp-kpi-label {
-  font-size: 0.7rem;
-  color: #71717a;
+  font-size: 0.69rem;
+  color: #737373;
 }
 
 .lp-kpi-val {
   font-family: var(--vp-font-family-mono);
-  font-size: 1.02rem;
-  font-weight: 700;
-  color: #f4f4f5;
+  font-variant-numeric: tabular-nums;
+  font-size: 1rem;
+  font-weight: 650;
+  color: #ededed;
 }
 
 .lp-kpi-val small {
-  font-size: 0.7rem;
-  font-weight: 500;
-  color: #a1a1aa;
+  font-size: 0.69rem;
+  font-weight: 450;
+  color: #a1a1a1;
 }
 
 .lp-host-cards {
@@ -1567,22 +1600,20 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-host-card {
   padding: 13px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 8px;
+  background: #0a0a0a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   flex-direction: column;
   gap: 9px;
 }
 
 .lp-host-card.warn {
-  border-color: rgba(245, 158, 11, 0.34);
-  background: linear-gradient(180deg, rgba(245, 158, 11, 0.06), rgba(255, 255, 255, 0.02));
+  border-color: rgba(255, 178, 36, 0.38);
 }
 
 .lp-host-card.offline {
-  border-color: rgba(239, 68, 68, 0.25);
-  background: rgba(239, 68, 68, 0.03);
+  border-color: rgba(255, 97, 102, 0.34);
 }
 
 .lp-hc-top {
@@ -1596,34 +1627,50 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 0.85rem;
-  color: #f4f4f5;
+  font-size: 0.84rem;
+  color: #ededed;
 }
 
 .lp-status-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
+  flex-shrink: 0;
 }
 
-.lp-status-dot.green { background: #10b981; box-shadow: 0 0 8px #10b981; }
-.lp-status-dot.red { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+.lp-status-dot.green { background: #46a758; }
+.lp-status-dot.red { background: #e5484d; }
 
 .lp-hc-tier {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.66rem;
+  font-size: 0.65rem;
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: 4px;
+  border: 1px solid transparent;
 }
 
-.tier-full { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
-.tier-confirm { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
-.tier-ro { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+.tier-full {
+  background: rgba(70, 167, 88, 0.12);
+  color: #62c073;
+  border-color: rgba(98, 192, 115, 0.24);
+}
+
+.tier-confirm {
+  background: rgba(82, 168, 255, 0.12);
+  color: #52a8ff;
+  border-color: rgba(82, 168, 255, 0.24);
+}
+
+.tier-ro {
+  background: rgba(255, 255, 255, 0.06);
+  color: #a1a1a1;
+  border-color: rgba(255, 255, 255, 0.12);
+}
 
 .lp-hc-meta {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.69rem;
-  color: #71717a;
+  font-size: 0.68rem;
+  color: #737373;
 }
 
 .lp-meters {
@@ -1637,21 +1684,22 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   grid-template-columns: 36px 1fr 48px;
   align-items: center;
   gap: 8px;
-  font-size: 0.71rem;
-  color: #a1a1aa;
+  font-size: 0.7rem;
+  color: #a1a1a1;
 }
 
 .lp-meter b {
   font-family: var(--vp-font-family-mono);
+  font-variant-numeric: tabular-nums;
   text-align: right;
-  font-weight: 600;
-  color: #e4e4e7;
+  font-weight: 550;
+  color: #ededed;
 }
 
 .lp-bar {
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
   overflow: hidden;
 }
 
@@ -1659,12 +1707,12 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #3b82f6, #60a5fa);
+  background: #ededed;
 }
 
-.lp-bar.warn i { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
-.lp-bar.muted i { background: #52525b; }
-.lp-bar.danger i { background: rgba(239, 68, 68, 0.65); }
+.lp-bar.warn i { background: #ffb224; }
+.lp-bar.muted i { background: #525252; }
+.lp-bar.danger i { background: #ff6166; }
 
 .lp-hc-foot {
   margin-top: auto;
@@ -1679,33 +1727,63 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-chip-danger,
 .lp-chip-muted,
 .lp-anomaly-pill {
-  font-size: 0.68rem;
+  font-size: 0.67rem;
   padding: 3px 8px;
-  border-radius: 6px;
-  border: none;
+  border-radius: 5px;
+  border: 1px solid transparent;
 }
 
-.lp-chip-ok { background: rgba(16, 185, 129, 0.12); color: #6ee7b7; }
-.lp-chip-act { background: rgba(59, 130, 246, 0.18); color: #93c5fd; cursor: pointer; }
-.lp-chip-danger { background: rgba(239, 68, 68, 0.15); color: #fca5a5; }
-.lp-chip-muted { background: rgba(255, 255, 255, 0.06); color: #a1a1aa; }
+.lp-chip-ok {
+  background: rgba(70, 167, 88, 0.12);
+  color: #62c073;
+  border-color: rgba(98, 192, 115, 0.24);
+}
+
+.lp-chip-act {
+  background: #1a1a1a;
+  color: #ededed;
+  border-color: rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+}
+
+.lp-chip-act:hover {
+  background: #262626;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.lp-chip-danger {
+  background: rgba(255, 97, 102, 0.12);
+  color: #ff6166;
+  border-color: rgba(255, 97, 102, 0.26);
+}
+
+.lp-chip-muted {
+  background: rgba(255, 255, 255, 0.06);
+  color: #a1a1a1;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
 .lp-anomaly-pill {
   width: 100%;
   text-align: left;
-  background: rgba(245, 158, 11, 0.18);
-  color: #fcd34d;
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(255, 178, 36, 0.12);
+  color: #ffb224;
+  border-color: rgba(255, 178, 36, 0.34);
   cursor: pointer;
-  font-weight: 600;
-  transition: background 0.15s;
+  font-weight: 550;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
-.lp-anomaly-pill:hover { background: rgba(245, 158, 11, 0.28); }
+
+.lp-anomaly-pill:hover {
+  background: rgba(255, 178, 36, 0.2);
+  border-color: rgba(255, 178, 36, 0.5);
+}
 
 /* Mock Tab 2: Claude AI + PiP */
 .lp-mock-claude {
   display: grid;
   grid-template-columns: 1.15fr 0.85fr;
-  gap: 16px;
+  gap: 14px;
   align-items: stretch;
 }
 
@@ -1714,9 +1792,9 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   flex-direction: column;
   gap: 12px;
   padding: 14px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 8px;
+  background: #0a0a0a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .lp-claude-head {
@@ -1726,8 +1804,8 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 8px;
   padding-bottom: 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  font-size: 0.82rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 0.8rem;
 }
 
 .lp-claude-head-left,
@@ -1740,25 +1818,30 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-ctx-pill,
 .lp-effort-pill {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.69rem;
+  font-size: 0.68rem;
   padding: 2px 8px;
   border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
-.lp-ctx-pill { background: rgba(255, 255, 255, 0.07); color: #cbd5e1; }
+.lp-ctx-pill {
+  background: rgba(255, 255, 255, 0.05);
+  color: #a1a1a1;
+}
+
 .lp-effort-pill {
-  background: linear-gradient(90deg, rgba(59, 130, 246, 0.22), rgba(168, 85, 247, 0.22));
-  color: #c4b5fd;
-  border: 1px solid rgba(167, 139, 250, 0.3);
+  background: #1a1a1a;
+  color: #ededed;
 }
 
 .lp-chat-user {
   align-self: flex-end;
   padding: 9px 13px;
-  border-radius: 12px 12px 4px 12px;
-  background: linear-gradient(135deg, #2563eb, #4f46e5);
-  color: #ffffff;
-  font-size: 0.82rem;
+  border-radius: 8px;
+  background: #ededed;
+  color: #0a0a0a;
+  font-size: 0.81rem;
+  font-weight: 500;
   line-height: 1.5;
 }
 
@@ -1766,9 +1849,9 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 0.82rem;
+  font-size: 0.81rem;
   line-height: 1.65;
-  color: #d4d4d8;
+  color: #d4d4d4;
 }
 
 .lp-chat-assistant p {
@@ -1777,11 +1860,12 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-chat-assistant code {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #93c5fd;
+  background: #1a1a1a;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #ededed;
 }
 
 .lp-tool-trace {
@@ -1789,39 +1873,39 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
-  border-radius: 8px;
-  background: rgba(16, 185, 129, 0.09);
-  border: 1px solid rgba(16, 185, 129, 0.24);
-  font-size: 0.74rem;
+  border-radius: 6px;
+  background: rgba(70, 167, 88, 0.08);
+  border: 1px solid rgba(98, 192, 115, 0.24);
+  font-size: 0.73rem;
 }
 
 .lp-trace-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #10b981;
+  background: #46a758;
 }
 
 .lp-trace-meta {
-  color: #94a3b8;
-  font-size: 0.71rem;
+  color: #a1a1a1;
+  font-size: 0.7rem;
 }
 
 .lp-approval-card {
   padding: 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  background: rgba(245, 158, 11, 0.07);
+  border-radius: 8px;
+  border: 1px solid rgba(255, 178, 36, 0.34);
+  background: rgba(255, 178, 36, 0.06);
 }
 
 .lp-approval-card.approved {
-  border-color: rgba(16, 185, 129, 0.4);
-  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(98, 192, 115, 0.34);
+  background: rgba(70, 167, 88, 0.08);
 }
 
 .lp-approval-card.rejected {
-  border-color: rgba(148, 163, 184, 0.3);
-  background: rgba(148, 163, 184, 0.06);
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .lp-approval-head {
@@ -1830,9 +1914,9 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  color: #fde68a;
+  color: #ffb224;
   margin-bottom: 9px;
 }
 
@@ -1843,21 +1927,32 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-app-btn {
   padding: 5px 12px;
-  border-radius: 7px;
-  border: none;
-  font-size: 0.76rem;
-  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-size: 0.75rem;
+  font-weight: 550;
   cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
 
 .lp-app-btn.approve {
-  background: #10b981;
-  color: #052e16;
+  background: #ededed;
+  color: #0a0a0a;
+}
+
+.lp-app-btn.approve:hover {
+  background: #ffffff;
 }
 
 .lp-app-btn.reject {
-  background: rgba(255, 255, 255, 0.09);
-  color: #e4e4e7;
+  background: #141414;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #ededed;
+}
+
+.lp-app-btn.reject:hover {
+  background: #1f1f1f;
+  border-color: rgba(255, 255, 255, 0.3);
 }
 
 .lp-approval-result {
@@ -1865,29 +1960,28 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
 }
 
-.lp-approval-result.ok { color: #6ee7b7; }
-.lp-approval-result.denied { color: #cbd5e1; }
+.lp-approval-result.ok { color: #62c073; }
+.lp-approval-result.denied { color: #a1a1a1; }
 
 .lp-reset-link {
   border: none;
   background: transparent;
-  color: #93c5fd;
+  color: #52a8ff;
   text-decoration: underline;
-  font-size: 0.73rem;
+  font-size: 0.72rem;
   cursor: pointer;
 }
 
 .lp-pip-terminal {
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
-  border: 1px solid rgba(96, 165, 250, 0.28);
-  background: #05070c;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #000000;
   overflow: hidden;
-  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.65);
 }
 
 .lp-pip-bar {
@@ -1896,56 +1990,55 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 8px;
   padding: 9px 12px;
-  background: #0d1220;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: #0a0a0a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   font-family: var(--vp-font-family-mono);
-  font-size: 0.72rem;
-  color: #94a3b8;
+  font-size: 0.71rem;
+  color: #a1a1a1;
 }
 
 .lp-live-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #34d399;
-  font-weight: 700;
+  color: #62c073;
+  font-weight: 600;
 }
 
 .lp-live-pill i {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #34d399;
-  box-shadow: 0 0 8px #34d399;
+  background: #46a758;
 }
 
 .lp-term-code {
   margin: 0;
   padding: 14px;
   font-family: var(--vp-font-family-mono);
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   line-height: 1.65;
-  color: #cbd5e1;
+  color: #d4d4d4;
   overflow-x: auto;
 }
 
 .lp-term-lg {
-  font-size: 0.8rem;
+  font-size: 0.79rem;
   padding: 16px;
 }
 
-.t-dim { color: #64748b; }
-.t-cyan { color: #38bdf8; }
-.t-green { color: #4ade80; }
-.t-amber { color: #fbbf24; }
-.t-red { color: #f87171; }
-.t-blue { color: #60a5fa; }
+.t-dim { color: #737373; }
+.t-cyan { color: #52a8ff; }
+.t-green { color: #62c073; }
+.t-amber { color: #ffb224; }
+.t-red { color: #ff6166; }
+.t-blue { color: #52a8ff; }
 
 /* Mock Tab 3: Web SSH */
 .lp-mock-ssh {
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #05070c;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #000000;
   overflow: hidden;
 }
 
@@ -1956,8 +2049,8 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 8px;
   padding: 10px 14px;
-  background: #0d1220;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: #0a0a0a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .lp-ssh-tags {
@@ -1968,15 +2061,16 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-ssh-rtt {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.72rem;
-  color: #6ee7b7;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.71rem;
+  color: #62c073;
 }
 
 .lp-cursor {
   display: inline-block;
-  width: 8px;
-  height: 14px;
-  background: #60a5fa;
+  width: 7px;
+  height: 13px;
+  background: #ededed;
   vertical-align: middle;
   animation: lpBlink 1.1s steps(1) infinite;
 }
@@ -2001,23 +2095,24 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 }
 
 .lp-topo-label {
-  font-size: 0.72rem;
-  font-weight: 650;
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
   letter-spacing: 0.04em;
-  color: #71717a;
+  color: #737373;
   text-transform: uppercase;
 }
 
 .lp-topo-box {
   padding: 13px;
-  border-radius: 11px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: #0a0a0a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .lp-topo-box.active {
-  border-color: rgba(59, 130, 246, 0.4);
-  background: rgba(59, 130, 246, 0.08);
+  border-color: rgba(255, 255, 255, 0.34);
+  background: #141414;
 }
 
 .lp-topo-row {
@@ -2025,21 +2120,30 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 0.84rem;
-  color: #f4f4f5;
+  font-size: 0.83rem;
+  color: #ededed;
   margin-bottom: 6px;
 }
 
 .lp-topo-sub {
-  font-size: 0.74rem;
+  font-size: 0.73rem;
   line-height: 1.55;
-  color: #94a3b8;
+  color: #a1a1a1;
+}
+
+.lp-topo-sub code {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.72rem;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #1a1a1a;
+  color: #ededed;
 }
 
 .lp-topo-arrow {
-  font-size: 1.2rem;
-  color: #3b82f6;
-  font-weight: 700;
+  font-size: 1.1rem;
+  color: #737373;
+  font-weight: 500;
 }
 
 .lp-window-foot {
@@ -2048,16 +2152,16 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 11px 18px;
-  background: rgba(255, 255, 255, 0.02);
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
-  font-size: 0.78rem;
-  color: #94a3b8;
+  padding: 10px 16px;
+  background: #0a0a0a;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 0.76rem;
+  color: #a1a1a1;
 }
 
 .lp-foot-cta {
-  color: #93c5fd !important;
-  font-weight: 600;
+  color: #ededed !important;
+  font-weight: 550;
   text-decoration: none;
 }
 
@@ -2065,7 +2169,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   text-decoration: underline;
 }
 
-/* ==================== METRICS STRIP ==================== */
+/* ==================== METRICS STRIP (SWISS HAIRLINE GRID) ==================== */
 .lp-strip {
   border-top: 1px solid var(--lp-border);
   border-bottom: 1px solid var(--lp-border);
@@ -2075,6 +2179,8 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-strip-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-left: 1px solid var(--lp-border);
+  border-right: 1px solid var(--lp-border);
 }
 
 .lp-stat {
@@ -2089,19 +2195,20 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-stat-num {
   font-family: var(--vp-font-family-mono);
-  font-size: 1.55rem;
-  font-weight: 760;
+  font-variant-numeric: tabular-nums;
+  font-size: 1.5rem;
+  font-weight: 700;
   letter-spacing: -0.03em;
   color: var(--lp-text);
 }
 
 .lp-stat-desc {
   margin-top: 4px;
-  font-size: 0.82rem;
+  font-size: 0.81rem;
   color: var(--lp-muted);
 }
 
-/* ==================== SECTIONS & BENTO GRID ==================== */
+/* ==================== SECTIONS & SWISS STRUCTURAL BENTO GRID ==================== */
 .lp-section {
   padding: 84px 0;
 }
@@ -2121,10 +2228,10 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-eyebrow {
   display: inline-block;
   font-family: var(--vp-font-family-mono);
-  font-size: 0.73rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: var(--lp-accent);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--lp-muted);
   margin-bottom: 10px;
 }
 
@@ -2133,59 +2240,52 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   padding: 0 !important;
   border: none !important;
   font-size: clamp(1.65rem, 3vw, 2.3rem);
-  font-weight: 740;
-  letter-spacing: -0.03em;
-  line-height: 1.22;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
   color: var(--lp-text);
 }
 
 .lp-sec-header p {
   margin: 12px 0 0;
-  font-size: 0.96rem;
+  font-size: 0.95rem;
   line-height: 1.68;
   color: var(--lp-muted);
 }
 
+.lp-sec-header code {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.85em;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--lp-border);
+  background: var(--lp-surface-2);
+  color: var(--lp-text);
+}
+
+/* Signature Vercel Geist 1px Hairline Structural Bento Grid */
 .lp-bento {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 16px;
+  gap: 1px;
+  background: var(--lp-border);
+  border: 1px solid var(--lp-border);
+  border-radius: 12px;
+  overflow: hidden;
 }
 
 .lp-card {
   position: relative;
-  border-radius: 16px;
-  border: 1px solid var(--lp-border);
   background: var(--lp-surface);
-  padding: 24px;
+  padding: 28px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  overflow: hidden;
-  transition: border-color 0.22s ease, transform 0.22s ease;
-}
-
-.lp-card::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    420px circle at var(--mx, 50%) var(--my, 0%),
-    var(--lp-spotlight),
-    transparent 65%
-  );
-  opacity: 0;
-  transition: opacity 0.28s ease;
-  pointer-events: none;
+  transition: background 0.16s ease;
 }
 
 .lp-card:hover {
-  border-color: var(--lp-border-strong);
-  transform: translateY(-2px);
-}
-
-.lp-card:hover::before {
-  opacity: 1;
+  background: var(--lp-surface-hover);
 }
 
 .span-7 { grid-column: span 7; }
@@ -2196,22 +2296,23 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.76rem;
-  font-weight: 600;
-  color: var(--lp-accent);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.74rem;
+  font-weight: 550;
+  color: var(--lp-muted);
 }
 
 .lp-card h3 {
   margin: 0 !important;
-  font-size: 1.18rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 1.16rem;
+  font-weight: 650;
+  letter-spacing: -0.025em;
   color: var(--lp-text);
 }
 
 .lp-card p {
   margin: 0;
-  font-size: 0.88rem;
+  font-size: 0.87rem;
   line-height: 1.68;
   color: var(--lp-muted);
 }
@@ -2219,8 +2320,9 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-card code {
   font-family: var(--vp-font-family-mono);
   font-size: 0.8em;
-  padding: 2px 6px;
+  padding: 1px 6px;
   border-radius: 5px;
+  border: 1px solid var(--lp-border);
   background: var(--lp-surface-2);
   color: var(--lp-text);
 }
@@ -2229,7 +2331,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-bento-widget {
   margin-top: auto;
   padding: 14px;
-  border-radius: 12px;
+  border-radius: 8px;
   border: 1px solid var(--lp-border);
   background: var(--lp-bg-alt);
 }
@@ -2247,8 +2349,8 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-thinking-badge {
   font-family: var(--vp-font-family-mono);
   font-size: 0.72rem;
-  font-weight: 650;
-  color: var(--lp-accent-2);
+  font-weight: 600;
+  color: var(--lp-text);
 }
 
 .lp-thinking-track {
@@ -2258,26 +2360,32 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 }
 
 .lp-thinking-stop {
-  padding: 8px 4px;
-  border-radius: 8px;
+  padding: 7px 4px;
+  border-radius: 6px;
   border: 1px solid var(--lp-border);
   background: var(--lp-surface);
   color: var(--lp-muted);
-  font-size: 0.76rem;
-  font-weight: 600;
+  font-size: 0.75rem;
+  font-weight: 550;
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.lp-thinking-stop:hover {
+  border-color: var(--lp-border-strong);
+  color: var(--lp-text);
 }
 
 .lp-thinking-stop.active {
-  border-color: rgba(99, 102, 241, 0.45);
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(139, 92, 246, 0.22));
+  border-color: var(--lp-border-strong);
+  background: var(--lp-surface-2);
   color: var(--lp-text);
 }
 
 .lp-thinking-stop.current {
-  border-color: #6366f1;
-  box-shadow: 0 0 16px -4px rgba(99, 102, 241, 0.65);
+  border-color: var(--lp-btn-primary-bg);
+  background: var(--lp-btn-primary-bg);
+  color: var(--lp-btn-primary-fg);
 }
 
 .lp-widget-foot {
@@ -2287,7 +2395,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   color: var(--lp-muted);
 }
 
@@ -2299,10 +2407,10 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-sec-pills span {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.68rem;
+  font-size: 0.67rem;
   padding: 2px 7px;
-  border-radius: 6px;
-  background: var(--lp-surface-2);
+  border-radius: 5px;
+  background: var(--lp-surface);
   border: 1px solid var(--lp-border);
   color: var(--lp-muted);
 }
@@ -2321,19 +2429,20 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--lp-border);
   background: var(--lp-bg-alt);
 }
 
 .lp-iron-item strong {
   display: block;
-  font-size: 0.83rem;
+  font-size: 0.82rem;
+  font-weight: 600;
   color: var(--lp-text);
 }
 
 .lp-iron-item span {
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   color: var(--lp-muted);
 }
 
@@ -2347,7 +2456,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-path-box {
   padding: 12px;
-  border-radius: 11px;
+  border-radius: 8px;
   border: 1px solid var(--lp-border);
   background: var(--lp-bg-alt);
 }
@@ -2356,15 +2465,15 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 0.8rem;
-  font-weight: 650;
+  font-size: 0.79rem;
+  font-weight: 600;
   color: var(--lp-text);
   margin-bottom: 7px;
 }
 
 .lp-path-box code {
   display: block;
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   padding: 6px 8px;
 }
 
@@ -2378,16 +2487,17 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-gov-group {
   padding: 11px 12px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--lp-border);
   background: var(--lp-bg-alt);
 }
 
 .lp-gov-title {
   display: block;
-  font-size: 0.73rem;
-  font-weight: 700;
-  color: var(--lp-accent);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: var(--lp-muted);
   margin-bottom: 7px;
 }
 
@@ -2398,9 +2508,9 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 }
 
 .lp-gov-chips span {
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: 5px;
   background: var(--lp-surface);
   border: 1px solid var(--lp-border);
   color: var(--lp-text);
@@ -2414,18 +2524,18 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   gap: 8px;
   padding: 12px 14px;
-  border-radius: 11px;
+  border-radius: 8px;
   border: 1px solid var(--lp-border);
   background: var(--lp-bg-alt);
   font-family: var(--vp-font-family-mono);
-  font-size: 0.78rem;
-  font-weight: 600;
+  font-size: 0.77rem;
+  font-weight: 550;
   color: var(--lp-text);
 }
 
 .lp-chain-strip i {
   font-style: normal;
-  color: var(--lp-accent);
+  color: var(--lp-dim);
 }
 
 /* Bento 6: Interactive Plugin Toggles */
@@ -2442,26 +2552,28 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--lp-border);
   background: var(--lp-bg-alt);
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.16s;
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
 
 .lp-plugin-row:hover {
   border-color: var(--lp-border-strong);
+  background: var(--lp-surface-2);
 }
 
 .lp-plugin-info strong {
   display: block;
-  font-size: 0.8rem;
+  font-size: 0.79rem;
+  font-weight: 600;
   color: var(--lp-text);
 }
 
 .lp-plugin-info span {
-  font-size: 0.71rem;
+  font-size: 0.7rem;
   color: var(--lp-muted);
 }
 
@@ -2469,11 +2581,11 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   width: 34px;
   height: 20px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.35);
+  background: var(--lp-border-strong);
   padding: 2px;
   display: inline-flex;
   align-items: center;
-  transition: background 0.18s;
+  transition: background 0.16s ease;
   flex-shrink: 0;
 }
 
@@ -2481,15 +2593,16 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   width: 16px;
   height: 16px;
   border-radius: 999px;
-  background: #ffffff;
-  transition: transform 0.18s;
+  background: var(--lp-surface);
+  transition: transform 0.16s ease, background 0.16s ease;
 }
 
 .lp-switch.on {
-  background: #2563eb;
+  background: var(--lp-btn-primary-bg);
 }
 
 .lp-switch.on i {
+  background: var(--lp-btn-primary-fg);
   transform: translateX(14px);
 }
 
@@ -2503,15 +2616,15 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 }
 
 .lp-ftab {
-  padding: 7px 14px;
+  padding: 6px 14px;
   border-radius: 999px;
   border: 1px solid var(--lp-border);
   background: var(--lp-surface);
   color: var(--lp-muted);
-  font-size: 0.82rem;
-  font-weight: 600;
+  font-size: 0.81rem;
+  font-weight: 550;
   cursor: pointer;
-  transition: all 0.18s;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 
 .lp-ftab:hover {
@@ -2520,15 +2633,15 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 }
 
 .lp-ftab.active {
-  border-color: var(--lp-accent);
-  background: rgba(59, 130, 246, 0.15);
-  color: var(--lp-accent);
+  border-color: var(--lp-btn-primary-bg);
+  background: var(--lp-btn-primary-bg);
+  color: var(--lp-btn-primary-fg);
 }
 
 .lp-arch-box {
   padding: 22px;
-  border-radius: 18px;
-  border: 1px dashed var(--lp-border-strong);
+  border-radius: 12px;
+  border: 1px solid var(--lp-border);
   background: var(--lp-surface);
 }
 
@@ -2536,8 +2649,9 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.78rem;
-  font-weight: 600;
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.76rem;
+  font-weight: 550;
   color: var(--lp-muted);
   margin-bottom: 16px;
 }
@@ -2545,23 +2659,25 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-arch-nodes {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 1px;
+  border: 1px solid var(--lp-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--lp-border);
 }
 
 .lp-anode {
   padding: 16px;
-  border-radius: 13px;
-  border: 1px solid var(--lp-border);
   background: var(--lp-bg);
-  transition: opacity 0.22s, border-color 0.22s, transform 0.22s;
+  transition: opacity 0.18s ease, background 0.18s ease;
 }
 
 .lp-anode.lit {
-  border-color: var(--lp-border-strong);
+  background: var(--lp-surface);
 }
 
 .lp-anode.dim {
-  opacity: 0.36;
+  opacity: 0.34;
 }
 
 .lp-anode-top {
@@ -2574,45 +2690,54 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-anode-top strong {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
+  font-weight: 650;
   color: var(--lp-text);
 }
 
 .lp-anode-role {
-  font-size: 0.81rem;
-  font-weight: 650;
+  font-size: 0.8rem;
+  font-weight: 600;
   color: var(--lp-text);
   margin-bottom: 6px;
 }
 
 .lp-anode p {
   margin: 0;
-  font-size: 0.79rem;
+  font-size: 0.78rem;
   line-height: 1.62;
   color: var(--lp-muted);
+}
+
+.lp-anode code {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.74rem;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--lp-border);
+  background: var(--lp-surface-2);
+  color: var(--lp-text);
 }
 
 .lp-arch-caption {
   margin-top: 16px;
   padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--lp-surface-2);
-  font-size: 0.84rem;
+  border-radius: 8px;
+  border: 1px solid var(--lp-border);
+  background: var(--lp-bg-alt);
+  font-size: 0.83rem;
   color: var(--lp-text);
   line-height: 1.6;
 }
 
 /* ==================== DEPLOYMENT TERMINAL ==================== */
 .lp-deploy-card {
-  --lp-surface-2: rgba(255, 255, 255, 0.08);
-  --lp-border: rgba(255, 255, 255, 0.14);
-  --lp-text: #f4f4f5;
   max-width: 920px;
   margin: 0 auto;
-  border-radius: 16px;
+  border-radius: 12px;
   border: 1px solid var(--lp-window-border);
-  background: var(--lp-window-bg);
-  color: #e4e4e7;
+  background: #000000;
+  color: #ededed;
   overflow: hidden;
   box-shadow: var(--lp-shadow-xl);
 }
@@ -2623,46 +2748,52 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 16px;
-  background: var(--lp-window-bar);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 10px 16px;
+  background: #0a0a0a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .lp-deploy-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
 }
 
 .lp-dtab {
-  padding: 6px 12px;
-  border-radius: 8px;
-  border: none;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
   background: transparent;
-  color: #a1a1aa;
-  font-size: 0.8rem;
-  font-weight: 600;
+  color: #a1a1a1;
+  font-size: 0.79rem;
+  font-weight: 550;
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.lp-dtab:hover {
+  color: #ededed;
 }
 
 .lp-dtab.active {
-  background: rgba(59, 130, 246, 0.22);
-  color: #93c5fd;
+  background: #ededed;
+  color: #0a0a0a;
+  font-weight: 600;
 }
 
 .lp-deploy-sub {
-  padding: 11px 18px 0;
-  font-size: 0.8rem;
-  color: #94a3b8;
+  padding: 12px 18px 0;
+  font-size: 0.79rem;
+  color: #a1a1a1;
 }
 
 .lp-deploy-code {
   margin: 0;
   padding: 14px 18px 20px;
   font-family: var(--vp-font-family-mono);
-  font-size: 0.82rem;
+  font-size: 0.81rem;
   line-height: 1.75;
-  color: #e2e8f0;
+  color: #ededed;
   overflow-x: auto;
 }
 
@@ -2670,69 +2801,98 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   margin-top: 28px;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 1px;
+  background: var(--lp-border);
+  border: 1px solid var(--lp-border);
+  border-radius: 12px;
+  overflow: hidden;
 }
 
 .lp-guide-card {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 18px;
-  border-radius: 14px;
-  border: 1px solid var(--lp-border);
+  padding: 20px;
   background: var(--lp-surface);
   text-decoration: none;
-  transition: transform 0.18s, border-color 0.18s;
+  transition: background 0.15s ease;
 }
 
 .lp-guide-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--lp-border-strong);
+  background: var(--lp-surface-hover);
 }
 
 .lp-gstep {
   font-family: var(--vp-font-family-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: var(--lp-accent);
+  font-size: 0.71rem;
+  font-weight: 650;
+  color: var(--lp-dim);
 }
 
 .lp-guide-card strong {
-  font-size: 0.94rem;
+  font-size: 0.93rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
   color: var(--lp-text);
 }
 
 .lp-guide-card p {
   margin: 0;
-  font-size: 0.81rem;
+  font-size: 0.8rem;
   line-height: 1.58;
   color: var(--lp-muted);
 }
 
-/* ==================== FINAL CTA ==================== */
+/* ==================== FINAL CTA (SWISS ARCHITECTURAL FRAME) ==================== */
 .lp-cta-sec {
-  padding-top: 24px;
+  padding-top: 16px;
   padding-bottom: 92px;
 }
 
 .lp-cta-banner {
   position: relative;
   text-align: center;
-  padding: 56px 28px;
-  border-radius: 22px;
-  border: 1px solid var(--lp-border-strong);
-  background: var(--lp-surface);
-  overflow: hidden;
+  padding: 60px 28px;
+  border: 1px solid var(--lp-border);
+  background-color: var(--lp-bg-alt);
+  background-image:
+    linear-gradient(to right, var(--lp-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--lp-grid-line) 1px, transparent 1px);
+  background-size: 40px 40px;
 }
 
-.lp-cta-glow {
+.lp-crosshair {
   position: absolute;
-  inset: -40% 10% auto 10%;
-  height: 260px;
-  background: radial-gradient(circle, rgba(59, 130, 246, 0.22), rgba(99, 102, 241, 0.08) 55%, transparent 75%);
-  filter: blur(45px);
+  width: 11px;
+  height: 11px;
   pointer-events: none;
 }
+
+.lp-crosshair::before,
+.lp-crosshair::after {
+  content: '';
+  position: absolute;
+  background: var(--lp-crosshair);
+}
+
+.lp-crosshair::before {
+  left: 5px;
+  top: 0;
+  width: 1px;
+  height: 11px;
+}
+
+.lp-crosshair::after {
+  top: 5px;
+  left: 0;
+  width: 11px;
+  height: 1px;
+}
+
+.lp-crosshair.tl { top: -6px; left: -6px; }
+.lp-crosshair.tr { top: -6px; right: -6px; }
+.lp-crosshair.bl { bottom: -6px; left: -6px; }
+.lp-crosshair.br { bottom: -6px; right: -6px; }
 
 .lp-cta-banner h2 {
   position: relative;
@@ -2740,8 +2900,8 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   padding: 0 !important;
   border: none !important;
   font-size: clamp(1.55rem, 3vw, 2.2rem);
-  font-weight: 760;
-  letter-spacing: -0.03em;
+  font-weight: 700;
+  letter-spacing: -0.035em;
   color: var(--lp-text);
 }
 
@@ -2749,12 +2909,12 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   position: relative;
   margin: 14px auto 0;
   max-width: 560px;
-  font-size: 0.94rem;
+  font-size: 0.93rem;
   line-height: 1.72;
   color: var(--lp-muted);
 }
 
-/* ==================== SHARED BADGES ==================== */
+/* ==================== SHARED GEIST BADGES ==================== */
 .lp-badge-green,
 .lp-badge-blue,
 .lp-badge-amber,
@@ -2763,23 +2923,48 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   display: inline-flex;
   align-items: center;
   font-family: var(--vp-font-family-mono);
-  font-size: 0.69rem;
-  font-weight: 600;
+  font-size: 0.68rem;
+  font-weight: 550;
   padding: 2px 8px;
   border-radius: 999px;
+  border: 1px solid transparent;
   white-space: nowrap;
 }
 
-.lp-badge-green { background: rgba(16, 185, 129, 0.14); color: var(--lp-badge-green-fg); }
-.lp-badge-blue { background: rgba(59, 130, 246, 0.15); color: var(--lp-badge-blue-fg); }
-.lp-badge-amber { background: rgba(245, 158, 11, 0.16); color: var(--lp-badge-amber-fg); }
-.lp-badge-red { background: rgba(239, 68, 68, 0.16); color: var(--lp-badge-red-fg); }
-.lp-badge-slate { background: rgba(148, 163, 184, 0.15); color: var(--lp-badge-slate-fg); }
+.lp-badge-green {
+  background: var(--lp-badge-green-bg);
+  color: var(--lp-badge-green-fg);
+  border-color: var(--lp-badge-green-border);
+}
 
-.text-amber { color: #fbbf24 !important; }
-.text-green { color: #34d399 !important; }
-.text-red { color: #f87171 !important; }
-.text-muted { color: #94a3b8 !important; }
+.lp-badge-blue {
+  background: var(--lp-badge-blue-bg);
+  color: var(--lp-badge-blue-fg);
+  border-color: var(--lp-badge-blue-border);
+}
+
+.lp-badge-amber {
+  background: var(--lp-badge-amber-bg);
+  color: var(--lp-badge-amber-fg);
+  border-color: var(--lp-badge-amber-border);
+}
+
+.lp-badge-red {
+  background: var(--lp-badge-red-bg);
+  color: var(--lp-badge-red-fg);
+  border-color: var(--lp-badge-red-border);
+}
+
+.lp-badge-slate {
+  background: var(--lp-badge-slate-bg);
+  color: var(--lp-badge-slate-fg);
+  border-color: var(--lp-badge-slate-border);
+}
+
+.text-amber { color: #ffb224 !important; }
+.text-green { color: #62c073 !important; }
+.text-red { color: #ff6166 !important; }
+.text-muted { color: #a1a1a1 !important; }
 
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 1024px) {

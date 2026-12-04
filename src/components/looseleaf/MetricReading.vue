@@ -206,7 +206,7 @@ const barFillColor = computed(() => {
     case 'muted':
       return 'var(--ll-muted-state-bar)'
     default:
-      return 'var(--ll-marker)'
+      return isLooseleaf.value ? 'var(--ll-marker)' : 'var(--ds-gray-1000)'
   }
 })
 
@@ -279,7 +279,9 @@ const computedTitle = computed(() => {
           ? ['relative h-[8px] flex-1 rounded-[2px] bg-paper-2/80', isMissing && 'opacity-75']
           : [
               'relative h-1.5 flex-1 overflow-hidden rounded-full',
-              isMissing ? 'border border-dashed border-border bg-muted/40' : 'bg-secondary',
+              isMissing
+                ? 'border border-dashed border-[var(--ds-gray-alpha-400)] bg-[var(--ds-gray-100)]'
+                : 'bg-[var(--ds-gray-200)]',
             ]
       "
     >
@@ -334,7 +336,7 @@ const computedTitle = computed(() => {
         />
       </svg>
 
-      <!-- shadcn Mode: Smooth crisp progress bar -->
+      <!-- Geist Mode: Smooth crisp progress bar -->
       <div
         v-else-if="resolvedPercent !== null && resolvedPercent > 0"
         class="h-full rounded-full transition-[width] duration-200"
@@ -395,7 +397,11 @@ const computedTitle = computed(() => {
     </span>
     <span
       v-if="stale && !isMissing && staleText"
-      class="rounded border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-1 py-0.5 text-[10px] leading-none text-status-stale"
+      :class="
+        isLooseleaf
+          ? 'rounded border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-1 py-0.5 text-[10px] leading-none text-status-stale'
+          : 'rounded-full border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-1.5 py-0.5 text-[10px] leading-none text-status-stale'
+      "
     >
       {{ staleText }}
     </span>
@@ -420,7 +426,11 @@ const computedTitle = computed(() => {
         </span>
         <span
           v-if="stale && !isMissing"
-          class="shrink-0 rounded border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-1 py-[1px] text-[10px] leading-none text-status-stale"
+          :class="
+            isLooseleaf
+              ? 'shrink-0 rounded border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-1 py-[1px] text-[10px] leading-none text-status-stale'
+              : 'shrink-0 rounded-full border border-dashed border-[var(--ll-stale-border)] bg-status-stale-bg px-1.5 py-[1px] text-[10px] leading-none text-status-stale'
+          "
         >
           {{ staleText || '旧样本' }}
         </span>
@@ -452,8 +462,10 @@ const computedTitle = computed(() => {
             ]
           : [
               'relative w-full overflow-hidden rounded-full',
-              emphasis ? 'h-2' : 'h-1.5',
-              isMissing ? 'border border-dashed border-border bg-muted/40' : 'bg-secondary',
+              emphasis ? 'h-1.5' : 'h-1',
+              isMissing
+                ? 'border border-dashed border-[var(--ds-gray-alpha-400)] bg-[var(--ds-gray-100)]'
+                : 'bg-[var(--ds-gray-200)]',
             ]
       "
     >
@@ -505,7 +517,7 @@ const computedTitle = computed(() => {
         />
       </svg>
 
-      <!-- shadcn Mode: Smooth crisp progress bar -->
+      <!-- Geist Mode: Smooth crisp progress bar -->
       <div
         v-else-if="resolvedPercent !== null && resolvedPercent > 0"
         class="h-full rounded-full transition-[width] duration-200"

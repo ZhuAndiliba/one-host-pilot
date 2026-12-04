@@ -164,7 +164,7 @@ const pillFramePath = computed(() =>
             : 'gap-0.5 rounded-[var(--ll-radius)] bg-paper-2 p-1 shadow-[var(--ll-shadow-sm)]'
           : variant === 'underline'
             ? 'w-full gap-1 border-b border-border'
-            : 'gap-1 rounded-lg bg-muted p-1 text-muted-foreground',
+            : 'gap-0.5 rounded-[6px] border border-border bg-[var(--ds-gray-100)] p-0.5 text-muted-foreground',
         props.class
       )
     "

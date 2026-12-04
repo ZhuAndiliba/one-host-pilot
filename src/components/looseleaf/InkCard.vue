@@ -263,7 +263,7 @@ const paddingClass = computed(() => {
 })
 
 const statusInsetClass = computed(() => {
-  if (!statusBarColor.value || props.padding === 'none') return ''
+  if (!isLooseleaf.value || !statusBarColor.value || props.padding === 'none') return ''
   return props.statusPosition === 'left' ? 'pl-4' : 'pt-3.5'
 })
 </script>
@@ -274,26 +274,26 @@ const statusInsetClass = computed(() => {
     ref="rootRef"
     :class="
       cn(
-        'group/ink-card relative min-w-0 transition-[background-color,border-color,transform,box-shadow] duration-150',
+        'group/ink-card relative flex min-w-0 flex-col',
         isLooseleaf
           ? [
-              'rounded-[var(--ll-radius)] bg-surface text-ink shadow-[var(--ll-shadow)]',
+              'rounded-[var(--ll-radius)] bg-surface text-ink shadow-[var(--ll-shadow)] transition-[background-color,border-color,transform,box-shadow] duration-150',
               interactive &&
                 'cursor-pointer hover:-translate-x-[0.5px] hover:-translate-y-[0.5px] hover:bg-surface-hover hover:shadow-[var(--ll-shadow-hover)] active:translate-x-[1.5px] active:translate-y-[1.5px] active:shadow-none',
               selected &&
                 'bg-[color-mix(in_srgb,var(--ll-surface)_91%,var(--ll-marker)_9%)] shadow-[var(--ll-shadow-hover)]',
             ]
           : [
-              'overflow-hidden rounded-[var(--radius)] border border-border bg-card text-card-foreground shadow-[var(--ll-shadow)] transition-[border-color,box-shadow,transform,background-color] duration-150',
+              'overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-[var(--ds-shadow-small)]',
               stale && 'border-dashed border-[var(--ll-stale-border)]',
               (status === 'danger' || status === 'error') &&
                 'border-[var(--ll-danger-border)]',
               (status === 'warn' || status === 'degraded') &&
                 'border-[var(--ll-warn-border)]',
               interactive &&
-                'cursor-pointer hover:-translate-y-[1px] hover:border-[var(--ll-marker-border)] hover:shadow-[var(--ll-shadow-hover)]',
+                'cursor-pointer transition-[border-color,background-color] duration-150 hover:border-[var(--ds-gray-alpha-600)]',
               selected &&
-                'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)]/35 ring-1 ring-[var(--ll-marker)]/25',
+                'border-[var(--ds-gray-1000)] ring-1 ring-[var(--ds-gray-1000)]/15',
             ],
         props.class
       )
@@ -317,11 +317,11 @@ const statusInsetClass = computed(() => {
       />
     </svg>
 
-    <!-- shadcn Mode: Subtle restrained stale top strip -->
+    <!-- Geist Mode: Subtle restrained stale top strip -->
     <div
       v-else-if="!isLooseleaf && stale"
       aria-hidden="true"
-      class="ll-stale-hatch pointer-events-none absolute inset-x-[1px] top-[1px] z-[1] h-1 rounded-t-[calc(var(--radius)-1px)]"
+      class="ll-stale-hatch pointer-events-none absolute inset-x-[1px] top-[1px] z-[1] h-1 rounded-t-[7px]"
     />
 
     <!-- Looseleaf Mode: Deterministic Seeded Double-Pass SVG Ink Border -->
@@ -434,40 +434,16 @@ const statusInsetClass = computed(() => {
       </svg>
     </template>
 
-    <!-- Built-in Theme Mode: Crisp 3px Straight Semantic Status Bar + Subtle Alert Tint -->
-    <template v-else>
-      <div
-        v-if="status === 'danger' || status === 'error'"
-        aria-hidden="true"
-        class="pointer-events-none absolute inset-x-0 top-0 z-[0] h-10 bg-gradient-to-b from-status-danger-bg/65 to-transparent"
-      />
-      <div
-        v-else-if="status === 'warn' || status === 'degraded'"
-        aria-hidden="true"
-        class="pointer-events-none absolute inset-x-0 top-0 z-[0] h-10 bg-gradient-to-b from-status-warn-bg/60 to-transparent"
-      />
-      <span
-        v-if="statusBarColor && statusPosition === 'left'"
-        aria-hidden="true"
-        class="pointer-events-none absolute bottom-2 left-0 top-2 z-[1] w-[3px] rounded-r-full"
-        :style="{ backgroundColor: statusBarColor }"
-      />
-      <span
-        v-else-if="statusBarColor && statusPosition === 'top'"
-        aria-hidden="true"
-        class="pointer-events-none absolute inset-x-2 top-0 z-[1] h-[3px] rounded-b-full"
-        :style="{ backgroundColor: statusBarColor }"
-      />
-    </template>
-
     <!-- Semantic DOM Content -->
-    <div :class="cn('relative z-[2]', paddingClass, statusInsetClass)">
-      <div v-if="$slots.header" class="mb-2">
+    <div :class="cn('relative z-[2] flex min-h-0 flex-1 flex-col', paddingClass, statusInsetClass)">
+      <div v-if="$slots.header" class="mb-2 shrink-0">
         <slot name="header" />
       </div>
       <slot />
-      <div v-if="$slots.footer" class="mt-2 border-t border-border pt-2">
-        <slot name="footer" />
+      <div v-if="$slots.footer" class="mt-auto pt-2">
+        <div class="border-t border-border pt-2">
+          <slot name="footer" />
+        </div>
       </div>
     </div>
   </component>

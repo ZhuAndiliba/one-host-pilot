@@ -285,9 +285,9 @@ const fillPath = computed(() =>
               size === 'xs' ? 'min-h-[20px] px-2 py-0.5 text-[11px]' : 'min-h-[23px] px-2.5 py-0.5 text-xs',
             ]
           : [
-              'rounded-md border',
+              'rounded-full border tabular-nums',
               isDashed && 'border-dashed',
-              size === 'xs' ? 'h-5 px-2 text-[11px]' : 'h-6 px-2.5 text-xs',
+              size === 'xs' ? 'h-5 px-2 text-[11px]' : 'h-[22px] px-2.5 text-xs',
             ],
         props.class
       )
@@ -398,7 +398,7 @@ const fillPath = computed(() =>
       </template>
     </span>
 
-    <span class="relative z-[1] leading-none">
+    <span class="relative z-[1] leading-none tabular-nums">
       <slot>{{ displayLabel }}</slot>
     </span>
   </span>

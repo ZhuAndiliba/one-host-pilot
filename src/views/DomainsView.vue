@@ -15,7 +15,7 @@ import {
   Settings2,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard } from '@/components/looseleaf'
-import { Badge, Button, Input, Sheet, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui'
+import { Badge, Button, Input, Select, Sheet, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui'
 import EndpointDetailPanel from '@/components/domains/EndpointDetailPanel.vue'
 import RegisteredDomainDetailPanel from '@/components/domains/RegisteredDomainDetailPanel.vue'
 import PluginSettingsSheet from '@/components/plugins/PluginSettingsSheet.vue'
@@ -342,7 +342,7 @@ function formatNsCompact(nameservers: string[]): string {
       <!-- 紧凑页头 -->
       <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
         <div class="flex flex-wrap items-center gap-2.5">
-          <Globe class="h-4 w-4 text-marker" />
+          <Globe class="h-4 w-4 text-foreground" />
           <h1 class="font-hand text-[18px] font-semibold tracking-tight text-ink">域名资产</h1>
           <span class="font-mono-num text-xs text-ink-muted">
             {{ stats.totalDomains }} 个域名 · {{ stats.totalEndpoints }} 个站点
@@ -421,14 +421,14 @@ function formatNsCompact(nameservers: string[]): string {
               <div
                 role="group"
                 aria-label="按 DNS 归属筛选"
-                class="inline-flex h-7 items-center rounded-md border border-border bg-muted/40 p-0.5"
+                class="inline-flex h-7 items-center rounded-[6px] border border-border bg-[var(--ds-gray-100)] p-0.5"
               >
                 <button
                   type="button"
-                  class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium transition-colors"
+                  class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                   :class="
                     domOwnershipFilter === 'all'
-                      ? 'bg-card text-foreground shadow-xs'
+                      ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                       : 'text-muted-foreground hover:text-foreground'
                   "
                   @click="domOwnershipFilter = 'all'"
@@ -437,10 +437,10 @@ function formatNsCompact(nameservers: string[]): string {
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium transition-colors"
+                  class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                   :class="
                     domOwnershipFilter === 'managed'
-                      ? 'bg-card text-foreground shadow-xs'
+                      ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                       : 'text-muted-foreground hover:text-foreground'
                   "
                   @click="domOwnershipFilter = 'managed'"
@@ -449,10 +449,10 @@ function formatNsCompact(nameservers: string[]): string {
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium transition-colors"
+                  class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                   :class="
                     domOwnershipFilter === 'external'
-                      ? 'bg-card text-foreground shadow-xs'
+                      ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                       : 'text-muted-foreground hover:text-foreground'
                   "
                   @click="domOwnershipFilter = 'external'"
@@ -462,10 +462,10 @@ function formatNsCompact(nameservers: string[]): string {
                 <button
                   v-if="stats.expiringDomCount > 0"
                   type="button"
-                  class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium transition-colors"
+                  class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                   :class="
                     domOwnershipFilter === 'expiring'
-                      ? 'bg-status-warn-bg text-status-warn shadow-xs'
+                      ? 'bg-status-warn-bg text-status-warn shadow-[var(--ds-shadow-small)]'
                       : 'text-muted-foreground hover:text-foreground'
                   "
                   @click="domOwnershipFilter = 'expiring'"
@@ -475,17 +475,20 @@ function formatNsCompact(nameservers: string[]): string {
               </div>
 
               <div class="flex flex-wrap items-center gap-1.5">
-                <select
+                <Select
                   v-if="dnsAccounts.length >= 2"
                   v-model="domAccountFilter"
+                  :options="[
+                    { value: 'all', label: `全部账号 (${dnsAccounts.length})` },
+                    ...dnsAccounts.map((acct) => ({
+                      value: acct.id,
+                      label: `${acct.name} (${acct.provider === 'cloudflare' ? 'CF' : '阿里云'})`,
+                    })),
+                  ]"
                   aria-label="按域名商账号筛选"
-                  class="h-7 rounded-md border border-border bg-card px-2 text-[11px] text-foreground focus:border-ring focus:outline-none"
-                >
-                  <option value="all">全部账号 ({{ dnsAccounts.length }})</option>
-                  <option v-for="acct in dnsAccounts" :key="acct.id" :value="acct.id">
-                    {{ acct.name }} ({{ acct.provider === 'cloudflare' ? 'CF' : '阿里云' }})
-                  </option>
-                </select>
+                  size="sm"
+                  class="min-w-[152px]"
+                />
 
                 <div class="relative w-48 sm:w-56">
                   <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" />
@@ -638,14 +641,14 @@ function formatNsCompact(nameservers: string[]): string {
                 <div
                   role="group"
                   aria-label="按站点健康状态筛选"
-                  class="inline-flex h-7 items-center rounded-md border border-border bg-muted/40 p-0.5"
+                  class="inline-flex h-7 items-center rounded-[6px] border border-border bg-[var(--ds-gray-100)] p-0.5"
                 >
                   <button
                     type="button"
-                    class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium transition-colors"
+                    class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                     :class="
                       epHealthFilter === 'all'
-                        ? 'bg-card text-foreground shadow-xs'
+                        ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                         : 'text-muted-foreground hover:text-foreground'
                     "
                     @click="epHealthFilter = 'all'"
@@ -654,10 +657,10 @@ function formatNsCompact(nameservers: string[]): string {
                   </button>
                   <button
                     type="button"
-                    class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium transition-colors"
+                    class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                     :class="
                       epHealthFilter === 'attention'
-                        ? 'bg-status-danger-bg text-status-danger shadow-xs'
+                        ? 'bg-status-danger-bg text-status-danger shadow-[var(--ds-shadow-small)]'
                         : 'text-muted-foreground hover:text-foreground'
                     "
                     @click="epHealthFilter = 'attention'"
@@ -666,10 +669,10 @@ function formatNsCompact(nameservers: string[]): string {
                   </button>
                   <button
                     type="button"
-                    class="inline-flex h-5.5 cursor-pointer items-center rounded px-2 text-[11px] font-medium transition-colors"
+                    class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                     :class="
                       epHealthFilter === 'ok'
-                        ? 'bg-card text-foreground shadow-xs'
+                        ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                         : 'text-muted-foreground hover:text-foreground'
                     "
                     @click="epHealthFilter = 'ok'"
@@ -678,17 +681,17 @@ function formatNsCompact(nameservers: string[]): string {
                   </button>
                 </div>
 
-                <select
+                <Select
                   v-if="allDomains.length > 1"
                   v-model="epDomainFilter"
+                  :options="[
+                    { value: 'all', label: '全部域名' },
+                    ...allDomains.map((dom) => ({ value: dom.id, label: dom.domain })),
+                  ]"
                   aria-label="按所属域名筛选"
-                  class="h-7 rounded-md border border-border bg-card px-2 text-[11px] text-foreground focus:border-ring focus:outline-none"
-                >
-                  <option value="all">全部域名</option>
-                  <option v-for="dom in allDomains" :key="dom.id" :value="dom.id">
-                    {{ dom.domain }}
-                  </option>
-                </select>
+                  size="sm"
+                  class="min-w-[152px]"
+                />
               </div>
 
               <div class="flex items-center gap-1.5">

@@ -5,10 +5,12 @@ import { ArrowUpRight, Server, Terminal } from 'lucide-vue-next'
 import { InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
 import { useOpsStore } from '@/stores/ops'
+import { useThemeStore } from '@/stores/theme'
 import type { UnmappedHostProcess } from '@/types/domain'
 
 const router = useRouter()
 const opsStore = useOpsStore()
+const { isLooseleaf } = useThemeStore()
 
 const processes = computed(() => opsStore.unmappedHostProcesses.value)
 
@@ -63,7 +65,12 @@ function goToHost(proc: UnmappedHostProcess) {
           <div
             v-for="proc in processes"
             :key="proc.id"
-            class="ll-ink-shadow-sm flex flex-col justify-between gap-2 rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface px-3 py-2.5 transition-colors hover:bg-surface-hover/70"
+            class="flex flex-col justify-between gap-2 px-3 py-2.5 transition-colors"
+            :class="
+              isLooseleaf
+                ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-surface hover:bg-surface-hover/70'
+                : 'rounded-lg border border-border bg-card hover:border-[var(--ds-gray-alpha-600)]'
+            "
           >
             <div class="flex flex-col gap-1.5">
               <div class="flex flex-wrap items-center justify-between gap-1.5">

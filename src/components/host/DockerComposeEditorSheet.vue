@@ -235,7 +235,7 @@ function submitSave() {
           :readonly="!composeFile.editable"
           spellcheck="false"
           aria-label="docker-compose.yml 配置内容"
-          class="min-h-[340px] w-full flex-1 resize-y rounded-md border border-border bg-paper px-3 py-2.5 font-mono-num text-[12px] leading-[1.55] text-ink focus:border-[var(--ll-marker)] focus:outline-none focus:ring-2 focus:ring-[var(--ll-marker-soft)]"
+          class="min-h-[340px] w-full flex-1 resize-y rounded-[6px] border border-border bg-card px-3 py-2.5 font-mono-num text-[12px] leading-[1.55] text-ink focus:border-[var(--ds-gray-alpha-600)] focus:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)] focus:outline-none"
         />
       </div>
 

@@ -33,7 +33,7 @@ export default definePlugin({
   order: 90,
   icon: Boxes,
   iconTileClass:
-    'bg-purple-50 text-purple-600 border-purple-200/80 dark:bg-purple-950/60 dark:text-purple-400 dark:border-purple-800/60',
+    'border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] text-[var(--ds-purple-900)]',
   tags: ['宝塔', '面板桥接', 'Node/Go/Python', '备份'],
   prerequisites: ['需在目标主机宝塔面板开启 API 接口并将主控 IP 加入白名单，随后在单机页签或主机设置中绑定'],
   contributes: {

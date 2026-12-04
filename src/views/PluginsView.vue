@@ -49,7 +49,7 @@ import type {
   KernelInfoResponse,
   PluginId,
   PluginScope,
-  ThemePreset,
+  ThemeSkin,
 } from '@/types/domain'
 
 type PluginsPageTab = 'plugins' | 'settings' | 'audit'
@@ -153,7 +153,7 @@ const editingPluginId = ref<PluginId | null>(null)
 const editingPluginName = ref<string>('')
 
 const THEME_SWATCHES: Array<{
-  id: ThemePreset | 'looseleaf'
+  id: ThemeSkin
   name: string
   subtitle: string
   railBg: string
@@ -161,36 +161,29 @@ const THEME_SWATCHES: Array<{
   accent: string
   cardBg: string
   railBorder: string
+  mutedBar: string
 }> = [
   {
-    id: 'console',
-    name: '深岩侧栏',
-    subtitle: '深色导航栏 · 钴蓝高亮',
-    railBg: '#0f172a',
-    canvasBg: '#eef2f7',
-    accent: '#2563eb',
+    id: 'geist',
+    name: 'Geist 极简',
+    subtitle: '纯净单色 · Vercel Geist 设计系统',
+    railBg: '#fafafa',
+    canvasBg: '#fafafa',
+    accent: '#171717',
     cardBg: '#ffffff',
-    railBorder: '#1e293b',
-  },
-  {
-    id: 'teal',
-    name: '青绿科技',
-    subtitle: '明亮导航栏 · 青绿强调',
-    railBg: '#ffffff',
-    canvasBg: '#f0f5f4',
-    accent: '#0d9488',
-    cardBg: '#ffffff',
-    railBorder: '#d5e3e0',
+    railBorder: '#eaeaea',
+    mutedBar: '#d4d4d4',
   },
   {
     id: 'looseleaf',
     name: '纸墨手绘',
-    subtitle: '活页纸面 · 暖色墨线',
+    subtitle: '活页纸面 · 暖色墨线外观插件',
     railBg: '#f5f0e6',
     canvasBg: '#faf7f0',
     accent: '#c4622d',
     cardBg: '#fffdf8',
     railBorder: '#d6ccb8',
+    mutedBar: '#c8bc9e',
   },
 ]
 
@@ -624,11 +617,11 @@ function goHostAudit(hostId: string) {
             <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="按启用状态筛选">
               <button
                 type="button"
-                class="h-7 cursor-pointer rounded-md border px-2.5 text-xs font-medium transition-colors"
+                class="h-7 cursor-pointer rounded-[6px] border px-2.5 text-xs font-medium transition-colors"
                 :class="
                   statusFilter === 'all'
                     ? 'border-primary bg-primary text-primary-foreground'
-                    : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
+                    : 'border-border bg-card text-muted-foreground hover:border-[var(--ds-gray-alpha-600)] hover:text-foreground'
                 "
                 @click="statusFilter = 'all'"
               >
@@ -637,11 +630,11 @@ function goHostAudit(hostId: string) {
               </button>
               <button
                 type="button"
-                class="h-7 cursor-pointer rounded-md border px-2.5 text-xs font-medium transition-colors"
+                class="h-7 cursor-pointer rounded-[6px] border px-2.5 text-xs font-medium transition-colors"
                 :class="
                   statusFilter === 'enabled'
-                    ? 'border-[var(--ll-ok-border)] bg-status-ok-bg font-semibold text-status-ok'
-                    : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
+                    ? 'border-[var(--ll-ok-border)] bg-status-ok-bg font-medium text-status-ok'
+                    : 'border-border bg-card text-muted-foreground hover:border-[var(--ds-gray-alpha-600)] hover:text-foreground'
                 "
                 @click="statusFilter = 'enabled'"
               >
@@ -650,11 +643,11 @@ function goHostAudit(hostId: string) {
               </button>
               <button
                 type="button"
-                class="h-7 cursor-pointer rounded-md border px-2.5 text-xs font-medium transition-colors"
+                class="h-7 cursor-pointer rounded-[6px] border px-2.5 text-xs font-medium transition-colors"
                 :class="
                   statusFilter === 'disabled'
-                    ? 'border-[var(--ll-marker-border)] bg-[var(--ll-marker)]/12 font-semibold text-[var(--ll-marker)]'
-                    : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
+                    ? 'border-foreground bg-[var(--ds-gray-100)] font-medium text-foreground'
+                    : 'border-border bg-card text-muted-foreground hover:border-[var(--ds-gray-alpha-600)] hover:text-foreground'
                 "
                 @click="statusFilter = 'disabled'"
               >
@@ -694,8 +687,8 @@ function goHostAudit(hostId: string) {
                 class="h-6 cursor-pointer rounded-full border px-2.5 text-[11px] font-medium transition-colors"
                 :class="
                   categoryFilter === 'all'
-                    ? 'border-[var(--ll-marker)] bg-[var(--ll-marker)]/12 text-[var(--ll-marker)]'
-                    : 'border-border bg-card text-ink-muted hover:border-[var(--ll-border-strong)] hover:text-ink'
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border bg-card text-ink-muted hover:border-[var(--ds-gray-alpha-600)] hover:text-ink'
                 "
                 @click="categoryFilter = 'all'"
               >
@@ -708,13 +701,13 @@ function goHostAudit(hostId: string) {
                 class="h-6 cursor-pointer rounded-full border px-2.5 text-[11px] font-medium transition-colors"
                 :class="
                   categoryFilter === cat.id
-                    ? 'border-[var(--ll-marker)] bg-[var(--ll-marker)]/12 text-[var(--ll-marker)]'
-                    : 'border-border bg-card text-ink-muted hover:border-[var(--ll-border-strong)] hover:text-ink'
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border bg-card text-ink-muted hover:border-[var(--ds-gray-alpha-600)] hover:text-ink'
                 "
                 @click="categoryFilter = cat.id"
               >
                 <span>{{ cat.label }}</span>
-                <span class="font-mono-num ml-1 opacity-70">{{ cat.count }}</span>
+                <span class="font-mono-num ml-1 opacity-75">{{ cat.count }}</span>
               </button>
             </div>
 
@@ -765,7 +758,7 @@ function goHostAudit(hostId: string) {
               <div class="flex flex-wrap items-baseline gap-2">
                 <h2
                   :id="`plugin-group-${group.id}`"
-                  class="font-hand text-[14.5px] font-semibold text-ink"
+                  class="font-hand text-[14.5px] font-semibold tracking-tight text-ink"
                 >
                   {{ group.title }}
                 </h2>
@@ -969,23 +962,23 @@ function goHostAudit(hostId: string) {
 
       <!-- ==================== Tab 2: 系统设置 ==================== -->
       <TabsContent value="settings" class="space-y-5">
-        <!-- 外观主题（3 张可视化主题色卡，原样保留） -->
+        <!-- 外观主题（Geist 默认极简 & 纸墨手绘外观插件） -->
         <section aria-labelledby="theme-heading" class="space-y-2.5">
-          <h2 id="theme-heading" class="font-hand text-[15px] font-semibold text-ink">
+          <h2 id="theme-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">
             外观主题
           </h2>
 
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
               v-for="swatch in THEME_SWATCHES"
               :key="swatch.id"
               type="button"
               :aria-pressed="activeThemeChoice === swatch.id"
-              class="group flex cursor-pointer items-center gap-3 rounded-lg border bg-card p-3 text-left transition-all"
+              class="group flex cursor-pointer items-center gap-3 rounded-lg border bg-card p-3 text-left transition-[border-color,background-color] duration-150"
               :class="
                 activeThemeChoice === swatch.id
-                  ? 'border-[var(--ll-marker)] ring-2 ring-[var(--ll-marker)]/20 shadow-[var(--ll-shadow)]'
-                  : 'border-border shadow-[var(--ll-shadow-sm)] hover:-translate-y-[1px] hover:border-[var(--ll-border-strong)] hover:shadow-[var(--ll-shadow-hover)]'
+                  ? 'border-foreground ring-1 ring-foreground/15 shadow-[var(--ds-shadow-small)]'
+                  : 'border-border hover:border-[var(--ds-gray-alpha-600)]'
               "
               @click="themeStore.selectTheme(swatch.id)"
             >
@@ -1005,9 +998,9 @@ function goHostAudit(hostId: string) {
                     borderColor: swatch.railBorder,
                   }"
                 >
-                  <span class="h-1.5 w-1.5 rounded-sm" :style="{ backgroundColor: swatch.accent }" />
-                  <span class="h-1 w-full rounded-full opacity-55" :style="{ backgroundColor: swatch.accent }" />
-                  <span class="h-1 w-2/3 rounded-full bg-slate-400/40" />
+                  <span class="h-1.5 w-1.5 rounded-[2px]" :style="{ backgroundColor: swatch.accent }" />
+                  <span class="h-1 w-full rounded-full opacity-70" :style="{ backgroundColor: swatch.accent }" />
+                  <span class="h-1 w-2/3 rounded-full" :style="{ backgroundColor: swatch.mutedBar }" />
                 </div>
                 <div class="flex flex-1 flex-col gap-1 p-1.5">
                   <div
@@ -1029,13 +1022,14 @@ function goHostAudit(hostId: string) {
 
               <div class="min-w-0 flex-1">
                 <div class="flex items-center justify-between gap-1.5">
-                  <span class="text-[13.5px] font-semibold text-ink">
+                  <span class="text-[13.5px] font-semibold tracking-tight text-ink">
                     {{ swatch.name }}
                   </span>
                   <span
                     v-if="activeThemeChoice === swatch.id"
-                    class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-white"
-                    :style="{ backgroundColor: swatch.accent }"
+                    class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
+                    :class="swatch.id === 'geist' ? 'bg-primary text-primary-foreground' : 'text-white'"
+                    :style="swatch.id === 'geist' ? undefined : { backgroundColor: swatch.accent }"
                   >
                     <Check class="h-2.5 w-2.5" />
                   </span>
@@ -1050,7 +1044,7 @@ function goHostAudit(hostId: string) {
 
         <!-- 系统核心组件（原生核心，不可卸载，原样保留 + #claude 锚点） -->
         <section id="claude" aria-labelledby="core-components-heading" class="scroll-mt-16 space-y-2.5">
-          <h2 id="core-components-heading" class="font-hand text-[15px] font-semibold text-ink">
+          <h2 id="core-components-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">
             系统核心组件
           </h2>
 
@@ -1064,7 +1058,7 @@ function goHostAudit(hostId: string) {
               <div class="flex items-start justify-between gap-3">
                 <div class="flex min-w-0 flex-1 items-start gap-2.5">
                   <span
-                    class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-violet-50 text-violet-600 border-violet-200/80 dark:bg-violet-950/60 dark:text-violet-400 dark:border-violet-800/60"
+                    class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] text-[var(--ds-purple-900)]"
                     aria-hidden="true"
                   >
                     <Sparkles class="h-4 w-4" />
@@ -1133,7 +1127,7 @@ function goHostAudit(hostId: string) {
 
         <!-- 主控内核运行信息 & SSH 公钥 & 恢复默认插件配置 -->
         <section aria-labelledby="kernel-runtime-heading" class="space-y-2.5">
-          <h2 id="kernel-runtime-heading" class="font-hand text-[15px] font-semibold text-ink">
+          <h2 id="kernel-runtime-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">
             主控内核与维护
           </h2>
 
@@ -1281,7 +1275,7 @@ function goHostAudit(hostId: string) {
         <section aria-labelledby="audit-heading" class="space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <h2 id="audit-heading" class="font-hand text-[15px] font-semibold text-ink">
+              <h2 id="audit-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">
                 操作记录
               </h2>
               <Badge variant="secondary" size="xs" mono>

@@ -983,10 +983,10 @@ function requestComposeAction(
                     class="font-mono-num inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium leading-none"
                     :class="
                       card.kind === 'compose'
-                        ? 'border-blue-200/90 bg-blue-50 text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/55 dark:text-blue-300'
+                        ? 'border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] text-[var(--ds-blue-900)]'
                         : card.kind === 'pool'
-                          ? 'border-cyan-200/90 bg-cyan-50 text-cyan-700 dark:border-cyan-800/70 dark:bg-cyan-950/55 dark:text-cyan-300'
-                          : 'border-indigo-200/90 bg-indigo-50 text-indigo-700 dark:border-indigo-800/70 dark:bg-indigo-950/55 dark:text-indigo-300'
+                          ? 'border-[var(--ds-teal-400)] bg-[var(--ds-teal-100)] text-[var(--ds-teal-900)]'
+                          : 'border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] text-[var(--ds-purple-900)]'
                     "
                   >
                     <FolderKanban v-if="card.kind === 'compose'" class="h-2.5 w-2.5 shrink-0" />
@@ -1019,7 +1019,7 @@ function requestComposeAction(
                 <span
                   v-for="p in card.ports.slice(0, 3)"
                   :key="p"
-                  class="font-mono-num rounded border border-sky-200/90 bg-sky-50 px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/55 dark:text-sky-300"
+                  class="font-mono-num rounded border border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[var(--ds-blue-900)]"
                 >
                   {{ p }}
                 </span>

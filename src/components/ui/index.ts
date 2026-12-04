@@ -9,6 +9,7 @@ export { default as TabsList } from './TabsList.vue'
 export { default as TabsTrigger } from './TabsTrigger.vue'
 export { default as TabsContent } from './TabsContent.vue'
 export { default as Dialog } from './Dialog.vue'
+export { default as Select } from './Select.vue'
 export { default as Sheet } from './Sheet.vue'
 export { default as Tooltip } from './Tooltip.vue'
 
@@ -23,6 +24,9 @@ export type {
   DialogSize,
   DialogTone,
   InputProps,
+  SelectOption,
+  SelectProps,
+  SelectSize,
   SheetProps,
   SheetSide,
   SheetSize,

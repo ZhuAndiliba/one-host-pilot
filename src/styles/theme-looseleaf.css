@@ -1,7 +1,7 @@
 /* ==========================================================================
    Built-in Theme Plugin: Looseleaf Paper & Ink
    Strictly scoped to html[data-skin='looseleaf'] so zero styles leak into
-   the default shadcn/ui kernel theme when disabled.
+   the default Vercel Geist kernel theme when disabled.
    Three Visual Planes:
      1. Paper Surface (Warm looseleaf dot-grid + subtle organic fiber grain)
      2. Seeded SVG Ink (Expressive deterministic hand-drawn double-pass strokes)
@@ -25,7 +25,7 @@ html[data-skin='looseleaf'] {
     'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --ll-font-hand: 'Shantell Sans', 'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi',
     'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', cursive, sans-serif;
-  --ll-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+  --ll-font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     'Liberation Mono', monospace;
 
   /* Plane 1: Warm Cream Looseleaf Paper & Crisp Card Stock */
@@ -93,7 +93,7 @@ html[data-skin='looseleaf'] {
   --ll-shadow-hover: 3px 3px 0 rgba(28, 25, 21, 0.88);
   --ll-shadow-sheet: 4px 4px 0 rgba(28, 25, 21, 0.84);
 
-  /* shadcn-vue Semantic Variable Mapping */
+  /* Semantic Variable Mapping */
   --background: var(--ll-paper);
   --foreground: var(--ll-ink);
   --card: var(--ll-surface);
@@ -196,7 +196,7 @@ html.dark[data-skin='looseleaf'] {
   --ll-shadow-hover: 3.5px 3.5px 0 rgba(5, 7, 10, 0.96);
   --ll-shadow-sheet: 5px 5px 0 rgba(5, 7, 10, 0.95);
 
-  /* shadcn-vue Semantic Overrides */
+  /* Semantic Overrides */
   --background: var(--ll-paper);
   --foreground: var(--ll-ink);
   --card: var(--ll-surface);

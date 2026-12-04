@@ -9,9 +9,7 @@
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
-export type ThemeSkin = 'shadcn' | 'looseleaf'
-
-export type ThemePreset = 'console' | 'teal'
+export type ThemeSkin = 'geist' | 'looseleaf'
 
 export type BuiltinPluginId =
   | 'monitoring'

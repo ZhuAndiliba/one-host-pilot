@@ -10,7 +10,7 @@ import {
   Server,
 } from 'lucide-vue-next'
 import { InkCard } from '@/components/looseleaf'
-import { Badge, Button, Input, Sheet } from '@/components/ui'
+import { Badge, Button, Input, Select, Sheet } from '@/components/ui'
 import ServiceAppCard from '@/components/services/ServiceAppCard.vue'
 import ServiceDetailPanel from '@/components/services/ServiceDetailPanel.vue'
 import UnmappedProcessesSection from '@/components/services/UnmappedProcessesSection.vue'
@@ -36,6 +36,25 @@ const searchQuery = ref('')
 const hostFilter = ref<string>('all')
 const runtimeFilter = ref<'all' | ServiceRuntimeCategory>('all')
 const statusFilter = ref<'all' | 'attention' | 'healthy'>('all')
+
+const hostFilterOptions = computed(() => [
+  { value: 'all', label: `全部主机 (${allServers.value.length})` },
+  ...allServers.value.map((srv) => ({ value: srv.id, label: srv.name })),
+])
+
+const runtimeFilterOptions = [
+  { value: 'all', label: '全部类型' },
+  { value: 'compose', label: 'Compose' },
+  { value: 'standalone_pool', label: '独立与工作池' },
+  { value: 'bt', label: '宝塔' },
+  { value: 'systemd', label: 'systemd' },
+] as const
+
+const statusFilterOptions = [
+  { value: 'all', label: '全部状态' },
+  { value: 'attention', label: '仅需关注' },
+  { value: 'healthy', label: '健康' },
+] as const
 
 const hasActiveFilters = computed(
   () =>
@@ -266,9 +285,9 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
 <template>
   <div class="mx-auto flex w-full max-w-[1440px] flex-col gap-3">
     <!-- 紧凑单行页头 -->
-    <header class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border-subtle)] pb-2.5">
+    <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <Layers class="h-4 w-4 shrink-0 text-marker" />
+        <Layers class="h-4 w-4 shrink-0 text-foreground" />
         <h1 class="font-hand text-[17px] font-semibold tracking-tight text-ink">服务总览</h1>
         <span class="font-mono-num text-xs text-ink-muted">
           {{ stats.totalServices }} 项服务 · {{ stats.totalInstances }} 实例 · {{ stats.totalHosts }} 台主机
@@ -309,39 +328,32 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5">
-        <select
+        <Select
           v-if="allServers.length > 1"
           v-model="hostFilter"
+          :options="hostFilterOptions"
           aria-label="按宿主机筛选"
-          class="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-ring focus:outline-none"
-        >
-          <option value="all">全部主机 ({{ allServers.length }})</option>
-          <option v-for="srv in allServers" :key="srv.id" :value="srv.id">
-            {{ srv.name }}
-          </option>
-        </select>
+          size="sm"
+          class="min-w-[140px]"
+        />
 
-        <select
-          v-model="runtimeFilter"
+        <Select
+          :model-value="runtimeFilter"
+          :options="runtimeFilterOptions"
           aria-label="按运行时类型筛选"
-          class="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-ring focus:outline-none"
-        >
-          <option value="all">全部类型</option>
-          <option value="compose">Compose</option>
-          <option value="standalone_pool">独立与工作池</option>
-          <option value="bt">宝塔</option>
-          <option value="systemd">systemd</option>
-        </select>
+          size="sm"
+          class="min-w-[132px]"
+          @update:model-value="(v) => (runtimeFilter = v as 'all' | ServiceRuntimeCategory)"
+        />
 
-        <select
-          v-model="statusFilter"
+        <Select
+          :model-value="statusFilter"
+          :options="statusFilterOptions"
           aria-label="按运行状态筛选"
-          class="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-ring focus:outline-none"
-        >
-          <option value="all">全部状态</option>
-          <option value="attention">仅需关注</option>
-          <option value="healthy">健康</option>
-        </select>
+          size="sm"
+          class="min-w-[116px]"
+          @update:model-value="(v) => (statusFilter = v as 'all' | 'attention' | 'healthy')"
+        />
 
         <Button
           v-if="hasActiveFilters"
@@ -392,7 +404,7 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
         class="space-y-2.5"
       >
         <!-- 宿主机锚定分段头 -->
-        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 shadow-[var(--ll-shadow-sm)]">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
           <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs">
             <span
               class="h-2 w-2 shrink-0 rounded-full"
@@ -400,7 +412,7 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
               :title="section.probeStatus"
             />
             <Server class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-            <h2 class="font-hand text-[14.5px] font-semibold text-ink">{{ section.name }}</h2>
+            <h2 class="font-hand text-[14.5px] font-semibold tracking-tight text-ink">{{ section.name }}</h2>
             <span v-if="section.ip" class="font-mono-num text-[11px] text-ink-muted">
               {{ section.ip }}
             </span>

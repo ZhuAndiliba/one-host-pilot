@@ -16,8 +16,8 @@ export default defineConfig({
   ],
 
   head: [
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/one-host-pilot/logo.svg' }],
-    ['meta', { name: 'theme-color', content: '#2563eb' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/one-host-pilot/favicon.svg' }],
+    ['meta', { name: 'theme-color', content: '#000000' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:title', content: 'OH Pilot · One-Host Pilot' }],
     [
@@ -30,7 +30,7 @@ export default defineConfig({
   ],
 
   themeConfig: {
-    logo: '/logo.svg',
+    logo: { light: '/logo-light.svg', dark: '/logo-dark.svg', alt: 'OH Pilot' },
     siteTitle: 'OH Pilot',
 
     nav: [

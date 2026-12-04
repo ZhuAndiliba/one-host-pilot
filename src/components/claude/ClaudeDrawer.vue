@@ -936,7 +936,7 @@ function toolCategoryBadge(cat: ClaudeToolCallRecord['category']): { label: stri
   if (cat === 'write') {
     return {
       label: '写操作',
-      cls: 'border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-300',
+      cls: 'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]',
     }
   }
   return {
@@ -1249,14 +1249,14 @@ onBeforeUnmount(() => {
                 isDraggingFloat || isResizingFloat ? 'select-none' : '',
                 isLooseleaf
                   ? 'border-[1.5px] border-[var(--ll-border-strong)] bg-paper text-ink shadow-[4px_4px_0_rgba(28,25,21,0.22)]'
-                  : 'border border-border/90 bg-card text-foreground shadow-[0_24px_60px_-15px_rgba(0,0,0,0.45)] ring-1 ring-black/5 dark:ring-white/10',
+                  : 'border border-border bg-card text-foreground shadow-[var(--ds-shadow-modal)]',
               ]
             : [
                 'inset-y-0 right-0 h-dvh',
                 isDockedLayout ? 'w-[440px]' : 'w-[500px] max-w-[95vw]',
                 isLooseleaf
                   ? 'border-l-[1.5px] border-[var(--ll-border-strong)] bg-paper text-ink shadow-[-4px_0_0_rgba(28,25,21,0.16)]'
-                  : 'border-l border-border bg-card text-foreground shadow-2xl',
+                  : 'border-l border-border bg-card text-foreground shadow-[var(--ds-shadow-modal)]',
               ],
         ]"
       >
@@ -1297,9 +1297,9 @@ onBeforeUnmount(() => {
                 </h2>
                 <span
                   v-if="claudeStore.isResponding.value"
-                  class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300"
+                  class="inline-flex items-center gap-1 rounded-full border border-[var(--ds-green-400)] bg-[var(--ds-green-100)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ds-green-900)]"
                 >
-                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--ds-green-700)]" />
                   <span>运行中</span>
                 </span>
                 <Badge
@@ -1453,7 +1453,7 @@ onBeforeUnmount(() => {
               />
               <span
                 v-if="activeHostPolicy?.permissionTier === 'full_access'"
-                class="inline-flex items-center rounded border border-violet-500/45 bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300"
+                class="inline-flex items-center rounded border border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ds-purple-900)]"
               >
                 全授权常开
               </span>
@@ -1516,8 +1516,8 @@ onBeforeUnmount(() => {
                 class="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55"
                 :class="
                   globalKillSwitchOn
-                    ? 'border-rose-500/80 bg-rose-600 text-white shadow-xs hover:bg-rose-700 dark:border-rose-400/70 dark:bg-rose-600 dark:hover:bg-rose-500'
-                    : 'border-border bg-card text-ink-muted hover:border-amber-500/60 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300'
+                    ? 'border-[var(--ds-red-700)] bg-[var(--ds-red-700)] text-white hover:bg-[var(--ds-red-800)]'
+                    : 'border-border bg-card text-ink-muted hover:border-[var(--ds-amber-400)] hover:bg-[var(--ds-amber-100)] hover:text-[var(--ds-amber-900)]'
                 "
                 @click="claudeStore.toggleGlobalWriteKillSwitch()"
               >
@@ -1557,9 +1557,9 @@ onBeforeUnmount(() => {
           <div
             v-if="globalKillSwitchOn"
             role="status"
-            class="mt-1.5 flex items-center gap-1.5 rounded border border-rose-500/50 bg-rose-500/12 px-2 py-1 text-[11px] font-medium text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-200"
+            class="mt-1.5 flex items-center gap-1.5 rounded border border-[var(--ds-red-400)] bg-[var(--ds-red-100)] px-2 py-1 text-[11px] font-medium text-[var(--ds-red-900)]"
           >
-            <ShieldBan class="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+            <ShieldBan class="h-3.5 w-3.5 shrink-0 text-[var(--ds-red-700)]" />
             <span class="leading-snug">
               全局 AI 写权限已急停：当前仅允许只读排查，所有写操作与临时调试均会被拦截
             </span>
@@ -2143,11 +2143,11 @@ onBeforeUnmount(() => {
                             v-if="getToolDiff(tc, findApprovalForTool(tc))"
                             class="font-mono-num text-[10.5px]"
                           >
-                            <span class="text-emerald-600 dark:text-emerald-400">
+                            <span class="text-[var(--ds-green-900)]">
                               +{{ getToolDiff(tc, findApprovalForTool(tc))!.added }}
                             </span>
                             <span class="mx-1 text-ink-faint">/</span>
-                            <span class="text-rose-600 dark:text-rose-400">
+                            <span class="text-[var(--ds-red-900)]">
                               -{{ getToolDiff(tc, findApprovalForTool(tc))!.removed }}
                             </span>
                           </span>
@@ -2156,7 +2156,7 @@ onBeforeUnmount(() => {
                         <!-- Red / Green Unified Line Diff -->
                         <div
                           v-if="getToolDiff(tc, findApprovalForTool(tc))"
-                          class="max-h-56 overflow-auto rounded border border-border bg-[#0d1117] font-mono-num text-[11px] leading-[1.45] text-slate-200"
+                          class="max-h-56 overflow-auto rounded-md border border-white/12 bg-[#0a0a0a] font-mono-num text-[11px] leading-[1.45] text-[#ededed]"
                         >
                           <div
                             v-for="(line, dIdx) in getToolDiff(tc, findApprovalForTool(tc))!.lines"
@@ -2164,10 +2164,10 @@ onBeforeUnmount(() => {
                             class="flex px-2 whitespace-pre"
                             :class="
                               line.type === 'add'
-                                ? 'bg-emerald-500/20 text-emerald-200'
+                                ? 'bg-[#46a758]/20 text-[#62c073]'
                                 : line.type === 'del'
-                                  ? 'bg-rose-500/20 text-rose-200'
-                                  : 'text-slate-400'
+                                  ? 'bg-[#e5484d]/20 text-[#ff6166]'
+                                  : 'text-[#a1a1a1]'
                             "
                           >
                             <span class="w-8 shrink-0 select-none pr-2 text-right opacity-55">
@@ -2258,7 +2258,7 @@ onBeforeUnmount(() => {
 
                         <pre
                           v-if="tc.output"
-                          class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded border border-border/80 bg-[#0d1117] p-2 font-mono-num text-[11px] leading-snug text-slate-200"
+                          class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-md border border-white/12 bg-[#0a0a0a] p-2 font-mono-num text-[11px] leading-snug text-[#ededed]"
                         >{{ tc.output }}</pre>
                         <p v-else class="text-[11px] text-ink-faint">（暂无文本输出）</p>
 
@@ -2335,16 +2335,16 @@ onBeforeUnmount(() => {
 
                       <div
                         v-else-if="block.type === 'code'"
-                        class="overflow-hidden rounded-md border border-slate-700/80 bg-[#0d1117] text-slate-200"
+                        class="overflow-hidden rounded-md border border-white/12 bg-[#0a0a0a] text-[#ededed]"
                       >
-                        <div class="flex items-center justify-between border-b border-slate-800 bg-[#161b22] px-2.5 py-1 text-[10px] text-slate-400">
+                        <div class="flex items-center justify-between border-b border-white/12 bg-[#141414] px-2.5 py-1 text-[10px] text-[#a1a1a1]">
                           <span class="font-mono-num">{{ block.lang }}</span>
                           <button
                             type="button"
-                            class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] hover:bg-slate-800 hover:text-white"
+                            class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors hover:bg-white/10 hover:text-[#ededed]"
                             @click="copyCodeBlock(block.rawCode ?? '', `${seg.key}:${idx}`)"
                           >
-                            <Check v-if="copiedCodeKey === `${seg.key}:${idx}`" class="h-3 w-3 text-emerald-400" />
+                            <Check v-if="copiedCodeKey === `${seg.key}:${idx}`" class="h-3 w-3 text-[#62c073]" />
                             <Copy v-else class="h-3 w-3" />
                             <span>{{ copiedCodeKey === `${seg.key}:${idx}` ? '已复制' : '复制' }}</span>
                           </button>
@@ -2517,13 +2517,11 @@ onBeforeUnmount(() => {
                 :title="`${activeThinkingMeta.label}思考：${activeThinkingMeta.hint}`"
                 class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-50"
                 :class="
-                  effectiveThinking === 'max'
-                    ? 'border-fuchsia-400/60 bg-gradient-to-r from-blue-500/15 via-violet-500/18 to-fuchsia-500/18 text-violet-700 hover:border-fuchsia-400 dark:text-violet-200'
-                    : effectiveThinking === 'high'
-                      ? 'border-violet-400/60 bg-violet-500/12 text-violet-700 hover:border-violet-400 dark:text-violet-300'
-                      : effectiveThinking === 'medium' || effectiveThinking === 'low'
-                        ? 'border-blue-400/50 bg-blue-500/10 text-blue-700 hover:border-blue-400 dark:text-blue-300'
-                        : 'border-border bg-card text-ink-muted hover:text-ink'
+                  effectiveThinking === 'max' || effectiveThinking === 'high'
+                    ? 'border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] text-[var(--ds-blue-900)] hover:border-[var(--ds-blue-700)]'
+                    : effectiveThinking === 'medium' || effectiveThinking === 'low'
+                      ? 'border-[var(--ds-gray-alpha-500)] bg-[var(--ds-gray-100)] text-foreground hover:border-[var(--ds-gray-alpha-600)]'
+                      : 'border-border bg-card text-ink-muted hover:text-ink'
                 "
                 @click="showThinkingPopover = !showThinkingPopover"
               >
@@ -2547,7 +2545,7 @@ onBeforeUnmount(() => {
             >
               <div
                 v-if="showThinkingPopover"
-                class="absolute inset-x-0 bottom-full z-20 mb-2 rounded-xl shadow-2xl"
+                class="absolute inset-x-0 bottom-full z-20 mb-2 rounded-xl shadow-[var(--ds-shadow-menu)]"
               >
                 <ThinkingEffortSlider
                   :model-value="effectiveThinking"

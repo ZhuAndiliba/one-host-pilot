@@ -24,6 +24,7 @@ import {
 } from 'lucide-vue-next'
 import { InkBadge, InkDivider } from '@/components/looseleaf'
 import { Badge, Button, Sheet } from '@/components/ui'
+import OhpLogo from '@/components/brand/OhpLogo.vue'
 import KernelConfirmDialog from '@/components/kernel/KernelConfirmDialog.vue'
 import ClaudeDrawer from '@/components/claude/ClaudeDrawer.vue'
 import ClaudeLiveTerminalPip from '@/components/claude/ClaudeLiveTerminalPip.vue'
@@ -34,7 +35,7 @@ import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
 import { formatClockOnly, formatFullLocalTime } from '@/components/host/hostFormat'
-import type { ThemeMode, ThemePreset } from '@/types/domain'
+import type { ThemeMode, ThemeSkin } from '@/types/domain'
 
 const route = useRoute()
 const router = useRouter()
@@ -134,15 +135,13 @@ const themeOptions: { mode: ThemeMode; label: string; icon: typeof Sun }[] = [
   { mode: 'system', label: '跟随', icon: Monitor },
 ]
 
-const presetOptions: {
-  id: ThemePreset | 'looseleaf'
+const skinOptions: {
+  id: ThemeSkin
   label: string
   shortLabel: string
-  swatch: string
 }[] = [
-  { id: 'console', label: '深岩侧栏', shortLabel: '深岩', swatch: '#2563eb' },
-  { id: 'teal', label: '青绿科技', shortLabel: '青绿', swatch: '#0d9488' },
-  { id: 'looseleaf', label: '纸墨手绘', shortLabel: '纸墨', swatch: '#c4622d' },
+  { id: 'geist', label: 'Geist 默认', shortLabel: 'Geist' },
+  { id: 'looseleaf', label: '纸墨手绘', shortLabel: '纸墨' },
 ]
 
 // Close mobile drawer when route changes
@@ -248,14 +247,14 @@ function handleLogout() {
 function sidebarBadgeStyle(item: NavItem) {
   if (item.badgeVariant === 'danger') {
     return {
-      backgroundColor: 'rgba(239, 68, 68, 0.2)',
-      color: '#fca5a5',
+      backgroundColor: 'var(--ll-danger-bg)',
+      color: 'var(--ll-danger)',
     }
   }
   if (item.badgeVariant === 'warn') {
     return {
-      backgroundColor: 'rgba(245, 158, 11, 0.2)',
-      color: '#fcd34d',
+      backgroundColor: 'var(--ll-warn-bg)',
+      color: 'var(--ll-warn)',
     }
   }
   return {
@@ -285,15 +284,7 @@ function sidebarBadgeStyle(item: NavItem) {
           class="group flex cursor-pointer items-center gap-2.5 text-left"
           @click="goHome"
         >
-          <span
-            :class="
-              isLooseleaf
-                ? 'font-mono-num ll-ink-shadow-sm flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--ll-border-strong)] bg-[var(--ll-marker)] text-[11px] font-semibold tracking-tight text-[var(--ll-marker-fg)] transition-transform group-hover:-translate-y-0.5'
-                : 'font-mono-num flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--ll-marker)] text-[11px] font-bold tracking-tight text-white shadow-sm'
-            "
-          >
-            OH
-          </span>
+          <OhpLogo size="sm" interactive />
           <div class="leading-tight">
             <div
               class="font-hand text-[15px] font-semibold tracking-tight"
@@ -332,17 +323,9 @@ function sidebarBadgeStyle(item: NavItem) {
                     ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
                     : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover/85 hover:text-ink',
                 ]
-              : 'ohp-sidebar-nav-item rounded-md'
+              : 'ohp-sidebar-nav-item rounded-[6px]'
           "
         >
-          <!-- Active Accent Bar -->
-          <span
-            v-if="!isLooseleaf && activeNavKey === item.key"
-            aria-hidden="true"
-            class="absolute bottom-1.5 left-0 top-1.5 w-[3px] rounded-r-full"
-            :style="{ backgroundColor: 'var(--sb-active-bar)' }"
-          />
-
           <span class="flex min-w-0 items-center gap-2.5">
             <component
               :is="item.icon"
@@ -356,7 +339,7 @@ function sidebarBadgeStyle(item: NavItem) {
               "
               :style="
                 !isLooseleaf && activeNavKey === item.key
-                  ? { color: 'var(--sb-active-bar)' }
+                  ? { color: 'var(--sb-active-fg)' }
                   : undefined
               "
               aria-hidden="true"
@@ -374,7 +357,7 @@ function sidebarBadgeStyle(item: NavItem) {
           </Badge>
           <span
             v-else-if="item.badge"
-            class="font-mono-num shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
+            class="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
             :style="sidebarBadgeStyle(item)"
           >
             {{ item.badge }}
@@ -412,21 +395,25 @@ function sidebarBadgeStyle(item: NavItem) {
             >
               <span
                 class="h-2 w-2 rounded-full"
-                :class="opsStore.dataMode.value === 'live' ? 'bg-emerald-500' : 'bg-red-500'"
+                :class="opsStore.dataMode.value === 'live' ? 'bg-[var(--ll-ok-bar)]' : 'bg-[var(--ll-danger-bar)]'"
               />
               主控 ohpd
             </span>
             <div class="flex items-center gap-1">
               <span
                 class="text-[10.5px] font-medium"
-                :class="opsStore.dataMode.value === 'live' ? 'text-emerald-500' : 'text-red-400'"
+                :class="opsStore.dataMode.value === 'live' ? 'text-status-ok' : 'text-status-danger'"
               >
                 {{ opsStore.dataMode.value === 'live' ? '在线' : '异常' }}
               </span>
               <button
                 type="button"
                 class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded transition-colors"
-                :class="isLooseleaf ? 'text-ink-muted hover:bg-surface-hover hover:text-ink' : ''"
+                :class="
+                  isLooseleaf
+                    ? 'text-ink-muted hover:bg-surface-hover hover:text-ink'
+                    : 'hover:bg-[var(--sb-hover)] hover:text-[var(--sb-fg)]'
+                "
                 :style="isLooseleaf ? undefined : { color: 'var(--sb-muted)' }"
                 :title="
                   opsStore.lastSyncedAt.value
@@ -449,16 +436,16 @@ function sidebarBadgeStyle(item: NavItem) {
             :style="isLooseleaf ? undefined : { color: 'var(--sb-muted)' }"
           >
             <span>在线 {{ opsStore.summaryStats.value.onlineServers }}</span>
-            <span :class="opsStore.summaryStats.value.staleServers > 0 ? 'font-semibold text-amber-400' : ''">
+            <span :class="opsStore.summaryStats.value.staleServers > 0 ? 'font-semibold text-status-warn' : ''">
               旧样本 {{ opsStore.summaryStats.value.staleServers }}
             </span>
-            <span :class="opsStore.summaryStats.value.disconnectedServers > 0 ? 'font-semibold text-red-400' : ''">
+            <span :class="opsStore.summaryStats.value.disconnectedServers > 0 ? 'font-semibold text-status-danger' : ''">
               断联 {{ opsStore.summaryStats.value.disconnectedServers }}
             </span>
           </div>
           <p
             v-if="opsStore.dataMode.value === 'error' && opsStore.apiError.value"
-            class="mt-1 truncate text-[10px] text-red-400"
+            class="mt-1 truncate text-[10px] text-status-danger"
             :title="opsStore.apiError.value"
           >
             {{ opsStore.apiError.value }}
@@ -472,40 +459,28 @@ function sidebarBadgeStyle(item: NavItem) {
           :class="
             isLooseleaf
               ? 'grid grid-cols-3 gap-0.5 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2/85 p-0.5'
-              : 'grid grid-cols-3 gap-0.5 rounded-lg border p-0.5'
-          "
-          :style="
-            isLooseleaf
-              ? undefined
-              : {
-                  backgroundColor: 'var(--sb-card-bg)',
-                  borderColor: 'var(--sb-card-border)',
-                }
+              : 'grid grid-cols-3 gap-0.5 rounded-[6px] border border-border bg-[var(--ds-gray-100)] p-0.5'
           "
         >
           <button
             v-for="opt in themeOptions"
             :key="opt.mode"
             type="button"
-            class="inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md text-[11px] font-medium transition-all"
+            class="inline-flex h-7 cursor-pointer items-center justify-center gap-1 text-[11px] font-medium transition-colors duration-150"
             :class="
               isLooseleaf
-                ? themeStore.mode.value === opt.mode
-                  ? 'll-ink-shadow-sm border border-[var(--ll-border)] bg-surface text-ink'
-                  : 'border border-transparent text-ink-muted hover:text-ink'
-                : ''
-            "
-            :style="
-              isLooseleaf
-                ? undefined
-                : themeStore.mode.value === opt.mode
-                  ? {
-                      backgroundColor: 'var(--sb-active-bg)',
-                      color: 'var(--sb-active-fg)',
-                    }
-                  : {
-                      color: 'var(--sb-muted)',
-                    }
+                ? [
+                    'rounded-md',
+                    themeStore.mode.value === opt.mode
+                      ? 'll-ink-shadow-sm border border-[var(--ll-border)] bg-surface text-ink'
+                      : 'border border-transparent text-ink-muted hover:text-ink',
+                  ]
+                : [
+                    'rounded-[4px]',
+                    themeStore.mode.value === opt.mode
+                      ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
+                      : 'text-muted-foreground hover:text-foreground',
+                  ]
             "
             @click="themeStore.setMode(opt.mode)"
           >
@@ -518,11 +493,11 @@ function sidebarBadgeStyle(item: NavItem) {
         <button
           v-if="authStore.authEnabled.value && authStore.authenticated.value"
           type="button"
-          class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors"
+          class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border px-2 py-1.5 text-[11px] font-medium transition-colors duration-150"
           :class="
             isLooseleaf
               ? 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
-              : 'hover:opacity-90'
+              : 'hover:bg-[var(--sb-hover)] hover:text-[var(--sb-fg)]'
           "
           :style="
             isLooseleaf
@@ -567,20 +542,14 @@ function sidebarBadgeStyle(item: NavItem) {
                     ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
                     : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover hover:text-ink',
                 ]
-              : 'ohp-sidebar-nav-item rounded-md'
+              : 'ohp-sidebar-nav-item rounded-[6px]'
           "
         >
-          <span
-            v-if="!isLooseleaf && activeNavKey === item.key"
-            aria-hidden="true"
-            class="absolute bottom-2 left-0 top-2 w-[3px] rounded-r-full"
-            :style="{ backgroundColor: 'var(--sb-active-bar)' }"
-          />
           <span class="flex min-w-0 items-center gap-2.5">
             <component
               :is="item.icon"
               class="h-4 w-4 shrink-0"
-              :style="!isLooseleaf && activeNavKey === item.key ? { color: 'var(--sb-active-bar)' } : undefined"
+              :style="!isLooseleaf && activeNavKey === item.key ? { color: 'var(--sb-active-fg)' } : undefined"
               aria-hidden="true"
             />
             <span class="font-hand truncate">{{ item.label }}</span>
@@ -595,7 +564,7 @@ function sidebarBadgeStyle(item: NavItem) {
           </Badge>
           <span
             v-else-if="item.badge"
-            class="font-mono-num shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
+            class="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
             :style="sidebarBadgeStyle(item)"
           >
             {{ item.badge }}
@@ -604,45 +573,32 @@ function sidebarBadgeStyle(item: NavItem) {
       </nav>
 
       <div class="mt-6 space-y-2 pt-2">
-        <!-- Mobile Theme Preset Switcher -->
+        <!-- Mobile Theme Skin Switcher (Geist / Looseleaf) -->
         <div
           role="group"
-          aria-label="移动端主题风格切换"
-          class="grid grid-cols-3 gap-1 rounded-lg border p-0.5"
-          :style="
+          aria-label="移动端界面风格切换"
+          :class="
             isLooseleaf
-              ? undefined
-              : {
-                  backgroundColor: 'var(--sb-card-bg)',
-                  borderColor: 'var(--sb-card-border)',
-                }
+              ? 'grid grid-cols-2 gap-0.5 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2/85 p-0.5'
+              : 'grid grid-cols-2 gap-0.5 rounded-[6px] border border-border bg-[var(--ds-gray-100)] p-0.5'
           "
         >
           <button
-            v-for="p in presetOptions"
-            :key="p.id"
+            v-for="s in skinOptions"
+            :key="s.id"
             type="button"
-            class="inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md text-[11px] font-medium transition-all"
-            :style="
-              activeThemeChoice === p.id
-                ? isLooseleaf
-                  ? undefined
-                  : { backgroundColor: 'var(--sb-active-bg)', color: 'var(--sb-active-fg)' }
-                : isLooseleaf
-                  ? undefined
-                  : { color: 'var(--sb-muted)' }
-            "
+            :aria-pressed="activeThemeChoice === s.id"
+            class="inline-flex h-7 cursor-pointer items-center justify-center rounded-[4px] text-[11px] font-medium transition-colors duration-150"
             :class="
-              isLooseleaf
-                ? activeThemeChoice === p.id
-                  ? 'bg-surface text-ink font-semibold'
-                  : 'text-ink-muted'
-                : ''
+              activeThemeChoice === s.id
+                ? isLooseleaf
+                  ? 'bg-surface font-semibold text-ink shadow-[var(--ll-shadow-sm)]'
+                  : 'bg-card font-medium text-foreground shadow-[var(--ds-shadow-small)]'
+                : 'text-muted-foreground hover:text-foreground'
             "
-            @click="themeStore.selectTheme(p.id)"
+            @click="themeStore.selectTheme(s.id)"
           >
-            <span class="h-2 w-2 rounded-full" :style="{ backgroundColor: p.swatch }" />
-            <span>{{ p.shortLabel }}</span>
+            <span>{{ s.shortLabel }}</span>
           </button>
         </div>
 
@@ -650,27 +606,23 @@ function sidebarBadgeStyle(item: NavItem) {
         <div
           role="group"
           aria-label="移动端明暗模式切换"
-          class="grid grid-cols-3 gap-0.5 rounded-lg border p-0.5"
-          :style="
+          :class="
             isLooseleaf
-              ? undefined
-              : {
-                  backgroundColor: 'var(--sb-card-bg)',
-                  borderColor: 'var(--sb-card-border)',
-                }
+              ? 'grid grid-cols-3 gap-0.5 rounded-[var(--ll-radius)] border-[1.5px] border-[var(--ll-border)] bg-paper-2/85 p-0.5'
+              : 'grid grid-cols-3 gap-0.5 rounded-[6px] border border-border bg-[var(--ds-gray-100)] p-0.5'
           "
         >
           <button
             v-for="opt in themeOptions"
             :key="opt.mode"
             type="button"
-            class="inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md text-[11px] font-medium transition-all"
-            :style="
-              isLooseleaf
-                ? undefined
-                : themeStore.mode.value === opt.mode
-                  ? { backgroundColor: 'var(--sb-active-bg)', color: 'var(--sb-active-fg)' }
-                  : { color: 'var(--sb-muted)' }
+            class="inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-[4px] text-[11px] font-medium transition-colors duration-150"
+            :class="
+              themeStore.mode.value === opt.mode
+                ? isLooseleaf
+                  ? 'bg-surface font-semibold text-ink shadow-[var(--ll-shadow-sm)]'
+                  : 'bg-card font-medium text-foreground shadow-[var(--ds-shadow-small)]'
+                : 'text-muted-foreground hover:text-foreground'
             "
             @click="themeStore.setMode(opt.mode)"
           >
@@ -682,7 +634,12 @@ function sidebarBadgeStyle(item: NavItem) {
         <button
           v-if="authStore.authEnabled.value && authStore.authenticated.value"
           type="button"
-          class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium"
+          class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border px-2 py-1.5 text-[11px] font-medium transition-colors duration-150"
+          :class="
+            isLooseleaf
+              ? 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
+              : 'hover:bg-[var(--sb-hover)] hover:text-[var(--sb-fg)]'
+          "
           :style="
             isLooseleaf
               ? undefined
@@ -710,20 +667,39 @@ function sidebarBadgeStyle(item: NavItem) {
         v-if="isDemoMode"
         role="region"
         aria-label="在线互动演示提示"
-        class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-marker-border)] bg-[var(--ll-marker-soft)]/70 px-3 py-1.5 text-[11.5px] text-ink sm:px-4"
+        :class="
+          isLooseleaf
+            ? 'flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-marker-border)] bg-[var(--ll-marker-soft)]/70 px-3 py-1.5 text-[11.5px] text-ink sm:px-4'
+            : 'flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-1.5 text-[11.5px] text-ink sm:px-4'
+        "
       >
-        <div class="flex min-w-0 items-center gap-1.5">
-          <Sparkles class="h-3.5 w-3.5 shrink-0 text-[var(--ll-marker)]" aria-hidden="true" />
-          <span class="truncate font-medium">
+        <div class="flex min-w-0 items-center gap-2">
+          <span
+            v-if="!isLooseleaf"
+            class="font-mono-num inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-primary px-2 text-[10px] font-semibold tracking-wide text-primary-foreground"
+          >
+            <Sparkles class="h-2.5 w-2.5" aria-hidden="true" />
+            <span>DEMO</span>
+          </span>
+          <Sparkles
+            v-else
+            class="h-3.5 w-3.5 shrink-0 text-[var(--ll-marker)]"
+            aria-hidden="true"
+          />
+          <span class="truncate text-ink-2">
             在线互动演示模式 · 全部数据为模拟演示，可自由体验面板、Web SSH 与 Claude AI
           </span>
         </div>
 
-        <div class="flex shrink-0 items-center gap-2">
+        <div class="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             :disabled="resettingDemo"
-            class="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--ll-marker-border)] bg-card px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:border-[var(--ll-marker)] hover:text-[var(--ll-marker)] disabled:opacity-50"
+            :class="
+              isLooseleaf
+                ? 'inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--ll-marker-border)] bg-card px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:border-[var(--ll-marker)] hover:text-[var(--ll-marker)] disabled:opacity-50'
+                : 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-card px-2 text-[11px] font-medium text-foreground shadow-[var(--ds-shadow-small)] transition-colors hover:border-[var(--ds-gray-alpha-600)] hover:bg-[var(--ds-gray-100)] disabled:opacity-50'
+            "
             @click="handleResetDemo"
           >
             <RotateCcw class="h-3 w-3" :class="resettingDemo ? 'animate-spin' : ''" />
@@ -731,7 +707,7 @@ function sidebarBadgeStyle(item: NavItem) {
           </button>
           <a
             href="../"
-            class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-card/80 hover:text-ink"
+            class="inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium text-ink-muted transition-colors hover:bg-[var(--ds-gray-alpha-100)] hover:text-ink"
           >
             <BookOpen class="h-3 w-3" />
             <span>返回文档</span>
@@ -740,7 +716,7 @@ function sidebarBadgeStyle(item: NavItem) {
             href="https://github.com/zhuandiliba/one-host-pilot"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-card/80 hover:text-ink"
+            class="inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium text-ink-muted transition-colors hover:bg-[var(--ds-gray-alpha-100)] hover:text-ink"
           >
             <span>GitHub</span>
             <ExternalLink class="h-3 w-3" />
@@ -753,7 +729,7 @@ function sidebarBadgeStyle(item: NavItem) {
         :class="
           isLooseleaf
             ? 'sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b-[1.5px] border-[var(--ll-border)] bg-paper/82 px-3 backdrop-blur-[3px] sm:px-4'
-            : 'sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/90 px-3 shadow-[var(--ll-shadow-sm)] backdrop-blur-sm sm:px-4'
+            : 'sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/85 px-3 backdrop-blur-md sm:px-4'
         "
       >
         <!-- Left: mobile menu + breadcrumb/title -->
@@ -810,7 +786,7 @@ function sidebarBadgeStyle(item: NavItem) {
           </nav>
         </div>
 
-        <!-- Right: 1-click theme preset switcher + anomaly chip + Claude trigger -->
+        <!-- Right: 2-way Geist / Looseleaf skin switcher + anomaly chip + Claude trigger -->
         <div class="flex shrink-0 items-center gap-2">
           <RouterLink
             v-if="opsStore.summaryStats.value.totalAnomalies > 0 && route.path !== '/'"
@@ -818,7 +794,7 @@ function sidebarBadgeStyle(item: NavItem) {
             :class="
               isLooseleaf
                 ? 'll-ink-shadow-sm ll-ink-press hidden items-center gap-1 rounded-[5px] border-[1.5px] border-[var(--ll-danger-border)] bg-status-danger-bg px-2 py-1 text-[11px] font-semibold text-status-danger sm:inline-flex'
-                : 'hidden items-center gap-1 rounded-md border border-[var(--ll-danger-border)] bg-status-danger-bg px-2 py-1 text-[11px] font-semibold text-status-danger transition-colors hover:opacity-90 sm:inline-flex'
+                : 'hidden items-center gap-1 rounded-full border border-[var(--ll-danger-border)] bg-status-danger-bg px-2.5 py-1 text-[11px] font-medium text-status-danger transition-colors hover:opacity-90 sm:inline-flex'
             "
           >
             <AlertTriangle class="h-3 w-3" aria-hidden="true" />
@@ -826,31 +802,33 @@ function sidebarBadgeStyle(item: NavItem) {
             <span>项异常</span>
           </RouterLink>
 
-          <!-- Compact 1-click Theme Preset Switcher -->
+          <!-- Compact 2-way Theme Skin Switcher (Geist / Looseleaf) -->
           <div
             role="group"
-            aria-label="切换主题风格"
-            class="hidden h-7 items-center rounded-md border border-border bg-muted/60 p-0.5 sm:inline-flex"
+            aria-label="切换界面风格"
+            :class="
+              isLooseleaf
+                ? 'hidden h-7 items-center rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper-2/85 p-0.5 sm:inline-flex'
+                : 'hidden h-7 items-center rounded-[6px] border border-border bg-[var(--ds-gray-100)] p-0.5 sm:inline-flex'
+            "
           >
             <button
-              v-for="p in presetOptions"
-              :key="p.id"
+              v-for="s in skinOptions"
+              :key="s.id"
               type="button"
-              :aria-pressed="activeThemeChoice === p.id"
-              :title="`切换至「${p.label}」主题`"
-              class="inline-flex h-5.5 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium transition-all"
+              :aria-pressed="activeThemeChoice === s.id"
+              :title="`切换至「${s.label}」主题`"
+              class="inline-flex h-5.5 cursor-pointer items-center justify-center rounded-[4px] px-2 text-[11px] font-medium transition-colors duration-150"
               :class="
-                activeThemeChoice === p.id
-                  ? 'bg-card text-ink shadow-xs'
-                  : 'text-ink-muted hover:text-ink'
+                activeThemeChoice === s.id
+                  ? isLooseleaf
+                    ? 'bg-surface text-ink shadow-[var(--ll-shadow-sm)]'
+                    : 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
+                  : 'text-muted-foreground hover:text-foreground'
               "
-              @click="themeStore.selectTheme(p.id)"
+              @click="themeStore.selectTheme(s.id)"
             >
-              <span
-                class="h-2 w-2 shrink-0 rounded-full"
-                :style="{ backgroundColor: p.swatch }"
-              />
-              <span>{{ p.shortLabel }}</span>
+              <span>{{ s.shortLabel }}</span>
             </button>
           </div>
 
@@ -862,7 +840,11 @@ function sidebarBadgeStyle(item: NavItem) {
               isLooseleaf
                 ? 'border-[var(--ll-marker-border)] bg-surface text-ink hover:border-[var(--ll-marker)]'
                 : '',
-              claudeStore.isOpen.value ? 'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)]/45' : '',
+              claudeStore.isOpen.value
+                ? isLooseleaf
+                  ? 'border-[var(--ll-marker)] bg-[var(--ll-marker-soft)]/45'
+                  : 'border-[var(--ds-gray-alpha-600)] bg-[var(--ds-gray-100)]'
+                : '',
             ]"
             @click="openClaudeQuick"
           >
@@ -870,7 +852,7 @@ function sidebarBadgeStyle(item: NavItem) {
               <Sparkles class="h-3.5 w-3.5 text-[var(--ll-marker)]" />
               <span
                 v-if="claudeStore.isResponding.value"
-                class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"
+                class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--ll-ok-bar)]"
                 aria-hidden="true"
               />
             </span>
@@ -914,16 +896,27 @@ function sidebarBadgeStyle(item: NavItem) {
         aria-live="polite"
         :class="[
           isLooseleaf
-            ? 'll-ink-shadow-sheet fixed bottom-4 right-4 z-40 flex max-w-[420px] items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] bg-surface px-3 py-2.5 text-xs text-ink'
-            : 'fixed bottom-4 right-4 z-40 flex max-w-[420px] items-start gap-2.5 rounded-lg border bg-card px-3.5 py-2.5 text-xs text-card-foreground shadow-lg',
-          {
-            'border-[var(--ll-ok-border)] border-l-[3.5px] border-l-[var(--ll-ok-bar)]':
-              opsStore.lastActionFeedback.value.tone === 'success',
-            'border-[var(--ll-warn-border)] border-l-[3.5px] border-l-[var(--ll-warn-bar)]':
-              opsStore.lastActionFeedback.value.tone === 'warn',
-            'border-[var(--ll-danger-border)] border-l-[3.5px] border-l-[var(--ll-danger-bar)]':
-              opsStore.lastActionFeedback.value.tone === 'error',
-          },
+            ? [
+                'll-ink-shadow-sheet fixed bottom-4 right-4 z-40 flex max-w-[420px] items-start gap-2.5 rounded-[var(--ll-radius)] border-[1.5px] bg-surface px-3 py-2.5 text-xs text-ink transition-[right] duration-200',
+                isClaudeDocked ? 'xl:right-[456px]' : '',
+                {
+                  'border-[var(--ll-ok-border)] border-l-[3.5px] border-l-[var(--ll-ok-bar)]':
+                    opsStore.lastActionFeedback.value.tone === 'success',
+                  'border-[var(--ll-warn-border)] border-l-[3.5px] border-l-[var(--ll-warn-bar)]':
+                    opsStore.lastActionFeedback.value.tone === 'warn',
+                  'border-[var(--ll-danger-border)] border-l-[3.5px] border-l-[var(--ll-danger-bar)]':
+                    opsStore.lastActionFeedback.value.tone === 'error',
+                },
+              ]
+            : [
+                'fixed bottom-4 right-4 z-40 flex max-w-[420px] items-start gap-2.5 rounded-xl border bg-card px-3.5 py-3 text-xs text-card-foreground shadow-[var(--ds-shadow-menu)] transition-[right] duration-200',
+                isClaudeDocked ? 'xl:right-[456px]' : '',
+                {
+                  'border-border': opsStore.lastActionFeedback.value.tone === 'success',
+                  'border-[var(--ll-warn-border)]': opsStore.lastActionFeedback.value.tone === 'warn',
+                  'border-[var(--ll-danger-border)]': opsStore.lastActionFeedback.value.tone === 'error',
+                },
+              ],
         ]"
       >
         <CheckCircle2

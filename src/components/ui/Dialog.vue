@@ -305,7 +305,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
             'll-animate-dialog-in fixed left-1/2 top-1/2 z-[var(--z-modal)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 focus:outline-none',
             isLooseleaf
               ? 'll-surface-paper rounded-[var(--ll-radius)] text-ink shadow-[var(--ll-shadow-sheet)]'
-              : 'overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-lg',
+              : 'overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-[var(--ds-shadow-modal)]',
             sizeClass,
             props.class
           )
@@ -358,14 +358,6 @@ function onEscapeKeyDown(e: KeyboardEvent) {
           </svg>
         </template>
 
-        <!-- shadcn Mode: Crisp top accent bar for danger/warn dialogs -->
-        <div
-          v-else-if="toneBarColor"
-          aria-hidden="true"
-          class="h-[2.5px] w-full"
-          :style="{ backgroundColor: toneBarColor }"
-        />
-
         <!-- Header -->
         <div
           v-if="$slots.header || title || description"
@@ -383,7 +375,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
                 :class="
                   isLooseleaf
                     ? 'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger shadow-[var(--ll-shadow-sm)]'
-                    : 'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
+                    : 'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] border border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
                 "
                 aria-hidden="true"
               >
@@ -394,7 +386,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
                 :class="
                   isLooseleaf
                     ? 'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn shadow-[var(--ll-shadow-sm)]'
-                    : 'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn'
+                    : 'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] border border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn'
                 "
                 aria-hidden="true"
               >
@@ -414,7 +406,11 @@ function onEscapeKeyDown(e: KeyboardEvent) {
 
           <DialogClose
             v-if="showClose && !preventClose"
-            class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+            :class="
+              isLooseleaf
+                ? 'inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink'
+                : 'inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border border-transparent text-muted-foreground transition-colors hover:bg-[var(--ds-gray-alpha-100)] hover:text-foreground focus-visible:outline-none focus-visible:shadow-[var(--ds-focus-ring)]'
+            "
             aria-label="关闭对话框"
           >
             <X class="h-3.5 w-3.5" />
@@ -431,7 +427,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
             :class="
               isLooseleaf
                 ? 'mt-3 rounded-[5px] border-[1.5px] border-dashed border-[var(--ll-border)] bg-paper-2/90 p-2.5'
-                : 'mt-3 rounded-md border border-dashed border-border bg-muted/50 p-2.5'
+                : 'mt-3 rounded-lg border border-dashed border-border bg-background p-2.5'
             "
           >
             <label class="block text-xs text-ink-2">
@@ -469,7 +465,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
           :class="
             isLooseleaf
               ? 'relative z-[2] flex items-center justify-end gap-2 rounded-b-[var(--ll-radius)] border-t border-ink-border-subtle bg-paper-2/75 px-4 py-2.5'
-              : 'relative z-[2] flex items-center justify-end gap-2 border-t border-border bg-muted/40 px-4 py-2.5'
+              : 'relative z-[2] flex items-center justify-end gap-2 border-t border-border bg-background px-4 py-2.5'
           "
         >
           <slot name="footer">

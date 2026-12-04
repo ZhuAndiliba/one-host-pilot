@@ -315,8 +315,8 @@ function formatMaskedSummary(acct: DNSProviderAccountDTO): string {
 
 function providerPillClass(provider: DNSProviderKind): string {
   return provider === 'cloudflare'
-    ? 'border-orange-200/90 bg-orange-50 text-orange-700 dark:border-orange-800/70 dark:bg-orange-950/55 dark:text-orange-300'
-    : 'border-emerald-200/90 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/55 dark:text-emerald-300'
+    ? 'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]'
+    : 'border-[var(--ds-green-400)] bg-[var(--ds-green-100)] text-[var(--ds-green-900)]'
 }
 </script>
 
@@ -401,34 +401,34 @@ function providerPillClass(provider: DNSProviderKind): string {
             <div
               role="group"
               aria-label="选择域名商"
-              class="grid grid-cols-2 gap-1.5 rounded-md border border-border bg-muted/45 p-1"
+              class="grid grid-cols-2 gap-1.5 rounded-[6px] border border-border bg-[var(--ds-gray-100)] p-1"
             >
               <button
                 type="button"
                 :disabled="formMode === 'edit'"
-                class="flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded text-xs font-medium transition-all disabled:cursor-not-allowed disabled:opacity-65"
+                class="flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-[4px] text-xs font-medium transition-all disabled:cursor-not-allowed disabled:opacity-65"
                 :class="
                   formProvider === 'cloudflare'
-                    ? 'bg-card text-orange-600 shadow-xs dark:text-orange-400'
+                    ? 'bg-card text-[var(--ds-amber-900)] shadow-[var(--ds-shadow-small)]'
                     : 'text-ink-muted hover:text-ink'
                 "
                 @click="formProvider = 'cloudflare'; formTestResult = null; formTestError = null"
               >
-                <span class="h-2 w-2 rounded-full bg-orange-500" />
+                <span class="h-2 w-2 rounded-full bg-[var(--ds-amber-700)]" />
                 <span>Cloudflare</span>
               </button>
               <button
                 type="button"
                 :disabled="formMode === 'edit'"
-                class="flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded text-xs font-medium transition-all disabled:cursor-not-allowed disabled:opacity-65"
+                class="flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-[4px] text-xs font-medium transition-all disabled:cursor-not-allowed disabled:opacity-65"
                 :class="
                   formProvider === 'aliyun'
-                    ? 'bg-card text-emerald-600 shadow-xs dark:text-emerald-400'
+                    ? 'bg-card text-[var(--ds-green-900)] shadow-[var(--ds-shadow-small)]'
                     : 'text-ink-muted hover:text-ink'
                 "
                 @click="formProvider = 'aliyun'; formTestResult = null; formTestError = null"
               >
-                <span class="h-2 w-2 rounded-full bg-emerald-500" />
+                <span class="h-2 w-2 rounded-full bg-[var(--ds-green-700)]" />
                 <span>阿里云</span>
               </button>
             </div>

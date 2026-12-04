@@ -18,7 +18,7 @@ export default definePlugin({
   order: 10,
   icon: Activity,
   iconTileClass:
-    'bg-blue-50 text-blue-600 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-400 dark:border-blue-800/60',
+    'border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] text-[var(--ds-blue-900)]',
   tags: ['CPU', '内存', '磁盘', '探针指标'],
   contributes: {
     cardSummaries: ['CPU / 内存 / 负载', '磁盘使用率'],

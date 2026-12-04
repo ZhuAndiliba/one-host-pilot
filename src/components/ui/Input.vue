@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
 
 /**
  * In Looseleaf mode, render deterministic hand-drawn double-pass ink frame directly as
- * an SVG data URI on the native <input>. In shadcn mode, returns undefined for pure crisp CSS.
+ * an SVG data URI on the native <input>. In Geist mode, returns undefined for pure crisp CSS.
  */
 const inkBgStyle = computed(() => {
   void themeRevision.value
@@ -237,7 +237,7 @@ function onInput(event: Event) {
       cn(
         isLooseleaf
           ? 'flex w-full rounded-[var(--ll-radius)] border-0 bg-surface text-ink placeholder:text-ink-faint shadow-[var(--ll-shadow-sm)] transition-[background-color,box-shadow] duration-150 focus:outline-none focus:shadow-[var(--ll-shadow)] disabled:cursor-not-allowed disabled:bg-paper-2 disabled:opacity-60'
-          : 'flex w-full rounded-md border border-input bg-card text-foreground placeholder:text-muted-foreground shadow-xs transition-[border-color,box-shadow] duration-150 focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20 disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-50',
+          : 'flex w-full rounded-[6px] border border-border bg-card text-foreground placeholder:text-muted-foreground transition-[border-color,box-shadow] duration-150 focus:border-[var(--ds-gray-alpha-600)] focus:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)] focus:outline-none focus-visible:outline-none focus-visible:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)] disabled:cursor-not-allowed disabled:bg-[var(--ds-gray-100)] disabled:opacity-50',
         size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]',
         mono && 'font-mono-num',
         shouldApplySecretMaskClass && 'ohp-secret-mask',

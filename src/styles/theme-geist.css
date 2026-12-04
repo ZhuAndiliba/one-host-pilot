@@ -1,0 +1,578 @@
+/* ==========================================================================
+   OH Pilot Default Kernel Theme: Vercel Geist Design System
+   Authentic high-contrast monochrome polarity, 10-step functional color
+   scales (--ds-*), hairline materials, double-ring focus, and same-polarity
+   navigation chrome. Zero neon glows.
+   ========================================================================== */
+
+:root,
+html[data-skin='geist'] {
+  color-scheme: light;
+
+  /* Unified Overlay Z-Index Scale */
+  --z-sheet: 50;
+  --z-assistant: 65;
+  --z-pip: 70;
+  --z-elevated-sheet: 75;
+  --z-modal: 80;
+
+  /* Typography — Geist Sans & Geist Mono (bundled offline via @fontsource-variable) */
+  --ll-font-sans: 'Geist Variable', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC',
+    'Source Han Sans SC', 'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --ll-font-hand: var(--ll-font-sans);
+  --ll-font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Geist Backgrounds (Light) */
+  --ds-background-100: #ffffff;
+  --ds-background-200: #fafafa;
+
+  /* Geist Gray 10-Step Scale (Light) */
+  --ds-gray-100: #f2f2f2;
+  --ds-gray-200: #ebebeb;
+  --ds-gray-300: #e6e6e6;
+  --ds-gray-400: #eaeaea;
+  --ds-gray-500: #c9c9c9;
+  --ds-gray-600: #a8a8a8;
+  --ds-gray-700: #8f8f8f;
+  --ds-gray-800: #7d7d7d;
+  --ds-gray-900: #666666;
+  --ds-gray-1000: #171717;
+
+  /* Geist Gray Alpha 10-Step Scale (Light) */
+  --ds-gray-alpha-100: rgba(0, 0, 0, 0.05);
+  --ds-gray-alpha-200: rgba(0, 0, 0, 0.08);
+  --ds-gray-alpha-300: rgba(0, 0, 0, 0.1);
+  --ds-gray-alpha-400: rgba(0, 0, 0, 0.08);
+  --ds-gray-alpha-500: rgba(0, 0, 0, 0.21);
+  --ds-gray-alpha-600: rgba(0, 0, 0, 0.34);
+  --ds-gray-alpha-700: rgba(0, 0, 0, 0.44);
+  --ds-gray-alpha-800: rgba(0, 0, 0, 0.51);
+  --ds-gray-alpha-900: rgba(0, 0, 0, 0.61);
+  --ds-gray-alpha-1000: rgba(0, 0, 0, 0.91);
+
+  /* Geist Semantic Color Scales (Light — WCAG AA+, Zero Neon) */
+  --ds-blue-100: #f0f7ff;
+  --ds-blue-200: #ebf5ff;
+  --ds-blue-300: #e0f0ff;
+  --ds-blue-400: #cce6ff;
+  --ds-blue-500: #99ceff;
+  --ds-blue-600: #52aeff;
+  --ds-blue-700: #0072f5;
+  --ds-blue-800: #0062d1;
+  --ds-blue-900: #0068d6;
+  --ds-blue-1000: #00254d;
+
+  --ds-green-100: #effbef;
+  --ds-green-200: #ebfaeb;
+  --ds-green-300: #daf6da;
+  --ds-green-400: #c6f1c7;
+  --ds-green-500: #99e69e;
+  --ds-green-600: #6cda75;
+  --ds-green-700: #45a557;
+  --ds-green-800: #388e47;
+  --ds-green-900: #297a3a;
+  --ds-green-1000: #1b311e;
+
+  --ds-amber-100: #fff6e5;
+  --ds-amber-200: #fff4d6;
+  --ds-amber-300: #ffeaad;
+  --ds-amber-400: #ffdd85;
+  --ds-amber-500: #ffc94d;
+  --ds-amber-600: #ffb224;
+  --ds-amber-700: #ffb224;
+  --ds-amber-800: #e58e00;
+  --ds-amber-900: #a35200;
+  --ds-amber-1000: #4e2009;
+
+  --ds-red-100: #fff0f0;
+  --ds-red-200: #ffebeb;
+  --ds-red-300: #ffe5e5;
+  --ds-red-400: #fdd8d8;
+  --ds-red-500: #f8b9b9;
+  --ds-red-600: #f87274;
+  --ds-red-700: #e5484d;
+  --ds-red-800: #da2f35;
+  --ds-red-900: #cb2a2f;
+  --ds-red-1000: #391417;
+
+  --ds-teal-100: #effdf9;
+  --ds-teal-200: #e4faf4;
+  --ds-teal-300: #ccf5ea;
+  --ds-teal-400: #a6ead9;
+  --ds-teal-500: #70d7be;
+  --ds-teal-600: #3cc1a3;
+  --ds-teal-700: #12a594;
+  --ds-teal-800: #0d8c7d;
+  --ds-teal-900: #067a6e;
+  --ds-teal-1000: #073c37;
+
+  --ds-purple-100: #f9f1fe;
+  --ds-purple-200: #f4e7fd;
+  --ds-purple-300: #ead5fb;
+  --ds-purple-400: #ddb8f8;
+  --ds-purple-500: #c78ff2;
+  --ds-purple-600: #ad66e8;
+  --ds-purple-700: #8e4ec6;
+  --ds-purple-800: #7b3db3;
+  --ds-purple-900: #7820bc;
+  --ds-purple-1000: #2f1244;
+
+  --ds-pink-100: #fff0f7;
+  --ds-pink-200: #ffe6f2;
+  --ds-pink-300: #fed3e8;
+  --ds-pink-400: #fbbad9;
+  --ds-pink-500: #f68fc1;
+  --ds-pink-600: #ee62a6;
+  --ds-pink-700: #ea3e83;
+  --ds-pink-800: #d82970;
+  --ds-pink-900: #bd2864;
+  --ds-pink-1000: #431127;
+
+  /* Focus & Materials (Light) */
+  --ds-focus-color: var(--ds-blue-700);
+  --ds-focus-ring: 0 0 0 2px var(--ds-background-100), 0 0 0 4px var(--ds-focus-color);
+  --ds-shadow-border: 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --ds-shadow-small: 0px 1px 2px rgba(0, 0, 0, 0.04);
+  --ds-shadow-medium: 0px 2px 2px rgba(0, 0, 0, 0.04), 0px 8px 8px -8px rgba(0, 0, 0, 0.04);
+  --ds-shadow-menu: 0px 0px 0px 1px rgba(0, 0, 0, 0.08), 0px 1px 1px rgba(0, 0, 0, 0.02),
+    0px 4px 8px -4px rgba(0, 0, 0, 0.04), 0px 16px 24px -8px rgba(0, 0, 0, 0.06);
+  --ds-shadow-modal: 0px 0px 0px 1px rgba(0, 0, 0, 0.08), 0px 1px 1px rgba(0, 0, 0, 0.02),
+    0px 8px 16px -4px rgba(0, 0, 0, 0.04), 0px 24px 32px -8px rgba(0, 0, 0, 0.06);
+  --ds-shadow-tooltip: 0px 0px 0px 1px rgba(0, 0, 0, 0.08), 0px 1px 1px rgba(0, 0, 0, 0.02),
+    0px 4px 8px rgba(0, 0, 0, 0.04);
+
+  /* Semantic UI Tokens -> Geist Light */
+  --background: var(--ds-background-200);
+  --foreground: var(--ds-gray-1000);
+  --card: var(--ds-background-100);
+  --card-foreground: var(--ds-gray-1000);
+  --popover: var(--ds-background-100);
+  --popover-foreground: var(--ds-gray-1000);
+  --primary: var(--ds-gray-1000);
+  --primary-foreground: var(--ds-background-100);
+  --secondary: var(--ds-gray-100);
+  --secondary-foreground: var(--ds-gray-1000);
+  --muted: var(--ds-gray-100);
+  --muted-foreground: var(--ds-gray-900);
+  --accent: var(--ds-gray-100);
+  --accent-foreground: var(--ds-gray-1000);
+  --destructive: var(--ds-red-700);
+  --destructive-foreground: #ffffff;
+  --border: var(--ds-gray-alpha-400);
+  --input: var(--ds-gray-alpha-400);
+  --ring: var(--ds-blue-700);
+  --radius: 0.375rem;
+  --radius-card: 0.5rem;
+  --radius-modal: 0.75rem;
+
+  /* Same-Polarity Geist Sidebar Rail Tokens (Light) */
+  --sb-bg: var(--ds-background-100);
+  --sb-border: var(--ds-gray-alpha-400);
+  --sb-fg: var(--ds-gray-1000);
+  --sb-muted: var(--ds-gray-900);
+  --sb-hover: var(--ds-gray-alpha-100);
+  --sb-active-bg: var(--ds-gray-100);
+  --sb-active-fg: var(--ds-gray-1000);
+  --sb-active-bar: var(--ds-gray-1000);
+  --sb-badge-bg: var(--ds-gray-100);
+  --sb-badge-fg: var(--ds-gray-900);
+  --sb-card-bg: var(--ds-background-100);
+  --sb-card-border: var(--ds-gray-alpha-400);
+
+  /* Mapped --ll-* Operational Tokens -> Geist Light */
+  --ll-paper: var(--ds-background-200);
+  --ll-paper-2: var(--ds-gray-100);
+  --ll-surface: var(--ds-background-100);
+  --ll-surface-hover: var(--ds-gray-100);
+  --ll-surface-pressed: var(--ds-gray-200);
+  --ll-scrim: rgba(0, 0, 0, 0.45);
+  --ll-dot-color: transparent;
+  --ll-notebook-margin: transparent;
+  --ll-notebook-hole: transparent;
+
+  --ll-ink: var(--ds-gray-1000);
+  --ll-ink-2: var(--ds-gray-900);
+  --ll-ink-muted: var(--ds-gray-900);
+  --ll-ink-faint: var(--ds-gray-700);
+  --ll-border: var(--ds-gray-alpha-400);
+  --ll-border-strong: var(--ds-gray-alpha-600);
+  --ll-border-subtle: var(--ds-gray-alpha-200);
+  --ll-pen: 1;
+  --ll-pen-bold: 1;
+
+  /* Accent -> Geist Monochrome Ink + Subtle Blue Selection Highlight */
+  --ll-marker: var(--ds-gray-1000);
+  --ll-marker-hover: var(--ds-gray-900);
+  --ll-marker-fg: var(--ds-background-100);
+  --ll-marker-soft: var(--ds-gray-100);
+  --ll-marker-border: var(--ds-gray-alpha-500);
+  --ll-hi: var(--ds-blue-200);
+  --ll-hi-soft: var(--ds-blue-100);
+
+  /* Semantic Status Palette -> Geist Green / Amber / Red / Gray */
+  --ll-ok: var(--ds-green-900);
+  --ll-ok-bg: var(--ds-green-100);
+  --ll-ok-border: var(--ds-green-400);
+  --ll-ok-bar: var(--ds-green-700);
+
+  --ll-warn: var(--ds-amber-900);
+  --ll-warn-bg: var(--ds-amber-100);
+  --ll-warn-border: var(--ds-amber-400);
+  --ll-warn-bar: var(--ds-amber-700);
+
+  --ll-danger: var(--ds-red-900);
+  --ll-danger-bg: var(--ds-red-100);
+  --ll-danger-border: var(--ds-red-400);
+  --ll-danger-bar: var(--ds-red-700);
+
+  --ll-stale: var(--ds-amber-900);
+  --ll-stale-bg: var(--ds-amber-100);
+  --ll-stale-border: var(--ds-amber-400);
+  --ll-stale-bar: var(--ds-amber-700);
+
+  --ll-muted-state: var(--ds-gray-900);
+  --ll-muted-state-bg: var(--ds-gray-100);
+  --ll-muted-state-border: var(--ds-gray-alpha-400);
+  --ll-muted-state-bar: var(--ds-gray-700);
+
+  /* Geist Material Elevation (Zero Heavy Colored Shadows) */
+  --ll-tooth-opacity: 0;
+  --ll-radius: var(--radius);
+  --ll-shadow-sm: var(--ds-shadow-small);
+  --ll-shadow: var(--ds-shadow-small);
+  --ll-shadow-hover: var(--ds-shadow-medium);
+  --ll-shadow-sheet: var(--ds-shadow-modal);
+}
+
+html.dark,
+html.dark[data-skin='geist'] {
+  color-scheme: dark;
+
+  --ll-font-sans: 'Geist Variable', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC',
+    'Source Han Sans SC', 'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --ll-font-hand: var(--ll-font-sans);
+  --ll-font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Geist Backgrounds (Dark) */
+  --ds-background-100: #0a0a0a;
+  --ds-background-200: #000000;
+
+  /* Geist Gray 10-Step Scale (Dark) */
+  --ds-gray-100: #1a1a1a;
+  --ds-gray-200: #1f1f1f;
+  --ds-gray-300: #292929;
+  --ds-gray-400: #2e2e2e;
+  --ds-gray-500: #454545;
+  --ds-gray-600: #878787;
+  --ds-gray-700: #8f8f8f;
+  --ds-gray-800: #7d7d7d;
+  --ds-gray-900: #a1a1a1;
+  --ds-gray-1000: #ededed;
+
+  /* Geist Gray Alpha 10-Step Scale (Dark) */
+  --ds-gray-alpha-100: rgba(255, 255, 255, 0.06);
+  --ds-gray-alpha-200: rgba(255, 255, 255, 0.09);
+  --ds-gray-alpha-300: rgba(255, 255, 255, 0.13);
+  --ds-gray-alpha-400: rgba(255, 255, 255, 0.14);
+  --ds-gray-alpha-500: rgba(255, 255, 255, 0.24);
+  --ds-gray-alpha-600: rgba(255, 255, 255, 0.51);
+  --ds-gray-alpha-700: rgba(255, 255, 255, 0.54);
+  --ds-gray-alpha-800: rgba(255, 255, 255, 0.47);
+  --ds-gray-alpha-900: rgba(255, 255, 255, 0.61);
+  --ds-gray-alpha-1000: rgba(255, 255, 255, 0.93);
+
+  /* Geist Semantic Color Scales (Dark — WCAG AA+, Zero Neon) */
+  --ds-blue-100: #0f1c2e;
+  --ds-blue-200: #10233d;
+  --ds-blue-300: #0f2f57;
+  --ds-blue-400: #0d3868;
+  --ds-blue-500: #0a4380;
+  --ds-blue-600: #0054ad;
+  --ds-blue-700: #0072f5;
+  --ds-blue-800: #0062d1;
+  --ds-blue-900: #52a8ff;
+  --ds-blue-1000: #ebf6ff;
+
+  --ds-green-100: #0b2212;
+  --ds-green-200: #0f2e18;
+  --ds-green-300: #123b1e;
+  --ds-green-400: #154a24;
+  --ds-green-500: #1c5f2f;
+  --ds-green-600: #297d3f;
+  --ds-green-700: #45a557;
+  --ds-green-800: #398e49;
+  --ds-green-900: #62c073;
+  --ds-green-1000: #e5f9e7;
+
+  --ds-amber-100: #291800;
+  --ds-amber-200: #331b00;
+  --ds-amber-300: #4d2900;
+  --ds-amber-400: #5c3100;
+  --ds-amber-500: #7a4100;
+  --ds-amber-600: #a35a00;
+  --ds-amber-700: #ffb224;
+  --ds-amber-800: #e59914;
+  --ds-amber-900: #ffb224;
+  --ds-amber-1000: #fef3dc;
+
+  --ds-red-100: #2a1314;
+  --ds-red-200: #3c1618;
+  --ds-red-300: #561a1e;
+  --ds-red-400: #671e21;
+  --ds-red-500: #832126;
+  --ds-red-600: #aa272d;
+  --ds-red-700: #e5484d;
+  --ds-red-800: #d93036;
+  --ds-red-900: #ff6166;
+  --ds-red-1000: #feecee;
+
+  --ds-teal-100: #06211e;
+  --ds-teal-200: #082e2a;
+  --ds-teal-300: #0a3f3a;
+  --ds-teal-400: #0c4f49;
+  --ds-teal-500: #0f6860;
+  --ds-teal-600: #11877c;
+  --ds-teal-700: #12a594;
+  --ds-teal-800: #0e8d7e;
+  --ds-teal-900: #0ac7b4;
+  --ds-teal-1000: #e0faf7;
+
+  --ds-purple-100: #231529;
+  --ds-purple-200: #2e1938;
+  --ds-purple-300: #432155;
+  --ds-purple-400: #512569;
+  --ds-purple-500: #682f87;
+  --ds-purple-600: #8240a8;
+  --ds-purple-700: #8e4ec6;
+  --ds-purple-800: #7c3eb3;
+  --ds-purple-900: #bf7af0;
+  --ds-purple-1000: #f7ecfc;
+
+  --ds-pink-100: #28151d;
+  --ds-pink-200: #3a1828;
+  --ds-pink-300: #531d37;
+  --ds-pink-400: #652142;
+  --ds-pink-500: #822854;
+  --ds-pink-600: #a8336c;
+  --ds-pink-700: #ea3e83;
+  --ds-pink-800: #d62d71;
+  --ds-pink-900: #f75f8f;
+  --ds-pink-1000: #feecf3;
+
+  /* Focus & Materials (Dark) */
+  --ds-focus-color: var(--ds-blue-700);
+  --ds-focus-ring: 0 0 0 2px var(--ds-background-100), 0 0 0 4px var(--ds-focus-color);
+  --ds-shadow-border: 0 0 0 1px rgba(255, 255, 255, 0.14);
+  --ds-shadow-small: 0px 1px 2px rgba(0, 0, 0, 0.24);
+  --ds-shadow-medium: 0px 2px 4px rgba(0, 0, 0, 0.32), 0px 8px 16px -4px rgba(0, 0, 0, 0.42);
+  --ds-shadow-menu: 0px 0px 0px 1px rgba(255, 255, 255, 0.14), 0px 4px 12px rgba(0, 0, 0, 0.52),
+    0px 16px 32px -8px rgba(0, 0, 0, 0.64);
+  --ds-shadow-modal: 0px 0px 0px 1px rgba(255, 255, 255, 0.14), 0px 8px 24px rgba(0, 0, 0, 0.6),
+    0px 24px 48px -12px rgba(0, 0, 0, 0.72);
+  --ds-shadow-tooltip: 0px 0px 0px 1px rgba(255, 255, 255, 0.14), 0px 4px 12px rgba(0, 0, 0, 0.5);
+
+  /* Semantic UI Tokens -> Geist Dark */
+  --background: var(--ds-background-200);
+  --foreground: var(--ds-gray-1000);
+  --card: var(--ds-background-100);
+  --card-foreground: var(--ds-gray-1000);
+  --popover: var(--ds-background-100);
+  --popover-foreground: var(--ds-gray-1000);
+  --primary: var(--ds-gray-1000);
+  --primary-foreground: var(--ds-background-100);
+  --secondary: var(--ds-gray-100);
+  --secondary-foreground: var(--ds-gray-1000);
+  --muted: var(--ds-gray-100);
+  --muted-foreground: var(--ds-gray-900);
+  --accent: var(--ds-gray-100);
+  --accent-foreground: var(--ds-gray-1000);
+  --destructive: var(--ds-red-700);
+  --destructive-foreground: #ffffff;
+  --border: var(--ds-gray-alpha-400);
+  --input: var(--ds-gray-alpha-400);
+  --ring: var(--ds-blue-700);
+  --radius: 0.375rem;
+  --radius-card: 0.5rem;
+  --radius-modal: 0.75rem;
+
+  /* Same-Polarity Geist Sidebar Rail Tokens (Dark) */
+  --sb-bg: var(--ds-background-100);
+  --sb-border: var(--ds-gray-alpha-400);
+  --sb-fg: var(--ds-gray-1000);
+  --sb-muted: var(--ds-gray-900);
+  --sb-hover: var(--ds-gray-alpha-100);
+  --sb-active-bg: var(--ds-gray-100);
+  --sb-active-fg: var(--ds-gray-1000);
+  --sb-active-bar: var(--ds-gray-1000);
+  --sb-badge-bg: var(--ds-gray-100);
+  --sb-badge-fg: var(--ds-gray-900);
+  --sb-card-bg: var(--ds-background-100);
+  --sb-card-border: var(--ds-gray-alpha-400);
+
+  /* Mapped --ll-* Operational Tokens -> Geist Dark */
+  --ll-paper: var(--ds-background-200);
+  --ll-paper-2: var(--ds-gray-100);
+  --ll-surface: var(--ds-background-100);
+  --ll-surface-hover: var(--ds-gray-100);
+  --ll-surface-pressed: var(--ds-gray-200);
+  --ll-scrim: rgba(0, 0, 0, 0.72);
+  --ll-dot-color: transparent;
+  --ll-notebook-margin: transparent;
+  --ll-notebook-hole: transparent;
+
+  --ll-ink: var(--ds-gray-1000);
+  --ll-ink-2: var(--ds-gray-900);
+  --ll-ink-muted: var(--ds-gray-900);
+  --ll-ink-faint: var(--ds-gray-700);
+  --ll-border: var(--ds-gray-alpha-400);
+  --ll-border-strong: var(--ds-gray-alpha-600);
+  --ll-border-subtle: var(--ds-gray-alpha-200);
+  --ll-pen: 1;
+  --ll-pen-bold: 1;
+
+  /* Accent -> Geist Monochrome Ink + Subtle Blue Selection Highlight */
+  --ll-marker: var(--ds-gray-1000);
+  --ll-marker-hover: var(--ds-gray-900);
+  --ll-marker-fg: var(--ds-background-100);
+  --ll-marker-soft: var(--ds-gray-100);
+  --ll-marker-border: var(--ds-gray-alpha-500);
+  --ll-hi: var(--ds-blue-200);
+  --ll-hi-soft: var(--ds-blue-100);
+
+  /* Semantic Status Palette -> Geist Green / Amber / Red / Gray */
+  --ll-ok: var(--ds-green-900);
+  --ll-ok-bg: var(--ds-green-100);
+  --ll-ok-border: var(--ds-green-400);
+  --ll-ok-bar: var(--ds-green-700);
+
+  --ll-warn: var(--ds-amber-900);
+  --ll-warn-bg: var(--ds-amber-100);
+  --ll-warn-border: var(--ds-amber-400);
+  --ll-warn-bar: var(--ds-amber-700);
+
+  --ll-danger: var(--ds-red-900);
+  --ll-danger-bg: var(--ds-red-100);
+  --ll-danger-border: var(--ds-red-400);
+  --ll-danger-bar: var(--ds-red-700);
+
+  --ll-stale: var(--ds-amber-900);
+  --ll-stale-bg: var(--ds-amber-100);
+  --ll-stale-border: var(--ds-amber-400);
+  --ll-stale-bar: var(--ds-amber-700);
+
+  --ll-muted-state: var(--ds-gray-900);
+  --ll-muted-state-bg: var(--ds-gray-100);
+  --ll-muted-state-border: var(--ds-gray-alpha-400);
+  --ll-muted-state-bar: var(--ds-gray-700);
+
+  /* Geist Material Elevation (Zero Heavy Colored Shadows) */
+  --ll-tooth-opacity: 0;
+  --ll-radius: var(--radius);
+  --ll-shadow-sm: var(--ds-shadow-small);
+  --ll-shadow: var(--ds-shadow-small);
+  --ll-shadow-hover: var(--ds-shadow-medium);
+  --ll-shadow-sheet: var(--ds-shadow-modal);
+}
+
+/* ==========================================================================
+   Default Geist Utility Implementations (Zero Hand-Drawn Noise)
+   ========================================================================== */
+
+.font-hand {
+  font-family: var(--ll-font-sans);
+  letter-spacing: -0.02em;
+}
+
+.ll-paper-canvas {
+  background-color: var(--background);
+  background-image: none;
+}
+
+.ll-surface-paper {
+  background-color: var(--card);
+  background-image: none;
+}
+
+.ll-surface {
+  background-color: var(--card);
+  box-shadow: var(--ll-shadow);
+}
+
+.ll-ink-shadow-sm {
+  box-shadow: var(--ll-shadow-sm);
+}
+
+.ll-ink-shadow {
+  box-shadow: var(--ll-shadow);
+}
+
+.ll-ink-shadow-sheet {
+  box-shadow: var(--ll-shadow-sheet);
+}
+
+.ll-ink-press {
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease,
+    box-shadow 150ms ease;
+}
+.ll-ink-press:hover:not(:disabled) {
+  border-color: var(--ds-gray-alpha-600);
+}
+
+.ll-marker-highlight {
+  position: relative;
+  background-color: var(--ll-marker-soft);
+  color: var(--ll-marker);
+  background-image: none;
+  border-radius: calc(var(--radius) - 2px);
+}
+
+.ll-notebook-edge {
+  background-image: none;
+}
+
+.ll-paper-ruled {
+  background-color: var(--background);
+  background-image: none;
+}
+
+.ll-stale-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(163, 82, 0, 0.05) 5px,
+    rgba(163, 82, 0, 0.05) 7px
+  );
+}
+
+.dark .ll-stale-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(255, 178, 36, 0.07) 5px,
+    rgba(255, 178, 36, 0.07) 7px
+  );
+}
+
+/* Sidebar utility using --sb-* tokens (automatically adapts to geist / dark / looseleaf) */
+.ohp-sidebar {
+  background-color: var(--sb-bg);
+  border-color: var(--sb-border);
+  color: var(--sb-fg);
+}
+
+.ohp-sidebar-nav-item {
+  color: var(--sb-muted);
+}
+.ohp-sidebar-nav-item:hover {
+  background-color: var(--sb-hover);
+  color: var(--sb-fg);
+}
+.ohp-sidebar-nav-item[data-active='true'] {
+  background-color: var(--sb-active-bg);
+  color: var(--sb-active-fg);
+  font-weight: 500;
+}

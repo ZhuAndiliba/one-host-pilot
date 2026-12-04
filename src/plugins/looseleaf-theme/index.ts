@@ -16,7 +16,7 @@ export default definePlugin({
   order: 100,
   icon: Palette,
   iconTileClass:
-    'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60',
+    'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]',
   tags: ['主题', '手绘', '纸墨', '外观'],
   contributes: {
     themeLayers: ['纸墨手绘外观'],
