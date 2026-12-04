@@ -866,3 +866,59 @@ func TestOpenAIListModelsHeadersAndURL(t *testing.T) {
 		}
 	})
 }
+
+func TestOpenAIReasoningEffortFallbackAndThinkTagExtraction(t *testing.T) {
+	t.Parallel()
+	var seen []map[string]any
+	attempt := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seen = append(seen, body)
+		attempt++
+		if attempt == 1 && body["reasoning_effort"] != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"Unsupported parameter: reasoning_effort"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w,
+			"data: {\"model\":\"deepseek-r1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_details\":[{\"summary\":\"A \"}]}}]}\n\n"+
+				"data: {\"model\":\"deepseek-r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<thi\"}}]}\n\n"+
+				"data: {\"model\":\"deepseek-r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"nk>B</thi\"}}]}\n\n"+
+				"data: {\"model\":\"deepseek-r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"nk>Answer\"},\"finish_reason\":\"stop\"}]}\n\n"+
+				"data: [DONE]\n\n",
+		)
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(ClientConfig{
+		BaseURL:    srv.URL + "/v1",
+		APIKey:     "sk-think-test",
+		APIFormat:  APIFormatOpenAI,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	var gotThink, gotText strings.Builder
+	res, err := client.StreamMessage(context.Background(), StreamRequest{
+		Model:          "deepseek-r1",
+		ThinkingEffort: ThinkingHigh,
+		Messages:       []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "hi"}}}},
+	}, StreamCallbacks{
+		OnThinkingDelta: func(d string) { gotThink.WriteString(d) },
+		OnTextDelta:     func(d string) { gotText.WriteString(d) },
+	})
+	if err != nil {
+		t.Fatalf("StreamMessage: %v", err)
+	}
+	if len(seen) != 2 || seen[0]["reasoning_effort"] != "high" || seen[1]["reasoning_effort"] != nil {
+		t.Fatalf("expected reasoning_effort=high then retry without it, got %+v", seen)
+	}
+	if gotThink.String() != "A B" || gotText.String() != "Answer" {
+		t.Fatalf("gotThink=%q gotText=%q, want 'A B' / 'Answer' (res=%+v)", gotThink.String(), gotText.String(), res)
+	}
+}

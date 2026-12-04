@@ -141,7 +141,117 @@ function translateToolChoice(choice) {
   return undefined;
 }
 
-export function translateAnthropicToOpenAI(anthReq, { includeStreamOptions = true } = {}) {
+function mapThinkingToReasoningEffort(anthReq, fallbackEffort = '') {
+  if (anthReq?.thinking && typeof anthReq.thinking === 'object' && anthReq.thinking.type === 'disabled') {
+    return '';
+  }
+  const rawEffort = String(anthReq?.output_config?.effort || fallbackEffort || '').trim().toLowerCase();
+  if (rawEffort === 'off' || rawEffort === 'none') return '';
+  if (rawEffort === 'low') return 'low';
+  if (rawEffort === 'medium') return 'medium';
+  if (rawEffort === 'high' || rawEffort === 'xhigh' || rawEffort === 'max') return 'high';
+
+  const budget = Number(anthReq?.thinking?.budget_tokens || 0);
+  if (Number.isFinite(budget) && budget > 0) {
+    if (budget <= 2500) return 'low';
+    if (budget <= 10000) return 'medium';
+    return 'high';
+  }
+  return '';
+}
+
+function extractReasoningFromObj(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  if (typeof obj.reasoning_content === 'string' && obj.reasoning_content.length > 0) {
+    return obj.reasoning_content;
+  }
+  if (typeof obj.reasoning === 'string' && obj.reasoning.length > 0) {
+    return obj.reasoning;
+  }
+  if (typeof obj.thinking === 'string' && obj.thinking.length > 0) {
+    return obj.thinking;
+  }
+  if (Array.isArray(obj.reasoning_details) && obj.reasoning_details.length > 0) {
+    let out = '';
+    for (const d of obj.reasoning_details) {
+      if (!d || typeof d !== 'object') continue;
+      if (typeof d.text === 'string' && d.text.length > 0) out += d.text;
+      else if (typeof d.summary === 'string' && d.summary.length > 0) out += d.summary;
+      else if (typeof d.content === 'string' && d.content.length > 0) out += d.content;
+    }
+    return out;
+  }
+  return '';
+}
+
+function createThinkTagSplitter(onThinking, onText) {
+  const OPEN_TAG = '<think>';
+  const CLOSE_TAG = '</think>';
+  let inThink = false;
+  let pending = '';
+
+  const trailingPartialPrefixLen = (str, tag) => {
+    const maxLen = Math.min(str.length, tag.length - 1);
+    for (let len = maxLen; len > 0; len--) {
+      if (str.slice(str.length - len).toLowerCase() === tag.slice(0, len)) {
+        return len;
+      }
+    }
+    return 0;
+  };
+
+  return {
+    push(chunk) {
+      if (!chunk) return;
+      pending += chunk;
+      while (pending.length > 0) {
+        const lower = pending.toLowerCase();
+        if (!inThink) {
+          const openIdx = lower.indexOf(OPEN_TAG);
+          if (openIdx !== -1) {
+            if (openIdx > 0) onText(pending.slice(0, openIdx));
+            pending = pending.slice(openIdx + OPEN_TAG.length);
+            inThink = true;
+            continue;
+          }
+          const keep = trailingPartialPrefixLen(pending, OPEN_TAG);
+          const emitLen = pending.length - keep;
+          if (emitLen > 0) {
+            onText(pending.slice(0, emitLen));
+            pending = pending.slice(emitLen);
+          }
+          break;
+        } else {
+          const closeIdx = lower.indexOf(CLOSE_TAG);
+          if (closeIdx !== -1) {
+            if (closeIdx > 0) onThinking(pending.slice(0, closeIdx));
+            pending = pending.slice(closeIdx + CLOSE_TAG.length);
+            inThink = false;
+            continue;
+          }
+          const keep = trailingPartialPrefixLen(pending, CLOSE_TAG);
+          const emitLen = pending.length - keep;
+          if (emitLen > 0) {
+            onThinking(pending.slice(0, emitLen));
+            pending = pending.slice(emitLen);
+          }
+          break;
+        }
+      }
+    },
+    flush() {
+      if (!pending) return;
+      if (inThink) onThinking(pending);
+      else onText(pending);
+      pending = '';
+    },
+  };
+}
+
+export function translateAnthropicToOpenAI(
+  anthReq,
+  { includeStreamOptions = true, includeReasoningEffort = true, fallbackThinkingEffort = '' } = {},
+) {
   const messages = [];
 
   const systemText = extractSystemText(anthReq?.system);
@@ -261,6 +371,13 @@ export function translateAnthropicToOpenAI(anthReq, { includeStreamOptions = tru
     out.stream_options = { include_usage: true };
   }
 
+  if (includeReasoningEffort) {
+    const effort = mapThinkingToReasoningEffort(anthReq, fallbackThinkingEffort);
+    if (effort) {
+      out.reasoning_effort = effort;
+    }
+  }
+
   if (Number.isInteger(anthReq?.max_tokens) && anthReq.max_tokens > 0) {
     out.max_tokens = anthReq.max_tokens;
   }
@@ -311,22 +428,34 @@ export function translateOpenAIToAnthropicResponse(openaiResp, fallbackModel = '
   const msg = choice?.message || {};
   const content = [];
 
-  const reasoning = typeof msg.reasoning_content === 'string'
-    ? msg.reasoning_content
-    : (typeof msg.reasoning === 'string' ? msg.reasoning : '');
+  let reasoning = extractReasoningFromObj(msg);
+  let rawText = '';
+  if (typeof msg.content === 'string' && msg.content.length > 0) {
+    rawText = msg.content;
+  } else if (Array.isArray(msg.content)) {
+    rawText = msg.content
+      .map((part) => (part && typeof part === 'object' && typeof part.text === 'string' ? part.text : ''))
+      .join('');
+  }
+  if (rawText) {
+    let inlineThink = '';
+    let cleanText = '';
+    const splitter = createThinkTagSplitter(
+      (t) => { inlineThink += t; },
+      (t) => { cleanText += t; },
+    );
+    splitter.push(rawText);
+    splitter.flush();
+    if (inlineThink) {
+      reasoning = reasoning ? `${reasoning}\n${inlineThink}` : inlineThink;
+    }
+    rawText = cleanText;
+  }
   if (reasoning) {
     content.push({ type: 'thinking', thinking: reasoning });
   }
-
-  if (typeof msg.content === 'string' && msg.content.length > 0) {
-    content.push({ type: 'text', text: msg.content });
-  } else if (Array.isArray(msg.content)) {
-    const joined = msg.content
-      .map((part) => (part && typeof part === 'object' && typeof part.text === 'string' ? part.text : ''))
-      .join('');
-    if (joined) {
-      content.push({ type: 'text', text: joined });
-    }
+  if (rawText) {
+    content.push({ type: 'text', text: rawText });
   }
 
   let emittedToolUse = false;
@@ -472,8 +601,12 @@ export async function handleOpenAIBridgeMessages(anthReq, bridgeCfg, req, res) {
 
   const fetchImpl = bridgeCfg.fetchImpl || globalThis.fetch;
 
-  async function doUpstreamFetch(includeStreamOptions) {
-    const openaiBody = translateAnthropicToOpenAI(anthReq, { includeStreamOptions });
+  async function doUpstreamFetch({ includeStreamOptions, includeReasoningEffort }) {
+    const openaiBody = translateAnthropicToOpenAI(anthReq, {
+      includeStreamOptions,
+      includeReasoningEffort,
+      fallbackThinkingEffort: bridgeCfg.thinkingEffort || '',
+    });
     return fetchImpl(targetUrl, {
       method: 'POST',
       headers,
@@ -483,17 +616,27 @@ export async function handleOpenAIBridgeMessages(anthReq, bridgeCfg, req, res) {
   }
 
   try {
-    let upstreamRes = await doUpstreamFetch(true);
+    let includeStreamOptions = Boolean(anthReq?.stream);
+    let includeReasoningEffort = true;
+    let upstreamRes = await doUpstreamFetch({ includeStreamOptions, includeReasoningEffort });
 
-    // Retry ONCE without stream_options if upstream rejects stream_options with HTTP 400.
-    if (anthReq?.stream && upstreamRes.status === 400) {
+    // Retry cleanly if upstream rejects optional stream_options or reasoning_effort with HTTP 400.
+    for (let retry = 0; retry < 2 && upstreamRes.status === 400; retry++) {
       const errText = await upstreamRes.text();
-      if (/stream_options/i.test(errText)) {
-        upstreamRes = await doUpstreamFetch(false);
-      } else {
+      let changed = false;
+      if (includeStreamOptions && /stream_options/i.test(errText)) {
+        includeStreamOptions = false;
+        changed = true;
+      }
+      if (includeReasoningEffort && /reasoning_effort|unknown.*parameter|unsupported.*parameter|extra_forbidden|unrecognized/i.test(errText)) {
+        includeReasoningEffort = false;
+        changed = true;
+      }
+      if (!changed) {
         writeAnthropicError(res, 400, extractUpstreamErrorMessage(errText, 400, secrets));
         return;
       }
+      upstreamRes = await doUpstreamFetch({ includeStreamOptions, includeReasoningEffort });
     }
 
     if (!upstreamRes.ok) {
@@ -594,6 +737,28 @@ export async function handleOpenAIBridgeMessages(anthReq, bridgeCfg, req, res) {
       return idx;
     };
 
+    const emitThinkingChunk = (text) => {
+      if (!text) return;
+      const idx = ensureTextOrThinkingBlock('thinking');
+      sendSSE(res, 'content_block_delta', {
+        type: 'content_block_delta',
+        index: idx,
+        delta: { type: 'thinking_delta', thinking: text },
+      });
+    };
+
+    const emitTextChunk = (text) => {
+      if (!text) return;
+      const idx = ensureTextOrThinkingBlock('text');
+      sendSSE(res, 'content_block_delta', {
+        type: 'content_block_delta',
+        index: idx,
+        delta: { type: 'text_delta', text },
+      });
+    };
+
+    const thinkTagSplitter = createThinkTagSplitter(emitThinkingChunk, emitTextChunk);
+
     const processChunkObj = (chunk) => {
       if (!chunk || typeof chunk !== 'object') return;
       if (typeof chunk.id === 'string' && chunk.id && !messageStarted) {
@@ -620,28 +785,17 @@ export async function handleOpenAIBridgeMessages(anthReq, bridgeCfg, req, res) {
 
       const delta = choice.delta || {};
 
-      const reasoningChunk = typeof delta.reasoning_content === 'string'
-        ? delta.reasoning_content
-        : (typeof delta.reasoning === 'string' ? delta.reasoning : '');
+      const reasoningChunk = extractReasoningFromObj(delta);
       if (reasoningChunk) {
-        const idx = ensureTextOrThinkingBlock('thinking');
-        sendSSE(res, 'content_block_delta', {
-          type: 'content_block_delta',
-          index: idx,
-          delta: { type: 'thinking_delta', thinking: reasoningChunk },
-        });
+        emitThinkingChunk(reasoningChunk);
       }
 
       if (typeof delta.content === 'string' && delta.content.length > 0) {
-        const idx = ensureTextOrThinkingBlock('text');
-        sendSSE(res, 'content_block_delta', {
-          type: 'content_block_delta',
-          index: idx,
-          delta: { type: 'text_delta', text: delta.content },
-        });
+        thinkTagSplitter.push(delta.content);
       }
 
       if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+        thinkTagSplitter.flush();
         ensureMessageStart();
         closeActiveBlock();
         for (const tc of delta.tool_calls) {
@@ -719,6 +873,7 @@ export async function handleOpenAIBridgeMessages(anthReq, bridgeCfg, req, res) {
       }
     }
 
+    thinkTagSplitter.flush();
     ensureMessageStart();
     closeActiveBlock();
     const openToolsSorted = Array.from(toolBlocks.values()).sort((a, b) => a.blockIndex - b.blockIndex);

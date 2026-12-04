@@ -88,12 +88,141 @@ type openAITool struct {
 }
 
 type openAIChatRequest struct {
-	Model         string               `json:"model"`
-	Messages      []openAIMessage      `json:"messages"`
-	Tools         []openAITool         `json:"tools,omitempty"`
-	MaxTokens     int                  `json:"max_tokens,omitempty"`
-	Stream        bool                 `json:"stream"`
-	StreamOptions *openAIStreamOptions `json:"stream_options,omitempty"`
+	Model           string               `json:"model"`
+	Messages        []openAIMessage      `json:"messages"`
+	Tools           []openAITool         `json:"tools,omitempty"`
+	MaxTokens       int                  `json:"max_tokens,omitempty"`
+	ReasoningEffort string               `json:"reasoning_effort,omitempty"`
+	Stream          bool                 `json:"stream"`
+	StreamOptions   *openAIStreamOptions `json:"stream_options,omitempty"`
+}
+
+func mapOpenAIReasoningEffort(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case ThinkingLow:
+		return "low"
+	case ThinkingMedium:
+		return "medium"
+	case ThinkingHigh, ThinkingMax, "xhigh":
+		return "high"
+	default:
+		return ""
+	}
+}
+
+type openAIReasoningDetail struct {
+	Text    string `json:"text"`
+	Summary string `json:"summary"`
+	Content string `json:"content"`
+}
+
+func extractOpenAIReasoning(reasoningContent, reasoning, thinking string, details []openAIReasoningDetail) string {
+	if reasoningContent != "" {
+		return reasoningContent
+	}
+	if reasoning != "" {
+		return reasoning
+	}
+	if thinking != "" {
+		return thinking
+	}
+	if len(details) > 0 {
+		var sb strings.Builder
+		for _, d := range details {
+			switch {
+			case d.Text != "":
+				sb.WriteString(d.Text)
+			case d.Summary != "":
+				sb.WriteString(d.Summary)
+			case d.Content != "":
+				sb.WriteString(d.Content)
+			}
+		}
+		return sb.String()
+	}
+	return ""
+}
+
+type thinkTagSplitter struct {
+	inThink    bool
+	pending    string
+	onThinking func(string)
+	onText     func(string)
+}
+
+func (s *thinkTagSplitter) trailingPrefixLen(str, tag string) int {
+	maxLen := len(tag) - 1
+	if len(str) < maxLen {
+		maxLen = len(str)
+	}
+	for l := maxLen; l > 0; l-- {
+		if strings.EqualFold(str[len(str)-l:], tag[:l]) {
+			return l
+		}
+	}
+	return 0
+}
+
+func (s *thinkTagSplitter) Push(chunk string) {
+	if chunk == "" {
+		return
+	}
+	const openTag = "<think>"
+	const closeTag = "</think>"
+	s.pending += chunk
+	for len(s.pending) > 0 {
+		lower := strings.ToLower(s.pending)
+		if !s.inThink {
+			if idx := strings.Index(lower, openTag); idx >= 0 {
+				if idx > 0 && s.onText != nil {
+					s.onText(s.pending[:idx])
+				}
+				s.pending = s.pending[idx+len(openTag):]
+				s.inThink = true
+				continue
+			}
+			keep := s.trailingPrefixLen(s.pending, openTag)
+			emitLen := len(s.pending) - keep
+			if emitLen > 0 {
+				if s.onText != nil {
+					s.onText(s.pending[:emitLen])
+				}
+				s.pending = s.pending[emitLen:]
+			}
+			return
+		}
+		if idx := strings.Index(lower, closeTag); idx >= 0 {
+			if idx > 0 && s.onThinking != nil {
+				s.onThinking(s.pending[:idx])
+			}
+			s.pending = s.pending[idx+len(closeTag):]
+			s.inThink = false
+			continue
+		}
+		keep := s.trailingPrefixLen(s.pending, closeTag)
+		emitLen := len(s.pending) - keep
+		if emitLen > 0 {
+			if s.onThinking != nil {
+				s.onThinking(s.pending[:emitLen])
+			}
+			s.pending = s.pending[emitLen:]
+		}
+		return
+	}
+}
+
+func (s *thinkTagSplitter) Flush() {
+	if s.pending == "" {
+		return
+	}
+	if s.inThink {
+		if s.onThinking != nil {
+			s.onThinking(s.pending)
+		}
+	} else if s.onText != nil {
+		s.onText(s.pending)
+	}
+	s.pending = ""
 }
 
 func strPtr(s string) *string {
@@ -281,12 +410,13 @@ func (c *Client) streamOpenAIMessage(ctx context.Context, req StreamRequest, cb 
 	}
 
 	wireReq := openAIChatRequest{
-		Model:         model,
-		Messages:      buildOpenAIMessages(req.System, req.Messages),
-		Tools:         buildOpenAITools(req.Tools),
-		MaxTokens:     maxTokens,
-		Stream:        true,
-		StreamOptions: &openAIStreamOptions{IncludeUsage: true},
+		Model:           model,
+		Messages:        buildOpenAIMessages(req.System, req.Messages),
+		Tools:           buildOpenAITools(req.Tools),
+		MaxTokens:       maxTokens,
+		ReasoningEffort: mapOpenAIReasoningEffort(req.ThinkingEffort),
+		Stream:          true,
+		StreamOptions:   &openAIStreamOptions{IncludeUsage: true},
 	}
 
 	reqCtx := ctx
@@ -321,19 +451,31 @@ func (c *Client) streamOpenAIMessage(ctx context.Context, req StreamRequest, cb 
 		return StreamResult{}, err
 	}
 
-	// Automatically retry once without stream_options if upstream rejects it with HTTP 400.
-	if resp.StatusCode == http.StatusBadRequest {
+	// Automatically retry without optional stream_options / reasoning_effort if upstream rejects them with HTTP 400.
+	for retry := 0; retry < 2 && resp.StatusCode == http.StatusBadRequest; retry++ {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		resp.Body.Close()
 
-		if reqCtx.Err() == nil && strings.Contains(strings.ToLower(string(errBody)), "stream_options") {
+		lowerErr := strings.ToLower(string(errBody))
+		changed := false
+		if wireReq.StreamOptions != nil && strings.Contains(lowerErr, "stream_options") {
 			wireReq.StreamOptions = nil
-			resp, err = doRequest(wireReq)
-			if err != nil {
-				return StreamResult{}, err
-			}
-		} else {
-			return StreamResult{}, parseAPIError(resp.StatusCode, errBody, c.apiKey)
+			changed = true
+		}
+		if wireReq.ReasoningEffort != "" && (strings.Contains(lowerErr, "reasoning_effort") ||
+			strings.Contains(lowerErr, "unknown") ||
+			strings.Contains(lowerErr, "unsupported") ||
+			strings.Contains(lowerErr, "unrecognized") ||
+			strings.Contains(lowerErr, "extra_forbidden")) {
+			wireReq.ReasoningEffort = ""
+			changed = true
+		}
+		if !changed || reqCtx.Err() != nil {
+			return StreamResult{}, parseAPIError(http.StatusBadRequest, errBody, c.apiKey)
+		}
+		resp, err = doRequest(wireReq)
+		if err != nil {
+			return StreamResult{}, err
 		}
 	}
 	defer resp.Body.Close()
@@ -381,11 +523,13 @@ type openAIStreamChunk struct {
 	Choices []struct {
 		Index int `json:"index"`
 		Delta struct {
-			Role             string                `json:"role"`
-			Content          string                `json:"content"`
-			ReasoningContent string                `json:"reasoning_content"`
-			Reasoning        string                `json:"reasoning"`
-			ToolCalls        []openAIDeltaToolCall `json:"tool_calls"`
+			Role             string                  `json:"role"`
+			Content          string                  `json:"content"`
+			ReasoningContent string                  `json:"reasoning_content"`
+			Reasoning        string                  `json:"reasoning"`
+			Thinking         string                  `json:"thinking"`
+			ReasoningDetails []openAIReasoningDetail `json:"reasoning_details"`
+			ToolCalls        []openAIDeltaToolCall   `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -429,6 +573,26 @@ func (c *Client) consumeOpenAISSEStream(ctx context.Context, statusCode int, r i
 		sawDone      bool
 		dataLines    []string
 	)
+
+	emitThinking := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		thinkingBuf.WriteString(chunk)
+		if cb.OnThinkingDelta != nil {
+			cb.OnThinkingDelta(chunk)
+		}
+	}
+	emitText := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		textBuf.WriteString(chunk)
+		if cb.OnTextDelta != nil {
+			cb.OnTextDelta(chunk)
+		}
+	}
+	splitter := &thinkTagSplitter{onThinking: emitThinking, onText: emitText}
 
 	dispatchFrame := func() (bool, error) {
 		if len(dataLines) == 0 {
@@ -478,22 +642,18 @@ func (c *Client) consumeOpenAISSEStream(ctx context.Context, statusCode int, r i
 		if len(chunk.Choices) > 0 {
 			ch := chunk.Choices[0]
 
-			reasoning := ch.Delta.ReasoningContent
-			if reasoning == "" {
-				reasoning = ch.Delta.Reasoning
-			}
+			reasoning := extractOpenAIReasoning(
+				ch.Delta.ReasoningContent,
+				ch.Delta.Reasoning,
+				ch.Delta.Thinking,
+				ch.Delta.ReasoningDetails,
+			)
 			if reasoning != "" {
-				thinkingBuf.WriteString(reasoning)
-				if cb.OnThinkingDelta != nil {
-					cb.OnThinkingDelta(reasoning)
-				}
+				emitThinking(reasoning)
 			}
 
 			if ch.Delta.Content != "" {
-				textBuf.WriteString(ch.Delta.Content)
-				if cb.OnTextDelta != nil {
-					cb.OnTextDelta(ch.Delta.Content)
-				}
+				splitter.Push(ch.Delta.Content)
 			}
 
 			for _, tc := range ch.Delta.ToolCalls {
@@ -598,6 +758,7 @@ func (c *Client) consumeOpenAISSEStream(ctx context.Context, statusCode int, r i
 	if ctx.Err() != nil {
 		return StreamResult{}, ctx.Err()
 	}
+	splitter.Flush()
 	if !sawAnyChunk && !sawDone {
 		return StreamResult{}, fmt.Errorf("%w: empty SSE stream from upstream", ErrAPI)
 	}
@@ -664,10 +825,12 @@ func (c *Client) parseOpenAINonStreamingFallback(statusCode int, body []byte, cb
 		Model   string `json:"model"`
 		Choices []struct {
 			Message struct {
-				Content          string           `json:"content"`
-				ReasoningContent string           `json:"reasoning_content"`
-				Reasoning        string           `json:"reasoning"`
-				ToolCalls        []openAIToolCall `json:"tool_calls"`
+				Content          string                  `json:"content"`
+				ReasoningContent string                  `json:"reasoning_content"`
+				Reasoning        string                  `json:"reasoning"`
+				Thinking         string                  `json:"thinking"`
+				ReasoningDetails []openAIReasoningDetail `json:"reasoning_details"`
+				ToolCalls        []openAIToolCall        `json:"tool_calls"`
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
@@ -698,26 +861,39 @@ func (c *Client) parseOpenAINonStreamingFallback(statusCode int, body []byte, cb
 		ch := parsed.Choices[0]
 		finishReason = ch.FinishReason
 
-		reasoning := ch.Message.ReasoningContent
-		if reasoning == "" {
-			reasoning = ch.Message.Reasoning
+		var thinkOut, textOut strings.Builder
+		if r := extractOpenAIReasoning(
+			ch.Message.ReasoningContent,
+			ch.Message.Reasoning,
+			ch.Message.Thinking,
+			ch.Message.ReasoningDetails,
+		); r != "" {
+			thinkOut.WriteString(r)
 		}
-		if reasoning != "" {
+		if ch.Message.Content != "" {
+			sp := &thinkTagSplitter{
+				onThinking: func(s string) { thinkOut.WriteString(s) },
+				onText:     func(s string) { textOut.WriteString(s) },
+			}
+			sp.Push(ch.Message.Content)
+			sp.Flush()
+		}
+		if thinkStr := thinkOut.String(); thinkStr != "" {
 			if cb.OnThinkingDelta != nil {
-				cb.OnThinkingDelta(reasoning)
+				cb.OnThinkingDelta(thinkStr)
 			}
 			res.Content = append(res.Content, ContentBlock{
 				Type:     "thinking",
-				Thinking: reasoning,
+				Thinking: thinkStr,
 			})
 		}
-		if ch.Message.Content != "" {
+		if textStr := textOut.String(); textStr != "" {
 			if cb.OnTextDelta != nil {
-				cb.OnTextDelta(ch.Message.Content)
+				cb.OnTextDelta(textStr)
 			}
 			res.Content = append(res.Content, ContentBlock{
 				Type: "text",
-				Text: ch.Message.Content,
+				Text: textStr,
 			})
 		}
 		for i, tc := range ch.Message.ToolCalls {

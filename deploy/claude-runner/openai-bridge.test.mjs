@@ -370,3 +370,84 @@ test('non-streaming bridge response translation and secret redaction on upstream
   assert.equal(direct.content.length, 2);
   assert.equal(direct.content[0].type, 'thinking');
 });
+
+test('bridge forwards reasoning_effort with 400 fallback and extracts reasoning_details + inline <think> tags', async (t) => {
+  const seenBodies = [];
+  let attempt = 0;
+
+  const upstream = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const parsed = JSON.parse(raw);
+      seenBodies.push(parsed);
+      attempt++;
+      if (attempt === 1 && parsed.reasoning_effort) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported parameter: reasoning_effort' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const chunks = [
+        { id: 'c1', model: 'deepseek-r1', choices: [{ index: 0, delta: { reasoning_details: [{ type: 'reasoning.summary', summary: 'Step0 ' }] } }] },
+        { id: 'c1', model: 'deepseek-r1', choices: [{ index: 0, delta: { content: '<thi' } }] },
+        { id: 'c1', model: 'deepseek-r1', choices: [{ index: 0, delta: { content: 'nk>Step1</thi' } }] },
+        { id: 'c1', model: 'deepseek-r1', choices: [{ index: 0, delta: { content: 'nk>Final answer' }, finish_reason: 'stop' }] },
+      ];
+      for (const ch of chunks) {
+        res.write(`data: ${JSON.stringify(ch)}\n\n`);
+      }
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  t.after(() => upstream.close());
+
+  const bridgeSrv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      handleOpenAIBridgeMessages(
+        JSON.parse(raw),
+        {
+          upstreamBaseUrl: `http://127.0.0.1:${upstream.address().port}/v1`,
+          apiKey: 'sk-test-reason-1234',
+          authHeaderMode: 'bearer',
+          thinkingEffort: 'medium',
+        },
+        req,
+        res,
+      );
+    });
+  });
+  await new Promise((r) => bridgeSrv.listen(0, '127.0.0.1', r));
+  t.after(() => bridgeSrv.close());
+
+  const res = await fetch(`http://127.0.0.1:${bridgeSrv.address().port}/v1/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek-r1',
+      stream: true,
+      output_config: { effort: 'high' },
+      messages: [{ role: 'user', content: 'think test' }],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sseText = await res.text();
+  assert.equal(seenBodies.length, 2);
+  assert.equal(seenBodies[0].reasoning_effort, 'high');
+  assert.equal(seenBodies[1].reasoning_effort, undefined);
+
+  let thinking = '';
+  let text = '';
+  for (const line of sseText.split('\n')) {
+    if (!line.startsWith('data: ')) continue;
+    const ev = JSON.parse(line.slice(6));
+    if (ev.type === 'content_block_delta' && ev.delta?.type === 'thinking_delta') thinking += ev.delta.thinking;
+    if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') text += ev.delta.text;
+  }
+  assert.equal(thinking, 'Step0 Step1');
+  assert.equal(text, 'Final answer');
+});

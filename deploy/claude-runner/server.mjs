@@ -286,6 +286,7 @@ export function createRunnerServer(options = {}) {
           upstreamBaseUrl: baseUrl,
           apiKey,
           authHeaderMode,
+          thinkingEffort,
         });
         const addr = server.address();
         const boundPort = (addr && typeof addr === 'object' && addr.port)
