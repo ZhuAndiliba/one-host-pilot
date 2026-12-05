@@ -23,7 +23,6 @@ import type {
   ServerNode,
   SystemdUnit,
   TerminalPreflightResponse,
-  UnmappedHostProcess,
 } from '@/types/domain'
 import {
   CLAUDE_DEFAULTS,
@@ -65,7 +64,6 @@ interface DemoState {
   credentials: Record<string, HostCredentialSummary[]>
   projects: Project[]
   services: BusinessService[]
-  unmappedProcesses: UnmappedHostProcess[]
   domains: RegisteredDomain[]
   endpoints: HostnameEndpoint[]
   dnsAccounts: DNSProviderAccountDTO[]
@@ -205,7 +203,7 @@ function createInitialDemoState(): DemoState {
           id: 'anom-sg-billing-exited',
           severity: 'critical',
           title: '容器 billing-worker 已退出 (Exit 137)',
-          brief: '账单结算容器触发 OOMKilled (Exit 137)，可点击直达 Docker 页签或在 Claude 中发起写前审批重启。',
+          brief: '容器因内存不足（OOMKilled，Exit 137）退出。',
           pluginId: 'docker',
           targetTab: 'docker',
           targetObjectId: 'ctr-sg-billing-worker',
@@ -247,8 +245,8 @@ function createInitialDemoState(): DemoState {
         {
           id: 'anom-tyo-pg-wal',
           severity: 'warning',
-          title: '断联前残留：postgresql@16 复制槽延迟告警',
-          brief: '探针断联前检测到 WAL 复制延迟超过 120s；按语义铁律，断联绝不视为故障恢复，写操作已冻结。',
+          title: 'postgresql@16 复制槽延迟告警（断联前）',
+          brief: '探针断联前检测到 WAL 复制延迟超过 120s；当前主机已断联，暂不支持写操作。',
           pluginId: 'systemd',
           targetTab: 'systemd',
           targetObjectId: 'unit-tyo-pg',
@@ -258,7 +256,7 @@ function createInitialDemoState(): DemoState {
           persistedBeforeDisconnect: true,
         },
       ],
-      probeNote: '探针已断联 27 分钟，当前展示最后一次有效快照并拦截所有写操作（HTTP 409）。',
+      probeNote: '探针已断联 27 分钟，当前展示断联前最后一次快照，写操作已暂停。',
     },
   ]
 
@@ -595,7 +593,7 @@ function createInitialDemoState(): DemoState {
           listeningPorts: ['0.0.0.0:22'],
           systemdUnit: 'ssh.service',
           protected: true,
-          protectedReason: '核心 SSH 守护进程受内核红线保护',
+          protectedReason: 'SSH 核心守护进程，禁止终止以防失联',
         },
         {
           pid: 1124,
@@ -630,7 +628,7 @@ function createInitialDemoState(): DemoState {
           listeningPorts: [],
           systemdUnit: 'ohp-probe.service',
           protected: true,
-          protectedReason: 'OH Pilot 只读探针进程受内核保护',
+          protectedReason: 'OH Pilot 探针进程，请在 systemd 页签操作',
         },
         {
           pid: 2310,
@@ -906,7 +904,7 @@ function createInitialDemoState(): DemoState {
           listeningPorts: ['0.0.0.0:22'],
           systemdUnit: 'ssh.service',
           protected: true,
-          protectedReason: '核心 SSH 守护进程受内核红线保护',
+          protectedReason: 'SSH 核心守护进程，禁止终止以防失联',
         },
         {
           pid: 1320,
@@ -924,7 +922,7 @@ function createInitialDemoState(): DemoState {
           listeningPorts: [],
           systemdUnit: 'ohp-probe.service',
           protected: true,
-          protectedReason: 'OH Pilot 只读探针进程受内核保护',
+          protectedReason: 'OH Pilot 探针进程，请在 systemd 页签操作',
         },
         {
           pid: 3102,
@@ -1451,31 +1449,6 @@ function createInitialDemoState(): DemoState {
     },
   ]
 
-  const unmappedProcesses: UnmappedHostProcess[] = [
-    {
-      id: 'unmap-hk-node',
-      hostId: 'host-hk-edge-01',
-      processName: 'node',
-      pid: 4210,
-      runtimeType: 'process',
-      commandLine: 'node /srv/scripts/edge-cron.mjs --interval 60s',
-      cwd: '/srv/scripts',
-      memMb: 124.6,
-      reason: '未显式绑定业务服务；与 sg-app-01 同名 node 进程按宿主机独立呈现，绝不自动合并。',
-    },
-    {
-      id: 'unmap-sg-node',
-      hostId: 'host-sg-app-01',
-      processName: 'node',
-      pid: 6188,
-      runtimeType: 'process',
-      commandLine: 'node /opt/analytics/batch-export.js --out /data/exports',
-      cwd: '/opt/analytics',
-      memMb: 342.0,
-      reason: '未显式绑定业务服务；与 hk-edge-01 同名 node 进程按宿主机独立呈现，绝不自动合并。',
-    },
-  ]
-
   const dnsAccounts: DNSProviderAccountDTO[] = [
     {
       id: 'acct-cf-demo',
@@ -1652,9 +1625,9 @@ function createInitialDemoState(): DemoState {
       expectedValue: '203.0.113.10',
       observedValue: '203.0.113.10',
       dnsMatch: true,
-      observedFrom: 'ohpd 主控节点 (单点观测)',
+      observedFrom: '主控节点',
       observedAt: nowIso(-120),
-      singlePointDisclaimer: '该结果仅代表控制面单点 DNS/TLS/HTTP 观测，不等同于全球多地域拨测。',
+      singlePointDisclaimer: '主控单点观测',
       tlsStatus: 'valid',
       tlsIssuer: "Let's Encrypt R11",
       tlsExpiresAt: nowIso(86400 * 68),
@@ -1674,9 +1647,9 @@ function createInitialDemoState(): DemoState {
       expectedValue: '203.0.113.10',
       observedValue: '203.0.113.10',
       dnsMatch: true,
-      observedFrom: 'ohpd 主控节点 (单点观测)',
+      observedFrom: '主控节点',
       observedAt: nowIso(-120),
-      singlePointDisclaimer: '该结果仅代表控制面单点 DNS/TLS/HTTP 观测，不等同于全球多地域拨测。',
+      singlePointDisclaimer: '主控单点观测',
       tlsStatus: 'valid',
       tlsIssuer: "Let's Encrypt R11",
       tlsExpiresAt: nowIso(86400 * 68),
@@ -1696,9 +1669,9 @@ function createInitialDemoState(): DemoState {
       expectedValue: '198.51.100.24',
       observedValue: '198.51.100.24',
       dnsMatch: true,
-      observedFrom: 'ohpd 主控节点 (单点观测)',
+      observedFrom: '主控节点',
       observedAt: nowIso(-120),
-      singlePointDisclaimer: '该结果仅代表控制面单点 DNS/TLS/HTTP 观测，不等同于全球多地域拨测。',
+      singlePointDisclaimer: '主控单点观测',
       tlsStatus: 'expiring',
       tlsIssuer: "Let's Encrypt R11",
       tlsExpiresAt: nowIso(86400 * 21),
@@ -1719,9 +1692,9 @@ function createInitialDemoState(): DemoState {
       expectedValue: '203.0.113.10',
       observedValue: '203.0.113.10',
       dnsMatch: true,
-      observedFrom: 'ohpd 主控节点 (单点观测)',
+      observedFrom: '主控节点',
       observedAt: nowIso(-120),
-      singlePointDisclaimer: '该结果仅代表控制面单点 DNS/TLS/HTTP 观测，不等同于全球多地域拨测。',
+      singlePointDisclaimer: '主控单点观测',
       tlsStatus: 'valid',
       tlsIssuer: "Let's Encrypt R11",
       tlsExpiresAt: nowIso(86400 * 52),
@@ -1768,7 +1741,7 @@ function createInitialDemoState(): DemoState {
       targetLabel: 'postgresql@16.service',
       action: 'systemd_reload',
       result: 'blocked',
-      detail: '主机 tokyo-db-01 处于断联状态，内核按安全红线拒绝执行写操作 (HTTP 409)。',
+      detail: '主机 tokyo-db-01 已断联，已拒绝执行写操作。',
       viaConfirmation: true,
     },
     {
@@ -1807,7 +1780,7 @@ function createInitialDemoState(): DemoState {
     hasApiKey: true,
     authHeaderMode: 'x-api-key',
     defaultModel: '',
-    customModels: ['claude-sonnet-5-5', 'claude-opus-4-6'],
+    customModels: ['claude-sonnet-4-6', 'claude-opus-4-6'],
     thinkingEffort: 'medium',
     showThinking: true,
     maxTokens: CLAUDE_DEFAULTS.maxTokens,
@@ -1816,7 +1789,7 @@ function createInitialDemoState(): DemoState {
     customSystemPrompt:
       '排查时优先汇总根因结论与影响范围；涉及 sg-app-01 变更前务必给出清晰的 Diff 与回滚说明。',
     kernelSystemPrompt:
-      '【内核硬红线】1) 严禁触碰 sshd / ohp-* 核心服务与 /etc/ohp/ 密钥目录；2) 断联主机冻结全部写操作；3) 全局急停开启后仅允许只读巡检；4) 所有写工具自动备份并写入审计日志。',
+      '【内置安全规则】1) 禁止修改或停止 sshd / ohp-* 核心服务及访问 /etc/ohp/ 密钥目录；2) 断联主机禁止写操作；3) 开启全局急停后仅允许只读排查；4) 所有写操作自动备份并记录操作日志。',
     globalWriteKillSwitch: false,
     updatedAt: tsRecent,
   }
@@ -1830,7 +1803,7 @@ function createInitialDemoState(): DemoState {
       debugShellEnabled: true,
       debugShellActive: true,
       debugShellRemainingSec: 0,
-      hostNote: '香港边缘网关：允许全授权自动化排查与常开受控调试命令。',
+      hostNote: '香港边缘网关：允许自动修复与 SSH 调试命令。',
       updatedAt: tsRecent,
     },
     'host-sg-app-01': {
@@ -1865,7 +1838,7 @@ function createInitialDemoState(): DemoState {
     scopeLabel: '全局运维视角',
     scopeSublabel: '全部服务器 · 服务 · 域名资产',
     scopeRoutePath: '/',
-    model: 'claude-sonnet-5-5',
+    model: 'claude-sonnet-4-6',
     thinkingEffort: 'medium',
     cliSessionId: 'demo-cli-8f2a19c0-4b3e',
     lastContextTokens: 12740,
@@ -1898,7 +1871,7 @@ function createInitialDemoState(): DemoState {
 | --- | --- | --- | --- | --- |
 | \`hk-edge-01\` | 在线 | 全授权 | CPU 24.6% · 磁盘 48.2% | 无异常，边缘反代与宝塔站点正常 |
 | \`sg-app-01\` | 在线 | 审批写 | CPU 54.2% · \`/data\` **88.4%** | **\`billing-worker\` 容器 Exit 137**、\`/data\` 高水位 |
-| \`tokyo-db-01\` | 断联 (27m) | 只读 | 快照冻结 | 断联前残留 \`postgresql@16\` 复制延迟（已冻结写操作） |
+| \`tokyo-db-01\` | 断联 (27m) | 只读 | 已断联 | \`postgresql@16\` 复制延迟（断联前，写操作已暂停） |
 
 ### 推荐下一步（可直接在本窗口体验）
 1. 输入 **「帮我重启 sg-app-01 的 billing-worker 容器」** — 体验 **红/绿 Diff 写前审批 + 悬浮实时终端直播**。
@@ -1921,7 +1894,7 @@ function createInitialDemoState(): DemoState {
           },
         ],
         status: 'done',
-        model: 'claude-sonnet-5-5',
+        model: 'claude-sonnet-4-6',
         thinkingEffort: 'medium',
         inputTokens: 12740,
         outputTokens: 486,
@@ -1938,7 +1911,6 @@ function createInitialDemoState(): DemoState {
     credentials,
     projects,
     services,
-    unmappedProcesses,
     domains,
     endpoints,
     dnsAccounts,
@@ -2028,10 +2000,6 @@ export function resetDemoState(): void {
   }
   activeApprovalWaiters.clear()
   state = createInitialDemoState()
-}
-
-export function getDemoUnmappedProcesses(): UnmappedHostProcess[] {
-  return clone(state.unmappedProcesses)
 }
 
 function clone<T>(val: T): T {
@@ -2151,7 +2119,7 @@ function handleHostAction<T>(
       targetLabel: body.targetLabel,
       action: body.actionCode || body.action || 'host_action',
       result: 'blocked',
-      detail: `主机 ${host.name} 当前处于断联状态，内核已拦截写操作并保留历史快照 (HTTP 409)。`,
+      detail: `主机 ${host.name} 已断联，已阻止本次写操作。`,
       viaConfirmation: Boolean(body.viaConfirmation),
     })
     return makeResponse<T>(
@@ -2159,7 +2127,7 @@ function handleHostAction<T>(
       {
         ok: false,
         result: 'blocked',
-        message: `主机 ${host.name} 当前探针已断联，禁止执行任何写操作（断联 ≠ 故障恢复）。`,
+        message: `主机 ${host.name} 探针已断联，暂不支持执行写操作。`,
         auditLog,
       },
       url,
@@ -2303,7 +2271,7 @@ export async function handleDemoApiRequest<T>(
     const pid = decodeURIComponent(pluginSettingsMatch[1]!)
     const plugin = state.plugins.find((p) => p.id === pid)
     if (!plugin) {
-      return makeResponse(404, { error: 'plugin not found' }, rawUrl, accept)
+      return makeResponse(404, { error: '插件不存在' }, rawUrl, accept)
     }
     const scopeHostId = (qs.get('hostId') || '').trim() || 'global'
     const storeKey = `${pid}:${scopeHostId}`
@@ -2659,7 +2627,7 @@ export async function handleDemoApiRequest<T>(
           targetLabel: project,
           action: 'compose_update',
           result: 'blocked',
-          detail: '断联主机禁止保存 Compose 文件 (HTTP 409)。',
+          detail: '断联主机禁止保存 Compose 文件。',
           viaConfirmation: Boolean(body.viaConfirmation),
         })
         return makeResponse(409, { ok: false, message: '主机已断联，禁止写入。', auditLog }, rawUrl, accept)
@@ -2724,7 +2692,7 @@ export async function handleDemoApiRequest<T>(
           targetLabel: unit,
           action: 'systemd_unit_edit',
           result: 'blocked',
-          detail: '断联主机禁止编辑 systemd 单元文件 (HTTP 409)。',
+          detail: '断联主机禁止编辑 systemd 单元文件。',
           viaConfirmation: Boolean(body.viaConfirmation),
         })
         return makeResponse(409, { ok: false, message: '主机已断联，禁止写入。', auditLog }, rawUrl, accept)
@@ -3100,7 +3068,7 @@ export async function handleDemoApiRequest<T>(
         targetLabel: String(body.targetLabel || hostId),
         action: String(body.action || 'bt_action'),
         result: 'blocked',
-        detail: '断联主机拦截宝塔面板写操作 (HTTP 409)。',
+        detail: '断联主机已拦截宝塔面板写操作。',
         viaConfirmation: Boolean(body.viaConfirmation),
       })
       return makeResponse(409, { ok: false, result: 'blocked', message: '主机已断联，操作已拦截。', auditLog }, rawUrl, accept)
@@ -3527,7 +3495,7 @@ export async function handleDemoApiRequest<T>(
         ? 'openai'
         : 'anthropic'
     const fallbackModel =
-      fmt === 'openai' ? 'gpt-5' : state.claudeConfig.customModels[0] || 'claude-sonnet-5-5'
+      fmt === 'openai' ? 'gpt-5' : state.claudeConfig.customModels[0] || 'claude-sonnet-4-6'
     return makeResponse(
       200,
       {
@@ -3558,9 +3526,8 @@ export async function handleDemoApiRequest<T>(
             { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro (Demo)', ownedBy: 'google' },
           ]
         : [
-            { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5 (Demo)', ownedBy: 'anthropic-relay' },
-            { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', ownedBy: 'anthropic-relay' },
             { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', ownedBy: 'anthropic-relay' },
+            { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', ownedBy: 'anthropic-relay' },
             { id: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5', ownedBy: 'anthropic-relay' },
           ]
     return makeResponse(
@@ -3928,7 +3895,7 @@ export async function streamDemoClaudeMessage(
       emit({ type: 'tool_done', data: { toolCall: tcDone } })
 
       await emitTextStreamed(
-        `已为你准备好在线模拟 **Web SSH 终端**入口（见上方快捷按钮）：\n\n1. 点击 **\`打开 hk-edge-01 SSH 终端\`** 或 **\`打开 sg-app-01 SSH 终端\`** 即可进入交互式终端。\n2. 跳转后顶部会出现安全的 **「运行 \`df -h && docker ps\`」** 确认条（绝不未经点击自动执行）。\n3. \`tokyo-db-01\` 当前处于断联状态，已按红线禁止建连。`,
+        `已为你准备好在线模拟 **Web SSH 终端**入口（见上方快捷按钮）：\n\n1. 点击 **\`打开 hk-edge-01 SSH 终端\`** 或 **\`打开 sg-app-01 SSH 终端\`** 即可进入交互式终端。\n2. 跳转后顶部会出现安全的 **「运行 \`df -h && docker ps\`」** 确认条（绝不未经点击自动执行）。\n3. \`tokyo-db-01\` 当前处于断联状态，暂不支持连接。`,
         emit,
         runSignal,
       )
@@ -3945,7 +3912,7 @@ export async function streamDemoClaudeMessage(
         emit({
           type: 'thinking_delta',
           data: {
-            delta: `目标主机为 ${targetHost.name}（授权级别 ${policy?.permissionTier ?? 'confirm_write'}，全局急停=${state.claudeConfig.globalWriteKillSwitch}）。先校验写权限与主机连通性，再发起受控容器重启。`,
+            delta: `目标主机为 ${targetHost.name}（授权级别 ${policy?.permissionTier ?? 'confirm_write'}，全局急停=${state.claudeConfig.globalWriteKillSwitch}）。先校验写权限与主机连通性，再发起容器重启。`,
           },
         })
         await sleepAbortable(200, runSignal)
@@ -4032,7 +3999,7 @@ export async function streamDemoClaudeMessage(
         )
       } else if (targetHost.probeStatus === 'disconnected') {
         await sleepAbortable(180, runSignal)
-        const errText = `主机 ${targetHost.name} 当前探针处于断联状态（硬红线规则），已拦截所有写操作。`
+        const errText = `主机 ${targetHost.name} 当前探针已断联，已拦截所有写操作。`
         emit({
           type: 'tool_chunk',
           data: {
@@ -4060,7 +4027,7 @@ export async function streamDemoClaudeMessage(
           executionMode: 'ssh',
           hostId: targetHost.id,
           hostName: targetHost.name,
-          summary: '断联主机写操作已被内核安全红线拦截',
+          summary: '断联主机写操作已被拦截',
           command: cmdStr,
           status: 'blocked',
           output: errText,
@@ -4072,7 +4039,7 @@ export async function streamDemoClaudeMessage(
         accToolCalls.push(tcBlocked)
         emit({ type: 'tool_done', data: { toolCall: tcBlocked } })
         await emitTextStreamed(
-          `已按安全红线拦截对断联主机 **\`${targetHost.name}\`** 的写操作。请先恢复探针心跳与网络连通性后再执行变更。`,
+          `主机 **\`${targetHost.name}\`** 当前已断联，已阻止本次写操作。请先恢复探针心跳与网络连通性后再执行变更。`,
           emit,
           runSignal,
         )
@@ -4474,7 +4441,7 @@ export function executeDemoShellCommand(host: ServerNode, rawCmd: string): {
         '  hostname                  查看当前主机名',
         '  uname -a                  查看内核与架构信息',
         '  uptime                    查看运行时长与平均负载',
-        '  df -h                     查看真实去重后的磁盘挂载点使用率',
+        '  df -h                     查看磁盘挂载点使用率',
         '  free -h                   查看内存使用概览',
         '  docker ps                 查看当前主机 Docker 容器状态',
         '  systemctl status nginx    查看 nginx.service 运行状态',

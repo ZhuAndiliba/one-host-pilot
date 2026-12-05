@@ -333,7 +333,7 @@ const currentPageScope = computed<ChatScope>(() => {
           type: 'service',
           targetId: svc.id,
           label: svc.name,
-          sublabel: proj ? `${proj.name} · 业务服务` : '业务服务',
+          sublabel: proj ? `${proj.name} · 服务` : '服务',
           routePath: route.fullPath,
         }
       }
@@ -355,7 +355,7 @@ const currentPageScope = computed<ChatScope>(() => {
           type: 'domain',
           targetId: ep.id,
           label: ep.fqdn,
-          sublabel: '主机名入口',
+          sublabel: '站点入口',
           routePath: route.fullPath,
         }
       }
@@ -368,7 +368,7 @@ const currentPageScope = computed<ChatScope>(() => {
           type: 'domain',
           targetId: dom.id,
           label: dom.domain,
-          sublabel: '注册域',
+          sublabel: '域名',
           routePath: route.fullPath,
         }
       }
@@ -1613,7 +1613,7 @@ onBeforeUnmount(() => {
               variant="ghost"
               size="icon-sm"
               class="h-7 w-7"
-              title="打开 Claude AI 运维中枢配置"
+              title="打开 Claude AI 配置"
               aria-label="打开 Claude 配置"
               @click="handleOpenConfigPage"
             >
@@ -1686,7 +1686,7 @@ onBeforeUnmount(() => {
                 v-if="canCompactSession"
                 type="button"
                 :disabled="claudeStore.isResponding.value || claudeStore.compactingSession.value"
-                title="调用 Claude Code 原生 /compact 压缩当前会话上下文，节省 tokens 并保留关键事实"
+                title="压缩当前对话上下文，节省 tokens 并保留关键信息"
                 class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:border-[var(--ll-marker)] hover:bg-[var(--ll-marker-soft)]/50 hover:text-[var(--ll-marker)] disabled:cursor-not-allowed disabled:opacity-50"
                 @click="claudeStore.compactActiveSession()"
               >
@@ -1987,7 +1987,7 @@ onBeforeUnmount(() => {
                 确认{{ pendingCleanup.label }}？
               </p>
               <p class="mt-0.5 text-[10.5px] text-ink-muted">
-                仅删除 AI 对话记录与工具快照，系统运维审计日志（audit_logs）将完整保留，不受任何影响。
+                仅删除 AI 对话记录与工具快照，系统运维审计日志将完整保留，不受任何影响。
               </p>
               <div class="mt-2 flex items-center justify-end gap-1.5">
                 <Button
@@ -2029,7 +2029,7 @@ onBeforeUnmount(() => {
               <div class="min-w-0 space-y-1">
                 <p class="font-semibold text-ink">尚未配置 Claude API Key</p>
                 <p class="text-[11.5px] leading-relaxed text-ink-2">
-                  Claude AI 为平台原生核心能力。配置 Anthropic API Key（或兼容中转接口）后即可开启实时排障、受控工具执行与悬浮终端直播。
+                  配置 API Key（支持 Anthropic 或兼容中转）后即可开始排障、审批执行变更并实时查看终端输出。
                 </p>
               </div>
             </div>
@@ -2060,7 +2060,7 @@ onBeforeUnmount(() => {
                 已就绪 · {{ shortScopeTag(activeScope) }}
               </p>
               <p class="text-[11.5px] leading-relaxed text-ink-muted">
-                支持实时巡检探针指标、容器与 systemd 日志、Nginx/域名链路；在主机授权范围内支持写前 Diff 审批、自动备份与悬浮终端实时跟播。
+                输入问题开始排障，或点击下方快捷提问。
               </p>
             </div>
             <InkDivider seed="claude-empty-div" label="快速开始排查" />
@@ -2629,7 +2629,7 @@ onBeforeUnmount(() => {
                       工具执行完毕，正在分析结果并思考…
                     </span>
                     <span v-else>
-                      正在连接 Claude 控制面并分析上下文…
+                      正在分析上下文…
                     </span>
                   </span>
                   <span
@@ -2758,7 +2758,7 @@ onBeforeUnmount(() => {
                 type="button"
                 :disabled="claudeStore.isResponding.value"
                 :aria-expanded="showThinkingPopover"
-                :title="`${activeThinkingMeta.label}思考：${activeThinkingMeta.hint}`"
+                :title="`思考：${activeThinkingMeta.label}（${activeThinkingMeta.hint}）`"
                 class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-50"
                 :class="
                   effectiveThinking === 'max' || effectiveThinking === 'high'

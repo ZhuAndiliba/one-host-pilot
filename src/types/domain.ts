@@ -122,7 +122,7 @@ export interface CollectorState {
 }
 
 /* ============================================================================
- * 2. 服务器与只读探针指标（支持缺测 null、重复旧样本、断联保留异常）
+ * 2. 服务器与只读探针指标（支持缺测 null、旧样本、断联保留异常）
  * ========================================================================== */
 
 export type ProbeStatus = 'online' | 'stale' | 'disconnected'
@@ -433,22 +433,6 @@ export interface BusinessService {
   opsNote?: string
 }
 
-/**
- * 宿主机上存在、但未人工显式绑定到业务服务的进程。
- * 用于明确呈现“不同主机的同名进程（如 node / worker）绝不自动归并为同一个服务”的原则。
- */
-export interface UnmappedHostProcess {
-  id: string
-  hostId: string
-  processName: string
-  pid: number
-  runtimeType: 'docker' | 'systemd' | 'process'
-  commandLine: string
-  cwd: string
-  memMb: number | null
-  reason: string
-}
-
 /* ============================================================================
  * 5. 域名资产（注册域 vs 主机名入口分离）
  * ========================================================================== */
@@ -514,7 +498,7 @@ export interface HostnameEndpoint {
 }
 
 /* ============================================================================
- * 6. Claude 只读排查聊天与作用域隔离
+ * 6. Claude AI 排查聊天与作用域隔离
  * ========================================================================== */
 
 export type ChatScopeType = 'global' | 'host' | 'service' | 'domain'

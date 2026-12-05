@@ -8,7 +8,6 @@ import {
   ArrowLeft,
   ArrowUp,
   ArrowUpRight,
-  Check,
   Clock,
   Server,
   ShieldAlert,
@@ -16,7 +15,6 @@ import {
   WifiOff,
 } from 'lucide-vue-next'
 import type { HostAnomaly, ServerNode } from '@/types/domain'
-import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useClaudeStore } from '@/stores/claude'
 import { useThemeStore } from '@/stores/theme'
@@ -43,7 +41,6 @@ const emit = defineEmits<{
 
 const route = useRoute()
 const router = useRouter()
-const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 const claudeStore = useClaudeStore()
 const { isLooseleaf } = useThemeStore()
@@ -62,7 +59,7 @@ const probeBadgeStatus = computed(() => {
 
 const probeBadgeLabel = computed(() => {
   if (props.host.probeStatus === 'disconnected') return '探针断联'
-  if (props.host.probeStatus === 'stale' || props.host.isRepeatedSample) return '重复旧样本'
+  if (props.host.probeStatus === 'stale' || props.host.isRepeatedSample) return '旧样本'
   return '在线'
 })
 
@@ -159,10 +156,6 @@ function handleAnomalyClick(anomaly: HostAnomaly) {
     tab: anomalyTabToDetailTab(anomaly.targetTab),
     objectId: anomaly.targetObjectId,
   })
-}
-
-function toggleAck(anomaly: HostAnomaly) {
-  opsStore.acknowledgeAnomaly(props.host.id, anomaly.id)
 }
 </script>
 
@@ -343,7 +336,7 @@ function toggleAck(anomaly: HostAnomaly) {
       </InkCard>
     </div>
 
-    <!-- 断联 / 重复旧样本 / 探针说明提示条 -->
+    <!-- 断联 / 旧样本 / 探针说明提示条 -->
     <div
       v-if="isDisconnected"
       :class="
@@ -416,19 +409,15 @@ function toggleAck(anomaly: HostAnomaly) {
             isLooseleaf
               ? [
                   'flex flex-wrap items-center justify-between gap-2 rounded-md border border-l-[3px] px-2.5 py-1.5 text-xs transition-all',
-                  anom.acknowledged
-                    ? 'border-border border-l-[var(--ll-muted-state-bar)] bg-muted/30 opacity-75'
-                    : anom.severity === 'critical'
-                      ? 'border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg/70'
-                      : 'border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] bg-status-warn-bg/70',
+                  anom.severity === 'critical'
+                    ? 'border-[var(--ll-danger-border)] border-l-[var(--ll-danger-bar)] bg-status-danger-bg/70'
+                    : 'border-[var(--ll-warn-border)] border-l-[var(--ll-warn-bar)] bg-status-warn-bg/70',
                 ]
               : [
                   'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors duration-150',
-                  anom.acknowledged
-                    ? 'border-border bg-background opacity-75'
-                    : anom.severity === 'critical'
-                      ? 'border-[var(--ll-danger-border)] bg-status-danger-bg/80'
-                      : 'border-[var(--ll-warn-border)] bg-status-warn-bg/80',
+                  anom.severity === 'critical'
+                    ? 'border-[var(--ll-danger-border)] bg-status-danger-bg/80'
+                    : 'border-[var(--ll-warn-border)] bg-status-warn-bg/80',
                 ]
           "
         >
@@ -440,10 +429,7 @@ function toggleAck(anomaly: HostAnomaly) {
             />
             <span class="font-medium text-ink">{{ anom.title }}</span>
             <Badge v-if="anom.persistedBeforeDisconnect" variant="danger" size="xs">
-              断联前遗留
-            </Badge>
-            <Badge v-if="anom.acknowledged" variant="muted" size="xs">
-              已阅
+              断联前告警
             </Badge>
             <span class="truncate text-[11px] text-ink-muted">
               {{ anom.brief }}
@@ -464,15 +450,6 @@ function toggleAck(anomaly: HostAnomaly) {
             >
               <Sparkles class="h-3 w-3" />
               <span>AI 排查</span>
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              class="h-6 px-1.5 text-[11px]"
-              @click="toggleAck(anom)"
-            >
-              <Check class="h-3 w-3" />
-              {{ anom.acknowledged ? '取消已阅' : '标为已阅' }}
             </Button>
             <Button
               size="xs"

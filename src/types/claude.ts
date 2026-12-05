@@ -100,7 +100,7 @@ export const CLAUDE_PERMISSION_TIERS: ReadonlyArray<{
     value: 'full_access',
     label: '全授权',
     shortLabel: '全授权',
-    desc: '免确认执行运维工具并常开自由 SSH 调试（仍受全局急停、备份与内核硬护栏约束）',
+    desc: '免确认执行运维工具并开启 SSH 调试（仍受全局急停、自动备份与危险命令拦截保护）',
     badgeStatus: 'danger',
   },
 ]

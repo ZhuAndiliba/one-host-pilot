@@ -709,7 +709,7 @@ export const claudeApi = {
     }
 
     if (!res.body) {
-      throw new ApiError('服务端未返回 SSE 响应流', res.status)
+      throw new ApiError('服务端未返回流式响应', res.status)
     }
 
     const reader = res.body.getReader()

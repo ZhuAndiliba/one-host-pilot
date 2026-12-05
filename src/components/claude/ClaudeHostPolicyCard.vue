@@ -152,7 +152,7 @@ async function handleEnableDebugShell() {
     nowMs.value = Date.now()
     opsStore.setFeedback(
       'warn',
-      `已为主机 ${props.hostName || props.hostId} 开启 ${selectedTtl.value} 分钟临时调试通道（方案 2），所有命令均受内核安全护栏约束并记录审计。`,
+      `已为 ${props.hostName || props.hostId} 开启 ${selectedTtl.value} 分钟临时调试权限，所有命令均会记录审计日志。`,
     )
     void opsStore.refreshAuditLogs()
   } catch (err) {
@@ -173,7 +173,7 @@ async function handleDisableDebugShell() {
     syncFromDto(dto)
     opsStore.setFeedback(
       'success',
-      `已立即关闭主机 ${props.hostName || props.hostId} 的临时自由调试通道。`,
+      `已关闭 ${props.hostName || props.hostId} 的临时调试权限。`,
     )
     void opsStore.refreshAuditLogs()
   } catch (err) {
@@ -224,7 +224,7 @@ watch(remainingSec, (sec, prev) => {
             class="inline-flex items-center gap-1 rounded-md border border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-purple-900)]"
           >
             <Terminal class="h-3 w-3" />
-            <span>方案 2 常开</span>
+            <span>调试命令已开启</span>
           </span>
           <Badge
             v-else-if="isDebugShellLive"
@@ -258,7 +258,7 @@ watch(remainingSec, (sec, prev) => {
       >
         <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span>
-          当前已开启<strong>全局 AI 写权限急停开关</strong>：所有主机的写入工具与方案 2 调试通道均被强制拦截。可在「插件与设置 → Claude AI 运维中枢」解除。
+          <strong>全局 AI 写操作已暂停</strong>：所有主机的写入与调试命令均被拦截，可在「插件与设置 → 系统设置」恢复。
         </span>
       </div>
 
@@ -268,7 +268,7 @@ watch(remainingSec, (sec, prev) => {
       >
         <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span>
-          当前主机探针处于断联状态（硬红线规则）：AI 写操作与临时调试命令将被自动拦截。
+          主机探针已断联，AI 写操作和调试命令已自动禁用。
         </span>
       </div>
 
@@ -279,7 +279,7 @@ watch(remainingSec, (sec, prev) => {
         <div class="space-y-1.5">
           <div class="flex items-center justify-between gap-2">
             <span class="text-[11.5px] font-medium text-ink">AI 工具与调试权限分级</span>
-            <span class="text-[11px] text-ink-muted">所有操作均受硬安全护栏 + 审计日志保护</span>
+            <span class="text-[11px] text-ink-muted">所有操作均记录审计日志并受安全限制保护</span>
           </div>
 
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -325,7 +325,7 @@ watch(remainingSec, (sec, prev) => {
           <textarea
             v-model="formHostNote"
             rows="2"
-            placeholder="例如：承载生产主库与网关，严禁随意重启数据库容器；Nginx 变更后需确认 /health 返回 200。"
+            placeholder="例如：承载生产主库与网关，请勿随意重启数据库容器；Nginx 变更后需确认 /health 返回 200。"
             class="w-full resize-y rounded-[6px] border border-border bg-card px-2.5 py-1.5 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-[var(--ds-gray-alpha-600)] focus:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)] focus:outline-none"
           />
         </div>
@@ -334,7 +334,7 @@ watch(remainingSec, (sec, prev) => {
           <p v-if="errorText" class="text-xs text-status-danger">{{ errorText }}</p>
           <span v-else class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
             <ShieldCheck class="h-3.5 w-3.5 text-status-ok" />
-            <span>严禁触碰 sshd、ohp-* 核心服务及 /etc/ohp/ 密钥目录</span>
+            <span>禁止修改 sshd、ohp-* 服务及 /etc/ohp/ 目录</span>
           </span>
 
           <Button
@@ -368,13 +368,13 @@ watch(remainingSec, (sec, prev) => {
                   :class="isFullAccess ? 'text-[var(--ds-purple-900)]' : 'text-status-warn'"
                 />
                 <span class="text-xs font-semibold text-ink">
-                  方案 2 · 自由调试命令通道（SSH Debug Shell）
+                  临时 SSH 调试命令
                 </span>
                 <span
                   v-if="isFullAccess"
                   class="inline-flex items-center gap-1 rounded-md border border-[var(--ds-purple-400)] bg-[var(--ds-background-100)]/60 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-purple-900)]"
                 >
-                  方案 2 已随全授权常开（受急停约束）
+                  全授权模式下已默认开启
                 </span>
                 <Badge v-else-if="isDebugShellLive" variant="warn" size="xs" mono>
                   已开启 · 剩余 {{ formattedCountdown }}
@@ -383,10 +383,10 @@ watch(remainingSec, (sec, prev) => {
               </div>
               <p class="text-[11px] leading-relaxed text-ink-muted">
                 <template v-if="isFullAccess">
-                  当前主机处于「全授权」等级：无需手动倒计时即可直接执行受控 SSH 调试命令，但仍强制受全局 AI 写权限急停、断联拦截、破坏性命令黑名单与完整审计约束。
+                  当前主机处于「全授权」模式，可直接执行 SSH 调试命令，无需限时开启（仍受全局急停、断联拦截、危险命令黑名单与审计日志保护）。
                 </template>
                 <template v-else>
-                  遇到复杂疑难问题时，可按需临时放行受控单条 SSH 调试命令（自动限时过期、强制拦截破坏性命令、实时直播到悬浮终端并写入完整审计）。
+                  排查复杂问题时，可按需临时开启单条 SSH 调试命令权限（到期自动关闭、拦截危险命令、实时显示终端输出并记录审计日志）。
                 </template>
               </p>
             </div>

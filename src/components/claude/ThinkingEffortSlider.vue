@@ -34,6 +34,16 @@ const activeIndex = computed<number>(() => {
 
 const activeOption = computed(() => STEPS[activeIndex.value] ?? STEPS[2]!)
 
+const THINKING_HEADER_LABELS: Record<ClaudeThinkingEffort, string> = {
+  off: '思考：关闭',
+  low: '思考：轻量',
+  medium: '思考：标准',
+  high: '思考：深度',
+  max: '思考：极高',
+}
+
+const activeHeaderLabel = computed<string>(() => THINKING_HEADER_LABELS[activeOption.value.value])
+
 // Track fill percentage & thumb position (keep thumb nicely inset inside the plump pill)
 const ratio = computed<number>(() => (MAX_INDEX > 0 ? activeIndex.value / MAX_INDEX : 0))
 
@@ -195,7 +205,7 @@ function handleKeydown(event: KeyboardEvent) {
             class="font-bold tracking-tight transition-all"
             :class="[compact ? 'text-[15px]' : 'text-[17px]', headerTextClass]"
           >
-            {{ activeOption.label }}思考
+            {{ activeHeaderLabel }}
           </span>
           <span
             class="rounded-full border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono-num text-[10px] text-ink-muted"
@@ -226,7 +236,7 @@ function handleKeydown(event: KeyboardEvent) {
       :aria-valuemin="0"
       :aria-valuemax="MAX_INDEX"
       :aria-valuenow="activeIndex"
-      :aria-valuetext="`${activeOption.label}思考 (${activeOption.budgetLabel})`"
+      :aria-valuetext="`${activeHeaderLabel} (${activeOption.budgetLabel})`"
       :aria-disabled="disabled"
       class="relative h-8 w-full touch-none overflow-hidden rounded-full border border-border bg-[var(--ds-gray-100)] outline-none focus-visible:shadow-[var(--ds-focus-ring)]"
       :class="disabled ? 'cursor-not-allowed' : isDragging ? 'cursor-grabbing' : 'cursor-pointer'"

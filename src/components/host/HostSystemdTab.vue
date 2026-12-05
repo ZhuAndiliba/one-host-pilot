@@ -141,12 +141,55 @@ function unitBadgeStatus(unit: SystemdUnit) {
   return 'muted'
 }
 
+const SYSTEMD_ACTIVE_LABELS: Record<string, string> = {
+  active: '已激活',
+  reloading: '重载中',
+  inactive: '未运行',
+  failed: '已失败',
+  activating: '启动中',
+  deactivating: '停止中',
+  maintenance: '维护中',
+}
+
+const SYSTEMD_SUB_LABELS: Record<string, string> = {
+  running: '运行中',
+  exited: '一次性已完成',
+  dead: '已停止',
+  failed: '已失败',
+  waiting: '等待中',
+  listening: '监听中',
+  'auto-restart': '自动重启中',
+  start: '正在启动',
+  'start-pre': '启动准备中',
+  'start-post': '启动收尾中',
+  reload: '重载中',
+  stop: '停止中',
+  'stop-sigterm': '停止中',
+  'stop-sigkill': '强制停止中',
+  mounted: '已挂载',
+  plugged: '已就绪',
+}
+
 function unitStateLabel(unit: SystemdUnit): string {
-  if (unit.activeState === 'active' && unit.subState === 'running') return '运行中'
-  if (unit.activeState === 'active' && unit.subState === 'exited') return '一次性已完成'
-  if (unit.activeState === 'failed') return '已失败'
-  if (unit.activeState === 'inactive') return '未运行'
-  return `${unit.activeState} (${unit.subState})`
+  const active: string = unit.activeState
+  const sub: string = unit.subState
+  if (active === 'active' && sub === 'running') return '运行中'
+  if (active === 'active' && sub === 'exited') return '一次性已完成'
+  if (active === 'active' && sub === 'waiting') return '等待中'
+  if (active === 'active' && sub === 'listening') return '监听中'
+  if (active === 'failed') return '已失败'
+  if (active === 'inactive') return '未运行'
+  return SYSTEMD_ACTIVE_LABELS[active] ?? SYSTEMD_SUB_LABELS[sub] ?? active
+}
+
+function unitStateDetail(unit: SystemdUnit): string {
+  const activeText = SYSTEMD_ACTIVE_LABELS[unit.activeState] ?? unit.activeState
+  const subText = SYSTEMD_SUB_LABELS[unit.subState] ?? unit.subState
+  if (!subText || subText === activeText) return activeText
+  if (unit.activeState === 'active' && (unit.subState === 'running' || unit.subState === 'exited')) {
+    return subText
+  }
+  return `${activeText} · ${subText}`
 }
 
 function formatUnitMemory(unit: SystemdUnit): string {
@@ -404,7 +447,7 @@ function linkedServiceName(serviceId: string | undefined): string {
                       :disabled="unit.name === 'ohpd.service'"
                       :title="
                         unit.name === 'ohpd.service'
-                          ? '控制面自保护：禁止通过面板停止 ohpd.service，避免失联'
+                          ? '系统保护：禁止通过面板停止控制端主服务，避免失联'
                           : '停止该服务'
                       "
                       @click="requestSystemd(unit, 'stop')"
@@ -426,7 +469,10 @@ function linkedServiceName(serviceId: string | undefined): string {
                         开机自启：<strong class="font-medium text-ink">{{ unit.enabled ? '是' : '否' }}</strong>
                       </span>
                       <span>
-                        状态：<code class="font-mono-num text-ink">{{ unit.activeState }} / {{ unit.subState }}</code>
+                        状态：<strong
+                          class="font-medium text-ink"
+                          :title="`${unit.activeState} / ${unit.subState}`"
+                        >{{ unitStateDetail(unit) }}</strong>
                       </span>
                       <span v-if="unit.since">
                         起始时刻：<span class="font-mono-num text-ink">{{ formatFullLocalTime(unit.since) }}</span>
@@ -465,7 +511,7 @@ function linkedServiceName(serviceId: string | undefined): string {
       </div>
     </InkCard>
 
-    <!-- systemd 启动文件受控编辑器与 Diff 预览 -->
+    <!-- systemd 启动文件编辑器与 Diff 预览 -->
     <SystemdUnitEditorSheet
       v-model:open="editorOpen"
       :host="host"

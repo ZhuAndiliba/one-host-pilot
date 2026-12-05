@@ -247,7 +247,7 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 
@@ -355,7 +355,7 @@ func (s *Server) handleDeletePluginSettings(w http.ResponseWriter, r *http.Reque
 
 	actor := strings.TrimSpace(body.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 

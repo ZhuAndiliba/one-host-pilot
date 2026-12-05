@@ -629,18 +629,17 @@ async function connectTerminal() {
     }
   }
 
-  socket.onclose = (ev: CloseEvent) => {
+  socket.onclose = () => {
     if (seq !== activeConnectSeq) return
     stopTimers()
     clearPendingRunTimer()
     ptyReadyForCmd = false
     ws = null
     if (sessionState.value === 'connected' || sessionState.value === 'connecting') {
-      const reasonText = ev.reason ? ` (${ev.reason})` : ''
       if (sessionState.value === 'connecting' && !sessionError.value) {
-        sessionError.value = `连接未能建立（关闭码 ${ev.code}${reasonText}），请检查 SSH 配置或主控密钥。`
+        sessionError.value = '终端连接已断开，请检查 SSH 配置或主控密钥。'
       }
-      term?.writeln(`\r\n\x1b[90m[连接已断开${reasonText}]\x1b[0m`)
+      term?.writeln('\r\n\x1b[90m[终端连接已断开]\x1b[0m')
       pendingRunCmd.value = null
       sessionState.value = 'disconnected'
     }
@@ -941,7 +940,7 @@ onBeforeUnmount(() => {
           <Button
             size="xs"
             variant="outline"
-            :title="isFullscreen ? '退出全屏（保留 Esc 键给终端内程序）' : '全屏终端'"
+            :title="isFullscreen ? '退出全屏' : '全屏终端'"
             @click="toggleFullscreen"
           >
             <Minimize2 v-if="isFullscreen" class="h-3 w-3" />

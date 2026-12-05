@@ -60,7 +60,7 @@ const pipMode = computed(() => claudeStore.pipMode.value)
 const isResponding = computed(() => claudeStore.isResponding.value)
 const activeHostId = computed(() => claudeStore.pipActiveHostId.value)
 const activeHostName = computed(
-  () => claudeStore.pipActiveHostName.value || claudeStore.pipActiveHostId.value || 'ohpd',
+  () => claudeStore.pipActiveHostName.value || claudeStore.pipActiveHostId.value || '控制端',
 )
 const activeCommand = computed(() => claudeStore.pipActiveCommand.value)
 const isLiveRunning = computed(() => isResponding.value || Boolean(activeCommand.value))
@@ -134,8 +134,8 @@ function replayBufferToTerm() {
   if (!term) return
   const chunks = claudeStore.pipChunks.value
   if (chunks.length === 0) {
-    term.writeln('\x1b[90m# Claude 实时命令直播终端就绪（只读观察视图）\x1b[0m')
-    term.writeln('\x1b[90m# 当 AI 执行受控巡检、写操作或临时调试命令时，此处将实时直播输出。\x1b[0m')
+    term.writeln('\x1b[90m# Claude 实时终端已就绪（只读）\x1b[0m')
+    term.writeln('\x1b[90m# AI 执行巡检、变更或调试命令时，输出将实时显示在此。\x1b[0m')
     return
   }
   for (const entry of chunks) {

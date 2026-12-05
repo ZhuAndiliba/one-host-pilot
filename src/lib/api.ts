@@ -618,7 +618,7 @@ export const ohpApi = {
     )
     if (!data || typeof data !== 'object' || !('auditLog' in data)) {
       throw new ApiError(
-        (data as { error?: string } | null)?.error ?? `主机操作请求失败 (HTTP ${status})`,
+        (data as { error?: string } | null)?.error ?? `主机操作请求失败（状态码 ${status}）`,
         status,
         data,
       )
@@ -656,7 +656,7 @@ export const ohpApi = {
     )
     if (!data || typeof data !== 'object' || !('auditLog' in data)) {
       throw new ApiError(
-        (data as { error?: string } | null)?.error ?? `保存 systemd 单元文件失败 (HTTP ${status})`,
+        (data as { error?: string } | null)?.error ?? `保存 systemd 单元文件失败（状态码 ${status}）`,
         status,
         data,
       )
@@ -813,7 +813,7 @@ export const ohpApi = {
     )
     if (!data || typeof data !== 'object' || !('auditLog' in data)) {
       throw new ApiError(
-        (data as { error?: string } | null)?.error ?? `宝塔面板操作失败 (HTTP ${status})`,
+        (data as { error?: string } | null)?.error ?? `宝塔面板操作失败（状态码 ${status}）`,
         status,
         data,
       )
@@ -888,7 +888,7 @@ export const ohpApi = {
     )
     if (!data || typeof data !== 'object' || !('auditLog' in data)) {
       throw new ApiError(
-        (data as { error?: string } | null)?.error ?? `保存 Compose 配置失败 (HTTP ${status})`,
+        (data as { error?: string } | null)?.error ?? `保存 Compose 配置失败（状态码 ${status}）`,
         status,
         data,
       )
@@ -1012,7 +1012,7 @@ export const ohpApi = {
       throw new ApiError(
         (data as { error?: string; message?: string } | null)?.message ??
           (data as { error?: string } | null)?.error ??
-          `远程安装探针失败 (HTTP ${status})`,
+          `远程安装探针失败（状态码 ${status}）`,
         status,
         data,
       )

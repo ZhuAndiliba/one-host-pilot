@@ -130,7 +130,7 @@ function submitSave() {
     side="right"
     size="xl"
     :title="unitName ? `编辑启动文件 · ${unitName}` : '编辑 systemd 启动文件'"
-    :description="`${host.name} (${host.id}) · 受控保存并自动备份至控制面目录`"
+    :description="`${host.name} (${host.id}) · 保存前自动备份原文件`"
     body-class="flex flex-col gap-3 p-4"
     @update:open="handleSheetOpenChange"
   >

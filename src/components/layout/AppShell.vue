@@ -181,11 +181,6 @@ onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', handleGlobalKeydown)
   }
-  if (import.meta.env.VITE_DEMO_MODE === 'true') {
-    void import('@/lib/demoMock').then((demo) => {
-      opsStore.unmappedHostProcesses.value = demo.getDemoUnmappedProcesses()
-    })
-  }
 })
 
 onBeforeUnmount(() => {
@@ -219,7 +214,6 @@ async function handleResetDemo() {
   try {
     const demo = await import('@/lib/demoMock')
     demo.resetDemoState()
-    opsStore.unmappedHostProcesses.value = demo.getDemoUnmappedProcesses()
     claudeStore.clearPipLogs()
     claudeStore.closePip()
     await Promise.allSettled([
@@ -372,7 +366,7 @@ function sidebarBadgeStyle(item: NavItem) {
 
       <!-- Sidebar Footer: Probe Status, Light/Dark Switch & Logout -->
       <div class="shrink-0 space-y-2 p-2.5">
-        <!-- Master ohpd status summary -->
+        <!-- Control plane status summary -->
         <div
           :class="
             isLooseleaf
@@ -397,7 +391,7 @@ function sidebarBadgeStyle(item: NavItem) {
                 class="h-2 w-2 rounded-full"
                 :class="opsStore.dataMode.value === 'live' ? 'bg-[var(--ll-ok-bar)]' : 'bg-[var(--ll-danger-bar)]'"
               />
-              主控 ohpd
+              控制端
             </span>
             <div class="flex items-center gap-1">
               <span

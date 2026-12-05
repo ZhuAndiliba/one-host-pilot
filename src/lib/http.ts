@@ -31,7 +31,7 @@ export function handleUnauthorizedStatus(status: number, path?: string): void {
   unauthorizedHandler?.()
 }
 
-export function extractErrorMessage(body: unknown, status: number, path: string): string {
+export function extractErrorMessage(body: unknown, status: number, _path?: string): string {
   if (body && typeof body === 'object') {
     const rec = body as Record<string, unknown>
     if (typeof rec.message === 'string' && rec.message.trim()) {
@@ -44,7 +44,7 @@ export function extractErrorMessage(body: unknown, status: number, path: string)
   if (typeof body === 'string' && body.trim()) {
     return body.trim()
   }
-  return `HTTP ${status} (${path})`
+  return `请求失败（状态码 ${status}）`
 }
 
 export async function requestJsonWithStatus<T>(
@@ -115,7 +115,7 @@ export async function requestJsonWithStatus<T>(
   } catch (err) {
     if (err instanceof ApiError) throw err
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError(timedOut ? `请求超时（${url}）` : `请求已取消（${url}）`, 0)
+      throw new ApiError(timedOut ? '请求超时，请稍后重试' : '请求已取消', 0)
     }
     const msg = err instanceof Error ? err.message : '网络请求失败'
     throw new ApiError(msg, 0)

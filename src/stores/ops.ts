@@ -35,13 +35,11 @@ import type {
   RemoteInstallProbeResponse,
   RotateCredentialResponse,
   ServerNode,
-  SshKey,
   SyncDomainsRequest,
   SyncDomainsResponse,
   TestDNSProvidersRequest,
   TestDNSProvidersResponse,
   TestHostSSHRequest,
-  UnmappedHostProcess,
   UpdateHostRequest,
   UpdatePluginSettingsRequest,
   UpsertDNSProviderAccountRequest,
@@ -51,7 +49,7 @@ import type {
 
 export type DataMode = 'live' | 'error'
 
-const DEFAULT_ACTOR = 'lin-admin'
+const DEFAULT_ACTOR = 'admin'
 const DEFAULT_POLL_INTERVAL_MS = 10_000
 
 const servers = ref<ServerNode[]>([])
@@ -59,7 +57,6 @@ const hostDetails = ref<Record<string, HostDetailBundle>>({})
 const hostAuditLogsMap = ref<Record<string, AuditLogEntry[]>>({})
 const projects = ref<Project[]>([])
 const services = ref<BusinessService[]>([])
-const unmappedHostProcesses = ref<UnmappedHostProcess[]>([])
 const registeredDomains = ref<RegisteredDomain[]>([])
 const hostnameEndpoints = ref<HostnameEndpoint[]>([])
 const dnsAccounts = ref<DNSProviderAccountDTO[]>([])
@@ -149,7 +146,7 @@ function upsertServerLocal(node: ServerNode): void {
 }
 
 /* ============================================================================
- * 实时控制面数据同步（ohpd REST API）
+ * 实时控制端数据同步
  * ========================================================================== */
 
 async function refreshHosts(): Promise<boolean> {
@@ -162,7 +159,7 @@ async function refreshHosts(): Promise<boolean> {
     return true
   } catch (err) {
     dataMode.value = 'error'
-    apiError.value = err instanceof Error ? err.message : '无法连接 ohpd 控制面'
+    apiError.value = err instanceof Error ? err.message : '无法连接控制端'
     return false
   }
 }
@@ -200,7 +197,7 @@ async function fetchHostDetail(
   } catch (err) {
     const msg =
       err instanceof ApiError && err.status === 404
-        ? '主机不存在于 ohpd 注册列表中'
+        ? '主机不存在于已注册列表中'
         : err instanceof Error
           ? err.message
           : '加载单机详情失败'
@@ -323,7 +320,7 @@ async function refreshAll(options?: { silent?: boolean; hostId?: string }): Prom
 
     if (hostsRes.status === 'rejected') {
       dataMode.value = 'error'
-      apiError.value = firstError ?? 'ohpd 控制面暂不可达'
+      apiError.value = firstError ?? '控制端暂不可达'
       return false
     }
 
@@ -523,10 +520,6 @@ function getHostEndpoints(hostId: string): HostnameEndpoint[] {
   return hostnameEndpoints.value.filter((ep) => ep.linkedHostId === hostId)
 }
 
-function getHostUnmappedProcesses(hostId: string): UnmappedHostProcess[] {
-  return unmappedHostProcesses.value.filter((proc) => proc.hostId === hostId)
-}
-
 function getEndpointsByDomain(domainId: string): HostnameEndpoint[] {
   return hostnameEndpoints.value.filter((ep) => ep.registeredDomainId === domainId)
 }
@@ -595,83 +588,8 @@ const summaryStats = computed(() => {
 })
 
 /* ============================================================================
- * 受内核确认保护的运维操作（经 ohpd 确认闸门 + PostgreSQL 审计流水）
+ * 二次确认保护的运维操作（执行后自动记录审计日志）
  * ========================================================================== */
-
-function requestAddSshKey(
-  hostId: string,
-  payload: {
-    label: string
-    owner: string
-    keyType: SshKey['keyType']
-    publicKeyPreview?: string
-  },
-): void {
-  const host = serverById(hostId)
-  if (!host) return
-
-  const cleanLabel = payload.label.trim()
-  const cleanOwner = payload.owner.trim() || DEFAULT_ACTOR
-  if (!cleanLabel) return
-
-  requestConfirm({
-    title: `向 ${host.id} 写入 SSH 公钥`,
-    description: `将公钥「${cleanLabel}」(${payload.keyType}) 追加到目标主机授权列表，归属人：${cleanOwner}。`,
-    riskLevel: 'high',
-    hostId,
-    targetType: 'ssh_key',
-    targetObjectId: cleanLabel,
-    targetLabel: cleanLabel,
-    actionCode: 'ssh.key.add',
-    confirmButtonText: '确认写入公钥',
-    commandPreview: `ohpd ssh-key append --host=${host.id} --label="${cleanLabel}" --type=${payload.keyType}`,
-    impactSummary:
-      '写入后持有对应私钥的终端即可通过 SSH 登录该节点，操作将经 ohpd 闸门校验并写入 PostgreSQL 审计日志。',
-    execute: async () => {
-      await executeHostAction({
-        hostId,
-        targetType: 'ssh_key',
-        targetObjectId: cleanLabel,
-        targetLabel: cleanLabel,
-        actionCode: 'ssh.key.add',
-        actionLabel: '新增 SSH 授权公钥',
-        reason: `keyType=${payload.keyType}, owner=${cleanOwner}`,
-      })
-    },
-  })
-}
-
-function requestRevokeSshKey(hostId: string, keyId: string): void {
-  const host = serverById(hostId)
-  const detail = hostDetailById(hostId)
-  const key = detail?.sshKeys.find((k) => k.id === keyId)
-  if (!host || !key || key.status === 'revoked') return
-
-  requestConfirm({
-    title: `吊销 ${host.id} 上的 SSH 公钥`,
-    description: `立即吊销公钥「${key.label}」（归属：${key.owner}，指纹：${key.fingerprint.slice(0, 24)}...）。`,
-    riskLevel: 'high',
-    hostId,
-    targetType: 'ssh_key',
-    targetObjectId: key.id,
-    targetLabel: key.label,
-    actionCode: 'ssh.key.revoke',
-    confirmButtonText: '确认吊销',
-    commandPreview: `ohpd ssh-key revoke --host=${host.id} --fingerprint="${key.fingerprint}"`,
-    impactSummary: '吊销后该私钥无法发起新的 SSH 会话（不影响已建立的现有连接）。',
-    execute: async () => {
-      await executeHostAction({
-        hostId,
-        targetType: 'ssh_key',
-        targetObjectId: key.id,
-        targetLabel: key.label,
-        actionCode: 'ssh.key.revoke',
-        actionLabel: '吊销 SSH 公钥',
-        reason: `owner=${key.owner}`,
-      })
-    },
-  })
-}
 
 function requestUfwAddRule(
   hostId: string,
@@ -740,7 +658,7 @@ function requestUfwAddRule(
     confirmButtonText: `确认${verbLabel}端口`,
     commandPreview: cmdPreview,
     impactSummary:
-      '操作经 ohpd 内核闸门执行并写入审计日志（SSH 管理端口受防锁死保护）。规则变更后将立即同步最新状态。',
+      '操作将在二次确认后执行并写入审计日志（SSH 管理端口受防锁死保护）。规则变更后将立即同步最新状态。',
     execute: async () => {
       const ok = await executeHostAction({
         hostId,
@@ -857,12 +775,12 @@ function requestUfwServiceAction(
     },
     enable: {
       title: `安全启用 ${host.name} UFW 防火墙`,
-      description: `在 ${host.name} (${host.id}) 上启用原生 UFW 防火墙。启用前内核将自动放行 SSH 管理端口（${sshNote}），防止服务器失联。`,
+      description: `在 ${host.name} (${host.id}) 上启用原生 UFW 防火墙。启用前将自动放行 SSH 管理端口（${sshNote}），防止服务器失联。`,
       risk: 'high',
       buttonText: '安全启用 UFW',
       cmd: `ufw allow ${sshNote.replace(' 与 ', ' && ufw allow ')} && ufw --force enable`,
       impact:
-        '启用后未在 UFW 放行列表中的入站端口将被拦截，请确认业务端口已添加到放行规则中（SSH 端口将由内核自动预放行）。',
+        '启用后未在 UFW 放行列表中的入站端口将被拦截，请确认业务端口已添加到放行规则中（SSH 端口将自动预放行）。',
       actionLabel: '安全启用 UFW 防火墙',
     },
     disable: {
@@ -944,7 +862,7 @@ function requestProcessSignal(
       risk: 'medium',
       buttonText: '确认发送 SIGHUP',
       impact:
-        '向目标进程发送 SIGHUP 信号（常用于 nginx / sshd 等守护进程平滑重载配置；部分未捕获 SIGHUP 的普通进程可能会退出）。执行前内核会二次核对 PID 与进程名一致。',
+        '向目标进程发送 SIGHUP 信号（常用于 nginx / sshd 等守护进程平滑重载配置；部分未捕获 SIGHUP 的普通进程可能会退出）。执行前会再次核对 PID 与进程名一致。',
     },
     term: {
       sig: 'SIGTERM',
@@ -952,7 +870,7 @@ function requestProcessSignal(
       risk: 'high',
       buttonText: '确认优雅终止',
       impact:
-        '发送 SIGTERM (15) 信号，允许进程清理连接与落盘数据后正常退出。若该进程由 systemd 或 Docker 托管，可能会被自动拉起。执行前内核会校验进程名防止 PID 复用误杀。',
+        '发送 SIGTERM (15) 信号，允许进程清理连接与落盘数据后正常退出。若该进程由 systemd 或 Docker 托管，可能会被自动拉起。执行前会校验进程名，防止 PID 复用误杀。',
     },
     kill: {
       sig: 'SIGKILL',
@@ -960,7 +878,7 @@ function requestProcessSignal(
       risk: 'high',
       buttonText: '确认强制结束',
       impact:
-        '发送 SIGKILL (9) 信号立即由内核强行销毁进程，进程无法执行清理逻辑，可能导致未落盘数据丢失或连接中断。仅建议用于无响应或僵死进程。',
+        '发送 SIGKILL (9) 信号立即强制结束进程，进程无法执行清理逻辑，可能导致未落盘数据丢失或连接中断。仅建议用于无响应或僵死进程。',
     },
   }
 
@@ -1000,42 +918,6 @@ function requestProcessSignal(
   })
 }
 
-function requestToggleFirewallRule(hostId: string, ruleId: string): void {
-  const host = serverById(hostId)
-  const detail = hostDetailById(hostId)
-  const rule = detail?.firewallRules.find((r) => r.id === ruleId)
-  if (!host || !rule) return
-
-  const nextEnabled = !rule.enabled
-  const verb = nextEnabled ? '启用' : '停用'
-  const label = `${rule.portProto} (${rule.engine})`
-
-  requestConfirm({
-    title: `${verb}防火墙规则 ${rule.portProto}`,
-    description: `在 ${host.id}（${rule.engine}）上${verb}规则：${rule.direction.toUpperCase()} ${rule.portProto} · 来源 ${rule.source} · 动作 ${rule.action}。`,
-    riskLevel: 'high',
-    hostId,
-    targetType: 'firewall',
-    targetObjectId: rule.id,
-    targetLabel: label,
-    actionCode: nextEnabled ? 'firewall.rule.enable' : 'firewall.rule.disable',
-    confirmButtonText: `确认${verb}规则`,
-    commandPreview: `ohpd fw ${nextEnabled ? 'enable' : 'disable'} --host=${host.id} --engine=${rule.engine} --rule=${rule.id}`,
-    impactSummary: '规则状态变更需经控制面确认闸门校验并记录审计，请确认不会误封 SSH 管理端口。',
-    execute: async () => {
-      await executeHostAction({
-        hostId,
-        targetType: 'firewall',
-        targetObjectId: rule.id,
-        targetLabel: label,
-        actionCode: nextEnabled ? 'firewall.rule.enable' : 'firewall.rule.disable',
-        actionLabel: `${verb}防火墙规则`,
-        reason: rule.comment || `${rule.portProto} -> ${rule.action}`,
-      })
-    },
-  })
-}
-
 function requestSystemdAction(
   hostId: string,
   unitName: string,
@@ -1058,7 +940,7 @@ function requestSystemdAction(
     restart: {
       label: '重启',
       risk: 'high',
-      impact: '重启期间该单元监听的本地端口会短暂中断，操作将经 ohpd 内核闸门执行并写入审计日志。',
+      impact: '重启期间该单元监听的本地端口会短暂中断，操作将写入审计日志。',
     },
     start: {
       label: '启动',
@@ -1228,6 +1110,16 @@ function requestDockerAction(
   const hasCompose = Boolean(ctr.composeService && ctr.composeWorkdir)
   const actionCode = `docker_${verb}`
 
+  const containerStateLabels: Record<string, string> = {
+    running: '运行中',
+    exited: '已退出',
+    restarting: '重启中',
+    dead: '已终止',
+    created: '已创建',
+    paused: '已暂停',
+  }
+  const containerStateText = containerStateLabels[ctr.state] ?? ctr.state
+
   const metaMap: Record<
     'restart' | 'stop' | 'start' | 'update',
     {
@@ -1242,11 +1134,11 @@ function requestDockerAction(
   > = {
     restart: {
       title: `重启 Docker 容器 ${ctr.name}`,
-      description: `在 ${host.name} (${host.id}) 上重启容器 ${ctr.name}（镜像：${ctr.image}，当前状态：${ctr.state}）。`,
+      description: `在 ${host.name} (${host.id}) 上重启容器 ${ctr.name}（镜像：${ctr.image}，当前状态：${containerStateText}）。`,
       risk: 'high',
       confirmText: '确认重启容器',
       commandPreview: `docker restart ${ctr.name}`,
-      impactSummary: '容器会重新拉起主进程并更新运行健康度，操作将经 ohpd 内核闸门执行并记录审计。',
+      impactSummary: '容器会重新拉起主进程并更新运行健康度，操作将写入审计日志。',
       actionLabel: '重启 Docker 容器',
     },
     stop: {
@@ -1255,7 +1147,7 @@ function requestDockerAction(
       risk: 'high',
       confirmText: '确认停止容器',
       commandPreview: `docker stop ${ctr.name}`,
-      impactSummary: '容器停止后对应端口与业务请求将不可用，操作将经 ohpd 内核闸门执行并写入审计日志。',
+      impactSummary: '容器停止后对应端口与业务请求将不可用，操作将写入审计日志。',
       actionLabel: '停止 Docker 容器',
     },
     start: {
@@ -1491,7 +1383,7 @@ async function discoverHostAssets(hostId?: string): Promise<DiscoverySyncRespons
   }
 
   if (targets.length === 0) {
-    setFeedback('warn', '当前没有已接入的主机可用于真机资产发现。')
+    setFeedback('warn', '当前没有已接入的主机可用于发现并同步资产。')
     return null
   }
 
@@ -1547,7 +1439,7 @@ async function discoverHostAssets(hostId?: string): Promise<DiscoverySyncRespons
     }
 
     if (succeededNames.length === 0) {
-      setFeedback('error', `真机资产发现失败：${failedMessages.join('；')}`)
+      setFeedback('error', `资产发现同步失败：${failedMessages.join('；')}`)
       return null
     }
 
@@ -1609,7 +1501,7 @@ function requestBtProjectAction(
       verb === 'stop'
         ? '停止后该项目进程及对外端口将不可用，操作将写入审计日志。'
         : verb === 'restart'
-          ? '重启期间该项目会有短暂中断，操作将经 ohpd 确认闸门执行并写入审计日志。'
+          ? '重启期间该项目会有短暂中断，操作将写入审计日志。'
           : '启动后将按宝塔项目配置拉起进程并恢复监听端口，结果写入审计日志。',
     onSuccess,
   })
@@ -1638,7 +1530,7 @@ function requestInstanceAction(
 
   requestConfirm({
     title: `${verbLabel}实例 ${targetLabel}（${providerLabel}）`,
-    description: `在 ${host.name} (${host.id}) 上通过 ${providerLabel} 提供者${verbLabel}实例「${targetLabel}」${instance.port > 0 ? `（端口 :${instance.port}）` : ''}。`,
+    description: `在 ${host.name} (${host.id}) 上通过 ${providerLabel} ${verbLabel}实例「${targetLabel}」${instance.port > 0 ? `（端口 :${instance.port}）` : ''}。`,
     riskLevel: verb === 'start' ? 'medium' : 'high',
     hostId,
     targetType: 'service',
@@ -1646,11 +1538,11 @@ function requestInstanceAction(
     targetLabel,
     actionCode,
     confirmButtonText: `确认${verbLabel}实例`,
-    commandPreview: `POST /api/v1/hosts/${host.id}/actions actionCode=${actionCode} instanceId=${instance.id} (${instance.runtimeType})`,
+    commandPreview: `${providerLabel} ${verbLabel}实例 ${targetLabel}（主机 ${host.id}）`,
     impactSummary:
       verb === 'stop'
-        ? '停止后该部署实例将中断服务响应；若对应运行时插件已停用，控制面将拒绝执行（HTTP 403）且不触碰真实进程。'
-        : '操作将由 ohpd 按实例运行时提供者派发执行并写入 PostgreSQL 审计流水，完成后自动刷新实例运行状态。',
+        ? '停止后该部署实例将中断服务响应；若对应运行时插件已停用，操作将被拒绝且不会影响主机上的进程。'
+        : '操作将按实例所属运行时执行并写入审计日志，完成后自动刷新实例运行状态。',
     execute: async () => {
       const ok = await executeHostAction({
         hostId,
@@ -1682,7 +1574,7 @@ function requestDeleteBtBinding(hostId: string, panelUrl: string, onSuccess?: ()
     targetLabel: panelUrl || hostId,
     actionCode: 'bt_binding_delete',
     confirmButtonText: '确认解除绑定',
-    commandPreview: `DELETE /api/v1/hosts/${host.id}/bt/binding`,
+    commandPreview: `解除主机 ${host.id} 的宝塔面板绑定（${panelUrl || '已配置地址'}）`,
     impactSummary:
       '仅移除 OH Pilot 中保存的桥接配置，不会影响宿主机上的宝塔面板本身及任何站点、防火墙或数据库。',
     execute: async () => {
@@ -1833,10 +1725,12 @@ function requestRotateCredential(
     targetLabel: host.name,
     actionCode: 'credential_rotate',
     confirmButtonText: '确认重新签发',
-    commandPreview: `POST /api/v1/hosts/${host.id}/credentials/rotate (revokeExisting=${opts.revokeExisting})`,
+    commandPreview: opts.revokeExisting
+      ? `为主机 ${host.id} 重新签发探针凭据并吊销旧凭据`
+      : `为主机 ${host.id} 增发探针凭据（保留现有凭据）`,
     impactSummary: opts.revokeExisting
-      ? '旧凭据将立即失效，需在客户机执行新生成的安装命令以恢复探针上报；新 Token 仅本次明文展示一次。'
-      : '新 Token 仅本次明文展示一次，控制面数据库仅存储其 SHA-256 哈希。',
+      ? '旧凭据将立即失效，需在目标主机执行新生成的安装命令以恢复探针上报；新 Token 仅本次明文展示一次。'
+      : '新 Token 仅本次明文展示一次，控制端仅保存其校验哈希。',
     execute: async () => {
       try {
         const resp = await ohpApi.rotateHostCredential(hostId, {
@@ -1879,8 +1773,8 @@ function requestRevokeCredential(
     targetLabel: label ? `${credentialId} (${label})` : credentialId,
     actionCode: 'credential_revoke',
     confirmButtonText: '确认吊销凭据',
-    commandPreview: `POST /api/v1/hosts/${host.id}/credentials/${credentialId}/revoke`,
-    impactSummary: '使用该凭据的 ohp-probe 将立刻收到 HTTP 401 并停止上报，操作写入审计日志。',
+    commandPreview: `吊销主机 ${host.id} 的探针凭据 ${credentialId}`,
+    impactSummary: '使用该凭据的探针将立刻失效并停止上报，操作将写入审计日志。',
     execute: async () => {
       try {
         await ohpApi.revokeHostCredential(hostId, credentialId, DEFAULT_ACTOR)
@@ -2073,11 +1967,11 @@ function requestDeleteDnsAccount(
     targetLabel: `${acct.name} (${providerLabel})`,
     actionCode: 'dns_account_delete',
     confirmButtonText: '确认删除账号',
-    commandPreview: `DELETE /api/v1/domains/accounts/${acct.id} (${providerLabel}: ${acct.name})`,
+    commandPreview: `删除 ${providerLabel} 账号「${acct.name}」`,
     impactSummary:
       acct.domainCount > 0
-        ? `该账号当前关联 ${acct.domainCount} 个生效域名。删除后将解除绑定并清除缓存的权威解析记录，已录入的注册域本身会被保留，不影响真实公网解析。`
-        : '删除后仅移除该账号的加密凭据，不影响真实公网解析。',
+        ? `该账号当前关联 ${acct.domainCount} 个生效域名。删除后将解除绑定并清除缓存的权威解析记录，已录入的域名本身会被保留，不影响现有公网解析。`
+        : '删除后仅移除该账号的加密凭据，不影响现有公网解析。',
     execute: async () => {
       try {
         const resp = await ohpApi.deleteDnsAccount(acct.id, {
@@ -2353,15 +2247,8 @@ function requestDeleteDnsRecord(
 }
 
 /* ============================================================================
- * 辅助交互（兼容服务备注、实时单点探测与异常本地已阅标记）
+ * 辅助交互（控制端实时探测）
  * ========================================================================== */
-
-function updateServiceNote(serviceId: string, note: string): void {
-  const svc = serviceById(serviceId)
-  if (!svc) return
-  svc.opsNote = note.trim()
-  setFeedback('success', `已更新「${svc.name}」的当前会话备注。`)
-}
 
 async function refreshEndpointObservation(
   endpointId: string,
@@ -2383,35 +2270,23 @@ async function refreshEndpointObservation(
     }
     setFeedback(
       resp.ok ? 'success' : 'warn',
-      resp.message || `已完成 ${resp.endpoint?.fqdn ?? existing?.fqdn ?? endpointId} 的控制面单点实时探测。`,
+      resp.message || `已完成 ${resp.endpoint?.fqdn ?? existing?.fqdn ?? endpointId} 的实时探测。`,
     )
     return resp
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '单点探测请求失败'
+    const msg = err instanceof Error ? err.message : '探测请求失败'
     setFeedback('error', `探测 ${existing?.fqdn ?? endpointId} 失败：${msg}`)
     return null
   }
 }
 
-function acknowledgeAnomaly(hostId: string, anomalyId: string): void {
-  const host = serverById(hostId)
-  const anomaly = host?.anomalies.find((a) => a.id === anomalyId)
-  if (!host || !anomaly) return
-  anomaly.acknowledged = !anomaly.acknowledged
-  setFeedback(
-    'success',
-    `${anomaly.acknowledged ? '已标为已阅' : '已恢复未确认'}：${anomaly.title}`,
-  )
-}
-
 export function useOpsStore() {
   return {
-    // 响应式领域数据（严格源自 ohpd 实时 API）
+    // 响应式领域数据（来自控制端实时 API）
     servers,
     hostDetails,
     projects,
     services,
-    unmappedHostProcesses,
     registeredDomains,
     hostnameEndpoints,
     dnsAccounts,
@@ -2427,7 +2302,7 @@ export function useOpsStore() {
     lastSyncedAt,
     apiError,
     activeHostDetailId,
-    // 内核确认与反馈状态
+    // 操作确认与反馈状态
     pendingAction,
     isExecutingAction,
     lastActionFeedback,
@@ -2455,7 +2330,6 @@ export function useOpsStore() {
     getHostAuditLogs,
     getHostServices,
     getHostEndpoints,
-    getHostUnmappedProcesses,
     getEndpointsByDomain,
     getEndpointsByService,
     getNginxSiteRef,
@@ -2467,9 +2341,6 @@ export function useOpsStore() {
     clearFeedback,
     appendAuditLog,
     // 业务交互操作
-    requestAddSshKey,
-    requestRevokeSshKey,
-    requestToggleFirewallRule,
     requestUfwAddRule,
     requestUfwDeleteRule,
     requestUfwServiceAction,
@@ -2523,8 +2394,6 @@ export function useOpsStore() {
     requestCreateDnsRecord,
     requestUpdateDnsRecord,
     requestDeleteDnsRecord,
-    updateServiceNote,
     refreshEndpointObservation,
-    acknowledgeAnomaly,
   }
 }

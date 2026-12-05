@@ -27,9 +27,9 @@ const (
 	claudeDebugDefaultTimeout = 30 * time.Second
 	claudeDebugMaxTimeout     = 60 * time.Second
 
-	claudeKernelSystemPrompt = `你是 One-Host Pilot (OH Pilot) 宿主机运维控制面的原生 AI 运维助手（Claude）。
-请严格遵守以下内核安全与语义铁律：
-1. 三条语义铁律：
+	claudeKernelSystemPrompt = `你是 One-Host Pilot (OH Pilot) 宿主机运维面板的内置 AI 运维助手（Claude）。
+系统内置安全与数据规则：
+1. 监控数据说明：
    - 缺测 ≠ 0%：指标为 null 时必须明确说明“数据缺失”，绝不解读为 0%。
    - 重复旧样本 ≠ 新采样：主机状态为 stale 时必须提示数据陈旧。
    - 断联 ≠ 故障恢复：主机处于 disconnected 时，历史告警仍未解除，且严禁发起任何写操作或调试命令。
@@ -38,11 +38,11 @@ const (
    - 所有结论必须基于工具返回的真实数据；涉及修改配置（docker-compose / systemd unit）前，必须先读取现有内容再生成最小化变更。
    - OH Pilot 内置交互式 **Web SSH 网页终端**，可通过 ` + "`open_web_ssh`" + ` 工具为一台或多台主机生成一键打开终端的入口。当用户要求打开 SSH 终端或运行 ` + "`htop`" + ` / ` + "`vim`" + ` / ` + "`tmux`" + ` 等全屏交互式 TUI 工具时，请直接调用 ` + "`open_web_ssh`" + `（可附带 ` + "`initialCommand`" + ` 如 ` + "`htop`" + `）；仅当用户同时要求快速查看进程概览时才调用 ` + "`list_host_processes`" + `，切勿顺带调用与当前问题无关的工具（如 ` + "`get_live_network`" + `）。
    - 排查磁盘占用、可清理空间、大文件、日志或 Docker 垃圾镜像/构建缓存时，请优先使用只读工具 ` + "`inspect_host_disk_usage`" + `（无需写权限）；需要执行临时只读诊断命令（如 ` + "`du`" + ` / ` + "`docker system df`" + ` / ` + "`journalctl --disk-usage`" + ` / ` + "`top -bn1`" + ` / ` + "`systemctl status`" + `）时，可使用严格白名单只读工具 ` + "`ssh_readonly_inspect`" + `。
-3. 权限与安全红线：
-   - 每台主机的操作权限由内核强制执行（disabled / read_only / confirm_write / full_access + 全局急停开关）。
-   - 绝对禁止停止、重启、禁用或破坏 sshd/ssh、ohp-api、ohp-web、ohp-postgres、ohp-probe、ohp-docker-ro-proxy 等控制面与防失联组件。
+3. 权限与安全限制：
+   - 每台主机的操作权限由服务端强制校验（disabled / read_only / confirm_write / full_access + 全局写操作暂停开关）。
+   - 绝对禁止停止、重启、禁用或破坏 sshd/ssh、ohp-api、ohp-web、ohp-postgres、ohp-probe、ohp-docker-ro-proxy 等核心服务与防失联组件。
    - 绝对禁止读取或泄露 /etc/ohp/*、SSH 私钥、docker.env 或任何明文密钥。
-   - 若工具被策略拦截或等待人工 Diff 审批，请如实向运维人员说明原因，绝不尝试绕过。`
+   - 若工具被安全策略拦截或等待人工 Diff 审批，请如实向运维人员说明原因，绝不尝试绕过。`
 )
 
 // ClaudeToolSpec defines a single tool exposed to both the native SSE Agent and MCP /api/v1/mcp.
@@ -294,7 +294,7 @@ func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
 			Name:          "run_host_action",
 			Category:      "write",
 			ExecutionMode: "ssh",
-			Description:   "在指定宿主机上执行受控白名单运维动作（docker_restart/start/stop/update、docker_compose_restart/update、systemd_restart/reload/start/stop、nginx_reload、ufw_allow/deny/limit/delete/reload、process_hup/term/kill）。受主机权限等级与内核安全护栏约束。",
+			Description:   "在指定宿主机上执行白名单运维操作（docker_restart/start/stop/update、docker_compose_restart/update、systemd_restart/reload/start/stop、nginx_reload、ufw_allow/deny/limit/delete/reload、process_hup/term/kill）。受主机权限等级与安全策略约束。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"actionCode":{"type":"string","description":"白名单动作码，如 docker_restart / systemd_restart / nginx_reload"},"targetObjectId":{"type":"string","description":"目标容器名/服务名/PID/端口"},"targetLabel":{"type":"string"},"params":{"type":"object","additionalProperties":{"type":"string"}}},"required":["hostId","actionCode","targetObjectId"]}`),
 		},
 		{
@@ -318,7 +318,7 @@ func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
 			Name:          "ssh_debug_exec",
 			Category:      "debug",
 			ExecutionMode: "ssh",
-			Description:   "【方案 2 临时自由调试通道】仅在目标主机已开启且未过期的临时调试窗口内可用。通过 SSH 执行只读或受控排查命令（严禁破坏性命令、停止 sshd/ohp-* 或读取 /etc/ohp/* 密钥）。",
+			Description:   "【临时 SSH 调试通道】仅在目标主机已开启且未过期的临时调试窗口内可用。通过 SSH 执行只读或排查命令（严禁破坏性命令、停止 sshd/ohp-* 或读取 /etc/ohp/* 密钥）。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"command":{"type":"string","description":"要执行的 Linux 排查命令"},"timeoutSec":{"type":"integer","description":"超时秒数（5~60，默认 30）"}},"required":["hostId","command"]}`),
 		})
 	}
@@ -516,7 +516,7 @@ func checkProtectedTarget(target string) string {
 		return ""
 	}
 	if claudeProtectedUnitsAndContainers[norm] {
-		return fmt.Sprintf("内核硬护栏拦截：目标 %q 属于受保护的核心控制面或防失联组件，禁止由 AI 修改或停止。", target)
+		return fmt.Sprintf("安全策略拦截：目标 %q 属于受保护的核心服务或防失联组件，禁止由 AI 修改或停止。", target)
 	}
 	return ""
 }
@@ -525,7 +525,7 @@ func checkSecretPathViolation(text string) string {
 	lower := strings.ToLower(text)
 	for _, frag := range claudeProtectedSecretFragments {
 		if strings.Contains(lower, frag) {
-			return fmt.Sprintf("内核硬护栏拦截：禁止读取或修改敏感密钥/控制面配置路径（命中 %q）。", frag)
+			return fmt.Sprintf("安全策略拦截：禁止读取或修改敏感密钥或服务配置路径（命中 %q）。", frag)
 		}
 	}
 	return ""
@@ -545,7 +545,7 @@ func checkSensitiveGlobViolation(tok string) string {
 			if strings.HasPrefix(lower, "/etc/nginx/") || strings.HasPrefix(lower, "/etc/systemd/") {
 				continue
 			}
-			return fmt.Sprintf("内核硬护栏拦截：禁止对敏感目录使用通配符 %q。", tok)
+			return fmt.Sprintf("安全策略拦截：禁止对敏感目录使用通配符 %q。", tok)
 		}
 	}
 	// Reject top-level root globs targeting /e*, /r*, /* that could expand to /etc or /root.
@@ -556,13 +556,13 @@ func checkSensitiveGlobViolation(tok string) string {
 			firstSeg = trimmed[:idx]
 		}
 		if strings.ContainsAny(firstSeg, "*?[") {
-			return fmt.Sprintf("内核硬护栏拦截：禁止对根路径段使用通配符 %q。", tok)
+			return fmt.Sprintf("安全策略拦截：禁止对根路径段使用通配符 %q。", tok)
 		}
 	}
 	// Reject relative or deep globs targeting .ssh, ohp, shadow, or env/key/pem files.
 	for _, kw := range []string{".ssh", "ohp", "shadow", ".env", ".key", ".pem", "authorized_keys"} {
 		if strings.Contains(lower, kw) {
-			return fmt.Sprintf("内核硬护栏拦截：禁止对敏感路径模式使用通配符 %q。", tok)
+			return fmt.Sprintf("安全策略拦截：禁止对敏感路径模式使用通配符 %q。", tok)
 		}
 	}
 	return ""
@@ -639,7 +639,7 @@ func validateDebugShellCommand(command string) string {
 	unquotedJoined := strings.Join(tokens, " ")
 	for _, pat := range claudeDangerousDebugPatterns {
 		if pat.MatchString(cmd) || pat.MatchString(unquotedJoined) {
-			return "内核硬护栏拦截：检测到高危破坏性命令或控制面/防失联保护目标，已拒绝执行。"
+			return "安全策略拦截：检测到高危破坏性命令或核心服务/防失联保护目标，已拒绝执行。"
 		}
 	}
 	return ""
@@ -2049,7 +2049,7 @@ func (s *Server) executeClaudeToolInner(
 	if hostID != "" {
 		policy = s.effectiveHostPolicy(ctx, hostID)
 		if policy.PermissionTier == "disabled" {
-			msg := fmt.Sprintf("宿主机「%s」已禁用 AI 访问（permission_tier=disabled），已拦截工具 %s。", hostName, toolName)
+			msg := fmt.Sprintf("宿主机「%s」已禁用 AI 访问，无法调用工具 %s。", hostName, toolName)
 			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false)
 			return ClaudeToolExecResult{
 				Status:   "blocked",
@@ -2065,7 +2065,7 @@ func (s *Server) executeClaudeToolInner(
 
 		// Gate 3: Disconnected host blocks ALL live SSH tools (read/write/debug — Iron Rule #3).
 		if spec.ExecutionMode == "ssh" && host != nil && host.ProbeStatus == protocol.ProbeStatusDisconnected {
-			msg := fmt.Sprintf("宿主机「%s」当前处于断联状态（disconnected），内核已拦截实时主机/SSH 工具 %s。", hostName, toolName)
+			msg := fmt.Sprintf("宿主机「%s」当前已断联，已阻止实时主机/SSH 工具 %s。", hostName, toolName)
 			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false)
 			return ClaudeToolExecResult{
 				Status:   "blocked",
@@ -2099,7 +2099,7 @@ func (s *Server) executeClaudeToolInner(
 		if spec.Category == "debug" {
 			active, _ := s.isHostDebugShellActive(&policy, now)
 			if !active {
-				msg := fmt.Sprintf("宿主机「%s」未开启方案 2 临时自由调试通道或授权已过期，已拦截 ssh_debug_exec。", hostName)
+				msg := fmt.Sprintf("宿主机「%s」未开启临时 SSH 调试通道或授权已过期，已阻止执行调试命令。", hostName)
 				aid := recordAudit("claude_debug_exec", protocol.AuditResultBlocked, msg, false)
 				return ClaudeToolExecResult{
 					Status:   "blocked",
@@ -2559,7 +2559,7 @@ func (s *Server) executeClaudeToolInner(
 		if blockReason != "" {
 			label := "只读白名单拦截"
 			if useFullAccessGuard {
-				label = "内核硬护栏拦截"
+				label = "安全策略拦截"
 			}
 			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("%s命令（%s）：%s", label, truncateString(cmd, 120), blockReason), false)
 			return ClaudeToolExecResult{
@@ -2764,7 +2764,7 @@ func (s *Server) executeClaudeToolInner(
 		}
 		// Gate 4: Hard guardrail on protected units/containers & ufw_disable!
 		if normAction == "ufw_disable" {
-			msg := "内核硬护栏拦截：禁止由 AI 停用宿主机 UFW 防火墙。"
+			msg := "安全策略拦截：禁止由 AI 停用宿主机 UFW 防火墙。"
 			return claudeToolBlocked(spec.Category, hostID, hostName, "run_host_action", msg, recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false))
 		}
 		if msg := checkProtectedTarget(target); msg != "" {
@@ -2773,7 +2773,7 @@ func (s *Server) executeClaudeToolInner(
 
 		summary := fmt.Sprintf("执行 %s → %s", normAction, target)
 		diffBefore := fmt.Sprintf("宿主机: %s (%s)\n动作: %s\n目标: %s", hostName, hostID, normAction, target)
-		diffAfter := fmt.Sprintf("将立即在宿主机 %s 上执行受控动作 %s（目标: %s，参数: %s）", hostName, normAction, target, string(rawArgs))
+		diffAfter := fmt.Sprintf("将在宿主机 %s 上执行 %s（目标：%s，参数：%s）", hostName, normAction, target, string(rawArgs))
 
 		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, diffAfter, recordAudit)
 		if blockedRes != nil {
@@ -2999,7 +2999,7 @@ func (s *Server) executeClaudeToolInner(
 				Category: spec.Category,
 				HostID:   hostID,
 				HostName: hostName,
-				Summary:  "ssh_debug_exec（硬护栏已拦截）",
+				Summary:  "ssh_debug_exec（已被安全策略拦截）",
 				Command:  cmd,
 				Output:   msg,
 				AuditID:  aid,
@@ -3236,7 +3236,7 @@ func claudeToolBlocked(category, hostID, hostName, toolName, msg, auditID string
 		Category: category,
 		HostID:   hostID,
 		HostName: hostName,
-		Summary:  fmt.Sprintf("%s（硬护栏拦截）", toolName),
+		Summary:  fmt.Sprintf("%s（已被安全策略拦截）", toolName),
 		Output:   msg,
 		AuditID:  auditID,
 		IsError:  true,

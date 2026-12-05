@@ -115,7 +115,7 @@ function stateBadgeStatus(state: string) {
 }
 
 function stateLabel(state: string): string {
-  switch (state) {
+  switch (state.toLowerCase()) {
     case 'running':
       return '运行中'
     case 'exited':
@@ -124,8 +124,10 @@ function stateLabel(state: string): string {
       return '重启中'
     case 'paused':
       return '已暂停'
+    case 'created':
+      return '已创建'
     case 'dead':
-      return '异常终止'
+      return '已终止'
     default:
       return state
   }

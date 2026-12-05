@@ -7,7 +7,7 @@ export default definePlugin({
   name: 'SSH 网页终端',
   shortDesc: '浏览器内交互式 SSH 终端，复用主控密钥与主机连接配置',
   longDesc:
-    '在浏览器内直接打开低延迟交互式 xterm.js SSH 终端，通过主控 ohpd 密钥中继连接目标主机，支持终端连接前预检、字号缩放与审计追踪。',
+    '在浏览器内直接打开低延迟交互式 SSH 终端，复用主控密钥安全连接目标主机，支持连接前预检、字号缩放与审计记录。',
   category: 'security',
   categoryLabel: '安全',
   scope: 'none',
@@ -19,7 +19,7 @@ export default definePlugin({
   icon: Terminal,
   iconTileClass:
     'border-border bg-[var(--ds-gray-100)] text-foreground',
-  tags: ['终端', 'WebSSH', 'xterm', '远程交互'],
+  tags: ['终端', 'WebSSH', 'SSH', '远程交互'],
   prerequisites: ['目标主机需在「主机设置」中完成主控 SSH 公钥连通测试（主控本机除外）'],
   contributes: {
     hostTabs: ['SSH 终端'],

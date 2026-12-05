@@ -1,13 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Info, RefreshCw, RotateCcw, Search, Terminal } from 'lucide-vue-next'
-import type {
-  BusinessService,
-  ServerNode,
-  UnmappedHostProcess,
-} from '@/types/domain'
+import { RefreshCw, RotateCcw, Search } from 'lucide-vue-next'
+import type { BusinessService, ServerNode } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
-import { InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
+import { InkCard } from '@/components/looseleaf'
 import { Badge, Button, Input, Sheet } from '@/components/ui'
 import ServiceAppCard from '@/components/services/ServiceAppCard.vue'
 import ServiceDetailPanel from '@/components/services/ServiceDetailPanel.vue'
@@ -20,7 +16,7 @@ import {
   type HostServiceCardModel,
   type ServiceRuntimeCategory,
 } from '@/components/services/serviceFormat'
-import { focusFrameClass, type HostDetailTabId } from './hostFormat'
+import type { HostDetailTabId } from './hostFormat'
 
 const props = defineProps<{
   host: ServerNode
@@ -94,10 +90,6 @@ const filteredCards = computed<HostServiceCardModel[]>(() =>
 
 const hasActiveFilters = computed(
   () => searchQuery.value.trim() !== '' || runtimeFilter.value !== 'all',
-)
-
-const unmappedProcesses = computed<UnmappedHostProcess[]>(() =>
-  opsStore.getHostUnmappedProcesses(props.host.id),
 )
 
 const selectedService = computed<BusinessService | undefined>(() =>
@@ -246,7 +238,7 @@ function handleDiscover() {
             class="h-3 w-3"
             :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
           />
-          <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+          <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '发现并同步资产' }}</span>
         </Button>
       </div>
     </div>
@@ -272,7 +264,7 @@ function handleDiscover() {
             class="h-3 w-3"
             :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
           />
-          <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+          <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '发现并同步资产' }}</span>
         </Button>
       </div>
     </InkCard>
@@ -307,71 +299,6 @@ function handleDiscover() {
       />
     </div>
 
-    <!-- 未归并主机进程审计：仅存在未归并进程时才渲染，0 条时彻底隐藏 -->
-    <template v-if="unmappedProcesses.length > 0">
-      <InkDivider :seed="`host-proj-divider-${host.id}`" label="未归并主机进程审计" />
-
-      <InkCard
-        :seed="`host-unmapped-${host.id}`"
-        status="warn"
-        status-position="left"
-        padding="sm"
-      >
-        <template #header>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5">
-              <Terminal class="h-4 w-4 text-ink-2" />
-              <h3 class="font-hand text-[14px] font-semibold text-ink">
-                未自动归并为业务服务的同名 / 独立进程
-              </h3>
-              <Badge variant="secondary" size="xs" mono>
-                {{ unmappedProcesses.length }}
-              </Badge>
-            </div>
-            <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
-              <Info class="h-3 w-3" />
-              同名进程（如 node / worker）绝不自动归并为同一业务服务
-            </span>
-          </div>
-        </template>
-
-        <div class="space-y-2">
-          <div
-            v-for="proc in unmappedProcesses"
-            :key="proc.id"
-            :data-focus-id="proc.id"
-            class="rounded-[var(--ll-radius)] border border-dashed border-[var(--ll-border)] bg-paper px-3 py-2 text-xs"
-            :class="focusFrameClass(focusId === proc.id)"
-          >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-mono-num font-semibold text-ink">{{ proc.processName }}</span>
-                <Badge variant="outline" size="xs" mono>PID {{ proc.pid }}</Badge>
-                <Badge variant="secondary" size="xs">{{ proc.runtimeType }}</Badge>
-                <Badge variant="warn" size="xs">未归并为业务服务</Badge>
-              </div>
-              <MetricReading
-                label="内存"
-                :value="proc.memMb"
-                unit=" MB"
-                layout="inline"
-                missing-text="缺测"
-              />
-            </div>
-
-            <div class="mt-1.5 space-y-0.5 font-mono-num text-[11px] text-ink-2">
-              <div class="break-all">CMD: {{ proc.commandLine }}</div>
-              <div class="text-ink-muted">CWD: {{ proc.cwd }}</div>
-            </div>
-
-            <p class="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
-              归并隔离说明：{{ proc.reason }}
-            </p>
-          </div>
-        </div>
-      </InkCard>
-    </template>
-
     <!-- 右侧滑出服务详情抽屉 -->
     <Sheet
       :open="drawerOpen && Boolean(selectedService)"
@@ -381,7 +308,7 @@ function handleDiscover() {
       :title="selectedService?.name ?? '服务详情'"
       :description="
         selectedService
-          ? `${selectedService.instances.length} 个部署实例 · 点击可受控启停或跳转本机运行时`
+          ? `${selectedService.instances.length} 个部署实例 · 点击可启停或查看详情`
           : undefined
       "
       @update:open="handleDrawerOpenChange"

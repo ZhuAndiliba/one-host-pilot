@@ -320,7 +320,7 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
   const status = resolveEndpointDnsStatus(ep)
   const expectedIsPrivate = isPrivateExpectedTarget(ep.expectedValue)
   const expectedLabel = ep.proxied ? '源站期望值（已开启代理）' : '期望值'
-  const observedLabel = ep.proxied ? '单点观测值（代理边缘）' : '单点观测值'
+  const observedLabel = ep.proxied ? '当前解析（代理边缘）' : '当前解析'
 
   switch (status) {
     case 'proxied':
@@ -337,7 +337,7 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
         isIssue: false,
         expectedLabel,
         observedLabel,
-        expectedHint: '已开启云商代理，公网返回边缘节点 IP 属正常现象',
+        expectedHint: '已开启代理，公网返回边缘节点 IP 属正常现象',
       }
     case 'matched':
       return {
@@ -355,11 +355,11 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
         observedLabel,
       }
     case 'unverified': {
-      let expectedHint = '尚未绑定公网权威期望值，仅观测可达性'
+      let expectedHint = '未配置公网期望值，仅检测可达性'
       if (expectedIsPrivate) {
-        expectedHint = '宿主机内网 IP，不作为公网 DNS 偏差判定依据'
+        expectedHint = '宿主机内网 IP，不参与公网 DNS 偏差校验'
       } else if (ep.recordType === 'CNAME' && ep.expectedValue?.trim()) {
-        expectedHint = '当前观测值为 IP，点击「立即刷新观测」可执行 CNAME 目标校验'
+        expectedHint = '当前解析为 IP，点击「立即探测」可执行 CNAME 校验'
       }
       return {
         status,
@@ -391,10 +391,10 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
         isIssue: true,
         expectedLabel,
         observedLabel,
-        expectedHint: '已开启云商代理，但公网直接解析到了源站 IP',
+        expectedHint: '已开启代理，但公网直接解析到了源站 IP',
         alertBanner: {
           tone: 'warn',
-          text: '已开启云商代理，但公网仍直接解析到源站 IP，请检查 DNS 缓存或权威 NS 托管状态',
+          text: '已开启代理，但公网仍直接解析到源站 IP，请检查 DNS 缓存或 NS 托管状态',
         },
       }
     case 'unresolved':
@@ -411,7 +411,7 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
         isIssue: true,
         expectedLabel,
         observedLabel,
-        expectedHint: expectedIsPrivate ? '宿主机内网 IP，云商尚未同步公网解析记录' : undefined,
+        expectedHint: expectedIsPrivate ? '宿主机内网 IP，尚未同步公网解析记录' : undefined,
         alertBanner: {
           tone: 'danger',
           text: '未解析到公网 DNS 记录，域名可能尚未配置解析或记录已删除',
@@ -431,7 +431,7 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
         isIssue: false,
         expectedLabel,
         observedLabel,
-        expectedHint: expectedIsPrivate ? '宿主机内网 IP，不作为公网 DNS 偏差判定依据' : undefined,
+        expectedHint: expectedIsPrivate ? '宿主机内网 IP，不参与公网 DNS 偏差校验' : undefined,
       }
     case 'mismatch':
     default:

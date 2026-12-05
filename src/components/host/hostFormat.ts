@@ -1,4 +1,4 @@
-import type { HostTabId, PluginId } from '@/types/domain'
+import type { AuditTargetType, HostTabId, PluginId } from '@/types/domain'
 import { getRegisteredHostTabByIdOrAlias, getRegisteredHostTabs } from '@/plugins/registry'
 import type { PluginHostTabGroup } from '@/plugins/types'
 import { useThemeStore } from '@/stores/theme'
@@ -38,7 +38,7 @@ export interface HostTabDefinition {
   label: string
   shortLabel: string
   group: HostTabGroupId
-  /** null 表示微内核常驻栏目，不可停用 */
+  /** null 表示核心常驻栏目，不可停用 */
   pluginId: PluginId | null
   description: string
 }
@@ -79,7 +79,7 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
     group: 'overview',
     order: 10,
     pluginId: null,
-    description: '本机承载的业务项目、部署实例与未归并进程',
+    description: '本机承载的业务项目与部署实例',
   },
   {
     id: 'processes',
@@ -88,7 +88,7 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
     group: 'overview',
     order: 30,
     pluginId: null,
-    description: '实时进程资源占用、监听端口映射、详情检视与受控信号操作',
+    description: '实时进程资源占用、监听端口映射、详情查看与信号操作',
   },
   {
     id: 'audit',
@@ -97,7 +97,7 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
     group: 'extensions',
     order: 90,
     pluginId: null,
-    description: '本机微内核确认操作与拦截审计流水',
+    description: '本机操作确认与执行审计记录',
   },
   {
     id: 'settings',
@@ -136,7 +136,7 @@ export const HOST_TAB_DEFINITIONS: readonly HostTabDefinition[] = buildHostTabDe
 
 /**
  * 将路由或异常中的 tab 参数统一映射到单机详情页标准栏目。
- * 自动支持所有微内核栏目及已注册插件页签的规范 ID 与 aliases（如 monitoring -> disks、web-ssh -> terminal）。
+ * 自动支持所有核心栏目及已注册插件页签的规范 ID 与 aliases（如 monitoring -> disks、web-ssh -> terminal）。
  */
 export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
   if (typeof raw !== 'string') return null
@@ -297,7 +297,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   instance_start: '启动部署实例',
   instance_stop: '停止部署实例',
   instance_restart: '重启部署实例',
-  host_discover: '从真机发现并同步资产',
+  host_discover: '发现并同步资产',
   host_update: '修改主机基础信息',
   credential_rotate: '重新签发探针凭据',
   credential_revoke: '吊销探针凭据',
@@ -335,11 +335,38 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   claude_sessions_cleanup: '清理 Claude 会话历史',
 }
 
+/** 仅当存在中文映射时返回动作名称，未映射的原始英文 code 返回 null */
+export function lookupAuditActionLabel(action: string | null | undefined): string | null {
+  if (!action) return null
+  const trimmed = action.trim()
+  return AUDIT_ACTION_LABELS[trimmed] ?? AUDIT_ACTION_LABELS[trimmed.toLowerCase()] ?? null
+}
+
 /** 将后端英文审计 action code 翻译为易读中文 */
 export function formatAuditAction(action: string | null | undefined): string {
   if (!action) return '—'
   const trimmed = action.trim()
-  return AUDIT_ACTION_LABELS[trimmed] ?? AUDIT_ACTION_LABELS[trimmed.toLowerCase()] ?? trimmed
+  return lookupAuditActionLabel(trimmed) ?? trimmed
+}
+
+export const AUDIT_TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
+  host: '主机',
+  process: '进程',
+  systemd: 'systemd',
+  docker: 'Docker',
+  firewall: '防火墙',
+  nginx: 'Nginx',
+  ssh_key: 'SSH 公钥',
+  service: '服务',
+  domain: '域名',
+  endpoint: '站点入口',
+  plugin: '插件',
+  claude: 'Claude AI',
+  bt_panel: '宝塔面板',
+}
+
+export function formatAuditTargetType(type: AuditTargetType | string): string {
+  return AUDIT_TARGET_TYPE_LABELS[type as AuditTargetType] ?? type
 }
 
 export function formatSampleAge(ageSec: number): string {

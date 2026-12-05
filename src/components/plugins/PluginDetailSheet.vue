@@ -49,6 +49,13 @@ interface ContributionGroup {
   mono?: boolean
 }
 
+const RUNTIME_PROVIDER_LABELS: Record<string, string> = {
+  'bt-project': '宝塔项目',
+  'bt-site': '宝塔站点',
+  docker: 'Docker',
+  systemd: 'systemd',
+}
+
 function getScopeMeta(scope: PluginScope): {
   label: string
   variant: 'outline' | 'muted'
@@ -111,10 +118,9 @@ const contributionGroups = computed<ContributionGroup[]>(() => {
   if (c.runtimeProviders?.length) {
     groups.push({
       key: 'runtimeProviders',
-      label: '运行时提供者',
+      label: '支持的运行环境',
       icon: Boxes,
-      items: c.runtimeProviders,
-      mono: true,
+      items: c.runtimeProviders.map((id) => RUNTIME_PROVIDER_LABELS[id] ?? id),
     })
   }
   if (c.serviceActions?.length) {
@@ -128,7 +134,7 @@ const contributionGroups = computed<ContributionGroup[]>(() => {
   if (c.hostActions?.length) {
     groups.push({
       key: 'hostActions',
-      label: '主机治理动作',
+      label: '主机操作',
       icon: Wrench,
       items: c.hostActions,
     })
@@ -241,10 +247,10 @@ function handleGoHosts() {
               <p class="text-[11px] text-ink-muted">
                 {{
                   plugin.toggleable === false
-                    ? '系统原生核心组件，随控制面常驻运行。'
+                    ? '系统内置核心功能，默认常驻运行。'
                     : plugin.enabled
-                      ? '相关界面入口与后端能力已激活，可随时热停用。'
-                      : '当前已停用，入口已隐藏且新操作将被控制面拦截。'
+                      ? '相关界面入口与后端能力已激活，可随时停用。'
+                      : '当前已停用，界面入口已隐藏，相关操作已暂停。'
                 }}
               </p>
             </div>
@@ -313,7 +319,7 @@ function handleGoHosts() {
               <span>全局加密配置</span>
             </div>
             <p class="text-[11px] leading-relaxed text-ink-muted">
-              在控制面集中维护凭据与多账号参数，保存后自动同步至受管资产。
+              集中维护凭据与多账号参数，保存后自动同步至受管资产。
               <span v-if="!plugin.enabled">当前插件未启用，配置仍可安全保留。</span>
             </p>
           </div>
@@ -418,8 +424,7 @@ function handleGoHosts() {
               {{ plugin.disableImpactNote }}
             </p>
             <p class="text-[11px] leading-relaxed text-ink-muted">
-              安全降级原则：停用仅隐藏界面入口并对相关写接口返回
-              <code class="font-mono-num rounded bg-muted px-1 py-0.5 text-[10.5px] text-ink-2">403 plugin_disabled</code>，绝不删除历史数据或停止宿主机服务。
+              停用后仅隐藏界面入口并禁用相关操作，不会删除历史数据或影响主机上的服务。
             </p>
           </div>
         </div>
@@ -427,10 +432,7 @@ function handleGoHosts() {
     </div>
 
     <template v-if="plugin" #footer>
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="font-mono-num text-[11px] text-ink-faint">
-          src/plugins/{{ plugin.id }}
-        </span>
+      <div class="flex flex-wrap items-center justify-end gap-2">
         <div class="flex items-center gap-1.5">
           <Button size="xs" variant="ghost" @click="emit('update:open', false)">
             关闭

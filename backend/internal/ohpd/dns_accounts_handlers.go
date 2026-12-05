@@ -287,7 +287,7 @@ func (s *Server) handleCreateDNSProviderAccount(w http.ResponseWriter, r *http.R
 	}
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 
@@ -437,7 +437,7 @@ func (s *Server) handleUpdateDNSProviderAccount(w http.ResponseWriter, r *http.R
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 
@@ -513,7 +513,7 @@ func (s *Server) handleDeleteDNSProviderAccount(w http.ResponseWriter, r *http.R
 	}
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 
@@ -527,13 +527,13 @@ func (s *Server) handleDeleteDNSProviderAccount(w http.ResponseWriter, r *http.R
 			TargetLabel:     fmt.Sprintf("%s (%s)", existing.Name, existing.Provider),
 			Action:          "dns_account_delete",
 			Result:          protocol.AuditResultBlocked,
-			Detail:          "删除域名商账号被内核拦截：必须显式通过确认门禁（viaConfirmation=true）。",
+			Detail:          "执行「删除域名商账号」前需要完成二次确认，本次操作已取消。",
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusBadRequest, protocol.DNSProviderAccountMutationResponse{
 			OK:       false,
 			AuditLog: &auditEntry,
-			Message:  "删除域名商账号必须通过确认门禁（viaConfirmation=true）",
+			Message:  "执行「删除域名商账号」前需要完成二次确认，本次操作已取消。",
 		})
 		return
 	}

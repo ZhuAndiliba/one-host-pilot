@@ -3,10 +3,10 @@ import { definePlugin } from '../types'
 
 export default definePlugin({
   id: 'claude',
-  name: 'Claude 排查助手',
-  shortDesc: '只读故障排查对话抽屉',
+  name: 'Claude AI 助手',
+  shortDesc: '全局运维排障与带审批变更的 AI 对话助手',
   longDesc:
-    '内置原生 AI 运维排查中枢，结合主机、服务、域名作用域上下文提供只读诊断与受控调试建议，作为系统原生核心组件常驻。',
+    '内置 AI 运维助手，结合主机、服务与域名上下文提供只读诊断、审批后执行变更及实时终端输出，作为系统内置核心功能常驻。',
   category: 'assistant',
   categoryLabel: '助手',
   scope: 'global',
@@ -18,10 +18,10 @@ export default definePlugin({
   icon: Sparkles,
   iconTileClass:
     'border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] text-[var(--ds-purple-900)]',
-  tags: ['AI', 'Claude', '只读排查', '核心组件'],
+  tags: ['AI', 'Claude', '排障助手', '审批变更'],
   contributes: {
-    navItems: ['排查抽屉'],
+    navItems: ['AI 对话抽屉'],
   },
   defaultEnabled: true,
-  disableImpactNote: '停用后隐藏排查入口，历史会话仍保留。',
+  disableImpactNote: '系统内置核心功能，默认常驻运行。',
 })

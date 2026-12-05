@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Activity,
   ArrowUpRight,
-  Check,
   ChevronRight,
   Globe,
   Info,
@@ -28,7 +27,6 @@ import { getRegisteredPlugin } from '@/plugins/registry'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
-import { useThemeStore } from '@/stores/theme'
 import type { BusinessService, DeploymentInstance } from '@/types/domain'
 import {
   formatIsoTime,
@@ -61,7 +59,6 @@ const router = useRouter()
 const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 const claudeStore = useClaudeStore()
-const { isLooseleaf } = useThemeStore()
 
 const project = computed(() => opsStore.projectById(props.service.projectId))
 const linkedEndpoints = computed(() => opsStore.getEndpointsByService(props.service.id))
@@ -117,40 +114,6 @@ const orderedInstances = computed<DeploymentInstance[]>(() => {
   })
 })
 
-// 运维备注本地草稿与折叠态（空备注默认折叠为紧凑按钮）
-const draftNote = ref(props.service.opsNote ?? '')
-const noteExpanded = ref(Boolean(props.service.opsNote?.trim()))
-const justSaved = ref(false)
-let savedTimer: ReturnType<typeof setTimeout> | null = null
-
-watch(
-  () => [props.service.id, props.service.opsNote] as const,
-  ([, nextNote]) => {
-    draftNote.value = nextNote ?? ''
-    noteExpanded.value = Boolean(nextNote?.trim())
-    justSaved.value = false
-  },
-  { immediate: true },
-)
-
-const isNoteDirty = computed(() => draftNote.value.trim() !== (props.service.opsNote ?? '').trim())
-
-function handleSaveNote() {
-  opsStore.updateServiceNote(props.service.id, draftNote.value)
-  justSaved.value = true
-  if (savedTimer) clearTimeout(savedTimer)
-  savedTimer = setTimeout(() => {
-    justSaved.value = false
-  }, 2200)
-}
-
-function handleResetNote() {
-  draftNote.value = props.service.opsNote ?? ''
-  if (!draftNote.value.trim()) {
-    noteExpanded.value = false
-  }
-}
-
 function openClaudeForService() {
   claudeStore.openWithScope({
     type: 'service',
@@ -163,6 +126,11 @@ function openClaudeForService() {
 
 function isInstancePluginDisabled(inst: DeploymentInstance): boolean {
   return !pluginStore.isEnabled(getManagingPluginId(inst))
+}
+
+function getManagingPluginName(inst: DeploymentInstance): string {
+  const id = getManagingPluginId(inst)
+  return pluginStore.getPlugin(id)?.name ?? getRegisteredPlugin(id)?.name ?? id
 }
 
 function goToInstanceHost(inst: DeploymentInstance) {
@@ -224,7 +192,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
       class="flex items-center gap-1.5 rounded-[5px] border border-dashed border-[var(--ll-border-strong)] bg-paper-2/70 px-2.5 py-1.5 text-[11px] text-ink-muted"
     >
       <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-status-warn" />
-      <span>当前详情对象不在筛选结果中（已保留筛选条件未重置）。</span>
+      <span>当前服务不在筛选结果中。</span>
     </div>
 
     <!-- 关系路径面包屑 + 标题 + Claude 入口 -->
@@ -361,7 +329,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
               v-if="isEntryUnprobed"
               class="rounded-[4px] bg-paper-2/55 px-2.5 py-1.5 text-[11px] text-ink-muted"
             >
-              尚未主动 HTTP 探测（入口地址由真实主机反代配置自动发现）。
+              尚未执行 HTTP 探测（入口地址由主机反代配置自动发现）。
             </div>
 
             <div
@@ -555,8 +523,8 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
             v-if="isInstancePluginDisabled(inst)"
             class="flex items-center justify-between gap-2 rounded-[4px] border border-dashed border-border bg-muted/40 px-2 py-1 text-[10.5px] text-ink-muted"
           >
-            <span>插件已停用 · 真实进程未受影响</span>
-            <Badge variant="outline" size="xs" mono>{{ getManagingPluginId(inst) }}</Badge>
+            <span>插件已停用 · 主机上的服务不受影响</span>
+            <Badge variant="outline" size="xs">{{ getManagingPluginName(inst) }}</Badge>
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-1.5 border-t border-ink-border-subtle pt-1.5">
@@ -568,7 +536,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
                 :disabled="isInstancePluginDisabled(inst)"
                 :title="
                   isInstancePluginDisabled(inst)
-                    ? '插件已停用 · 真实进程未受影响'
+                    ? '插件已停用 · 主机上的服务不受影响'
                     : `重启 ${inst.processName || inst.targetObjectId}`
                 "
                 @click="triggerInstanceAction(inst, 'restart')"
@@ -584,7 +552,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
                 :disabled="isInstancePluginDisabled(inst)"
                 :title="
                   isInstancePluginDisabled(inst)
-                    ? '插件已停用 · 真实进程未受影响'
+                    ? '插件已停用 · 主机上的服务不受影响'
                     : `停止 ${inst.processName || inst.targetObjectId}`
                 "
                 @click="triggerInstanceAction(inst, 'stop')"
@@ -600,7 +568,7 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
                 :disabled="isInstancePluginDisabled(inst)"
                 :title="
                   isInstancePluginDisabled(inst)
-                    ? '插件已停用 · 真实进程未受影响'
+                    ? '插件已停用 · 主机上的服务不受影响'
                     : `启动 ${inst.processName || inst.targetObjectId}`
                 "
                 @click="triggerInstanceAction(inst, 'start')"
@@ -627,69 +595,14 @@ function getHostProbeLabel(hostId: string): { text: string; variant: 'ok' | 'sta
       </InkCard>
     </div>
 
-    <!-- 备注 -->
-    <div v-if="!noteExpanded" class="pt-1">
-      <Button
-        variant="ghost"
-        size="xs"
-        class="h-7 px-2 text-xs text-ink-muted hover:text-ink"
-        @click="noteExpanded = true"
-      >
-        <NotebookPen class="h-3.5 w-3.5" />
-        <span>添加备注</span>
-      </Button>
-    </div>
-
-    <template v-else>
+    <!-- 备注（仅在存在记录时只读展示） -->
+    <template v-if="service.opsNote?.trim()">
       <InkDivider :seed="`svc-div-note-${service.id}`" label="备注" />
 
       <InkCard :seed="`svc-note-${service.id}`" padding="sm">
-        <div class="flex flex-col gap-2">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 text-xs font-medium text-ink-2">
-              <NotebookPen class="h-3.5 w-3.5 text-marker" />
-              <span class="font-hand text-[13px] font-semibold text-ink">备注</span>
-            </div>
-            <span v-if="justSaved" class="inline-flex items-center gap-1 text-[11px] text-status-ok">
-              <Check class="h-3 w-3" />
-              已保存
-            </span>
-          </div>
-
-          <textarea
-            v-model="draftNote"
-            rows="2"
-            placeholder="填写服务备注…"
-            class="w-full resize-y px-2.5 py-1.5 text-xs leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none"
-            :class="
-              isLooseleaf
-                ? 'll-ink-shadow-sm rounded-[5px] border-[1.5px] border-[var(--ll-border)] bg-paper/75 focus:border-[var(--ll-marker)]'
-                : 'rounded-[6px] border border-border bg-card focus:border-[var(--ds-gray-alpha-600)] focus:shadow-[0_0_0_3px_var(--ds-gray-alpha-200)]'
-            "
-          />
-
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-[11px] text-ink-faint">
-              {{ isNoteDirty ? '存在未保存修改' : '与当前记录一致' }}
-            </span>
-            <div class="flex items-center gap-1.5">
-              <Button
-                variant="ghost"
-                size="xs"
-                @click="handleResetNote"
-              >
-                {{ isNoteDirty ? '还原' : '收起' }}
-              </Button>
-              <Button
-                variant="default"
-                size="xs"
-                :disabled="!isNoteDirty"
-                @click="handleSaveNote"
-              >
-                保存备注
-              </Button>
-            </div>
-          </div>
+        <div class="flex items-start gap-2 text-xs leading-relaxed text-ink-2">
+          <NotebookPen class="mt-0.5 h-3.5 w-3.5 shrink-0 text-marker" />
+          <p class="whitespace-pre-wrap break-words">{{ service.opsNote }}</p>
         </div>
       </InkCard>
     </template>

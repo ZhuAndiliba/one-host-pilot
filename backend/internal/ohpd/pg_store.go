@@ -176,7 +176,7 @@ func (s *PGStore) RevokeCredential(ctx context.Context, credID, actor string, no
 	}
 
 	if strings.TrimSpace(actor) == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_logs (
@@ -1136,7 +1136,7 @@ func (s *PGStore) SetPluginEnabled(ctx context.Context, pluginID string, enabled
 	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
 
 	if strings.TrimSpace(actor) == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	action := "启用内置插件"
 	detail := fmt.Sprintf("已启用内置插件「%s」(%s)，原有数据即时可见。", p.Name, p.ID)
@@ -1150,7 +1150,7 @@ func (s *PGStore) SetPluginEnabled(ctx context.Context, pluginID string, enabled
 			detail = fmt.Sprintf("已启用外观主题插件「%s」(%s)，不改动任何业务数据。", p.Name, p.ID)
 		} else {
 			action = "停用外观主题插件"
-			detail = fmt.Sprintf("已停用外观主题插件「%s」(%s)，面板回退至内核默认 shadcn/ui 主题，不删除任何数据。", p.Name, p.ID)
+			detail = fmt.Sprintf("已停用外观主题插件「%s」(%s)，面板已恢复默认主题，不删除任何数据。", p.Name, p.ID)
 		}
 	}
 
@@ -1189,7 +1189,7 @@ func (s *PGStore) AppendAuditLog(ctx context.Context, in AuditLogInput) (protoco
 	}
 	actor := strings.TrimSpace(in.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 
 	var hostIDParam *string
@@ -2071,7 +2071,7 @@ func (s *PGStore) UpdateHostMeta(
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	var changed []string
 	if strings.TrimSpace(req.Name) != "" {
@@ -2216,7 +2216,7 @@ func (s *PGStore) RotateHostCredential(
 	}
 
 	if strings.TrimSpace(actor) == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	detail := fmt.Sprintf("已为主机 %s 签发新只读探针凭据 %s（仅持久化 SHA-256 哈希，未吊销旧凭据）。", hostID, cred.CredentialID)
 	if revokeExisting {

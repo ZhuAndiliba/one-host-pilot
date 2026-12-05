@@ -14,13 +14,13 @@ const visible = computed(() => Boolean(props.state && props.state.status !== 'ok
 const statusText = computed(() => {
   switch (props.state?.status) {
     case 'restricted':
-      return '权限受限'
+      return '采集权限受限'
     case 'unavailable':
       return '采集不可用'
     case 'error':
       return '采集异常'
     default:
-      return '未采集'
+      return '暂未采集'
   }
 })
 </script>
@@ -44,7 +44,7 @@ const statusText = computed(() => {
     <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
       <InkBadge status="missing" label="缺测" dashed size="xs" />
       <span class="font-medium text-ink">
-        缺测 · {{ label }}采集{{ statusText }}<template v-if="state?.reason">（{{ state.reason }}）</template>
+        {{ label }}{{ statusText }}<template v-if="state?.reason">（{{ state.reason }}）</template>
       </span>
     </div>
   </div>

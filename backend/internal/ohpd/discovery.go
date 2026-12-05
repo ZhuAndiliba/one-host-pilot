@@ -937,7 +937,7 @@ func (s *Server) handleDiscoverHost(w http.ResponseWriter, r *http.Request) {
 			warnings = append(warnings, res.Warnings...)
 		}
 		if discErr != nil {
-			warnings = append(warnings, fmt.Sprintf("运行时提供方 %s 发现跳过：%v", rp.PluginID(), discErr))
+			warnings = append(warnings, fmt.Sprintf("插件 %s 资产发现已跳过：%v", rp.PluginID(), discErr))
 			continue
 		}
 		providerItems = append(providerItems, res.Items...)
@@ -950,7 +950,7 @@ func (s *Server) handleDiscoverHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	actor := "lin-admin"
+	actor := "admin"
 	detailMsg := fmt.Sprintf(
 		"已从主机 %s 同步真实资产：项目 %d 个、业务服务 %d 个、实例 %d 个、注册域 %d 个、域名入口 %d 个（已关联服务 %d 个）。",
 		hostID, stats.ProjectsUpserted, stats.ServicesUpserted, stats.InstancesUpserted,
@@ -1087,7 +1087,7 @@ func (s *Server) handleInstanceAction(
 
 	// 2. Disconnected host guard -> HTTP 409 + blocked audit log.
 	if host.ProbeStatus == protocol.ProbeStatusDisconnected {
-		msg := fmt.Sprintf("目标主机 %s (%s) 当前处于探针断联状态，内核闸门已拦截实例操作「%s」。", host.Name, host.ID, action)
+		msg := fmt.Sprintf("目标主机 %s (%s) 当前已断联，暂不支持执行「%s」。", host.Name, host.ID, action)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,
@@ -1115,7 +1115,7 @@ func (s *Server) handleInstanceAction(
 	// 3. Confirmation gate -> HTTP 400 + blocked audit log.
 	confirmed := req.ViaConfirmation || strings.TrimSpace(req.ConfirmToken) != ""
 	if !confirmed {
-		msg := fmt.Sprintf("实例操作「%s」未携带内核确认标记（viaConfirmation=true），已被确认闸门拦截。", action)
+		msg := fmt.Sprintf("执行「%s」前需要完成二次确认，本次操作已取消。", action)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,
@@ -1222,7 +1222,7 @@ func (s *Server) handleInstanceAction(
 		_ = s.store.UpdateDeploymentInstanceStatus(r.Context(), instanceID, nextStatus, s.now().UTC())
 	}
 
-	detail := fmt.Sprintf("已通过 %s 提供方完成实例操作「%s」（目标：%s，主机：%s）。", requiredPlugin, action, targetLabel, host.ID)
+	detail := fmt.Sprintf("已通过 %s 完成实例操作「%s」（目标：%s，主机：%s）。", requiredPlugin, action, targetLabel, host.ID)
 	if output != "" {
 		detail += " 输出：" + truncateString(output, 256)
 	}

@@ -293,10 +293,10 @@ func (s *Server) handleHostTerminalWS(w http.ResponseWriter, r *http.Request) {
 
 	actor := strings.TrimSpace(r.URL.Query().Get("actor"))
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 
-	// Kernel safety gate: disconnected hosts MUST NOT open interactive terminals.
+	// Safety check: disconnected hosts MUST NOT open interactive terminals.
 	if host.ProbeStatus == protocol.ProbeStatusDisconnected {
 		auditEntry, _ := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			ID:              NewID("aud"),
@@ -307,7 +307,7 @@ func (s *Server) handleHostTerminalWS(w http.ResponseWriter, r *http.Request) {
 			TargetLabel:     fmt.Sprintf("%s (%s)", host.Name, hostID),
 			Action:          "web_ssh_open",
 			Result:          protocol.AuditResultBlocked,
-			Detail:          "打开 SSH 网页终端被内核拦截：目标主机当前处于断联状态（disconnected）。",
+			Detail:          "打开 SSH 终端失败：目标主机当前已断联。",
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusConflict, map[string]any{

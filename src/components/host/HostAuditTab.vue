@@ -5,7 +5,12 @@ import type { AuditLogEntry, AuditResult, ServerNode } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
-import { formatAuditAction, formatFullLocalTime, formatTimeShort } from './hostFormat'
+import {
+  formatAuditAction,
+  formatAuditTargetType,
+  formatFullLocalTime,
+  formatTimeShort,
+} from './hostFormat'
 
 const props = defineProps<{
   host: ServerNode
@@ -45,39 +50,6 @@ function resultLabel(result: AuditResult): string {
   if (result === 'success') return '成功'
   if (result === 'blocked') return '已拦截'
   return '失败'
-}
-
-function targetTypeLabel(type: AuditLogEntry['targetType']): string {
-  switch (type) {
-    case 'host':
-      return '主机'
-    case 'process':
-      return '进程'
-    case 'systemd':
-      return 'systemd'
-    case 'docker':
-      return 'Docker'
-    case 'firewall':
-      return '防火墙'
-    case 'nginx':
-      return 'Nginx'
-    case 'ssh_key':
-      return 'SSH 公钥'
-    case 'service':
-      return '业务服务'
-    case 'domain':
-      return '注册域'
-    case 'endpoint':
-      return '域名入口'
-    case 'plugin':
-      return '插件'
-    case 'claude':
-      return 'Claude 只读'
-    case 'bt_panel':
-      return '宝塔面板'
-    default:
-      return type
-  }
 }
 </script>
 
@@ -156,7 +128,7 @@ function targetTypeLabel(type: AuditLogEntry['targetType']): string {
                 </div>
                 <div class="mt-0.5 flex flex-wrap items-center gap-1">
                   <Badge variant="outline" size="xs">
-                    {{ targetTypeLabel(entry.targetType) }}
+                    {{ formatAuditTargetType(entry.targetType) }}
                   </Badge>
                   <span class="font-mono-num text-[11px] text-ink-muted">
                     {{ entry.targetLabel }}

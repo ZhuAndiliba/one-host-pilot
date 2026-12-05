@@ -51,7 +51,7 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 	}
 	apiKey, err := s.decryptClaudeAPIKey(cfg)
 	if err != nil || apiKey == "" {
-		writeError(w, http.StatusBadRequest, "Claude AI 尚未配置 API Key，请先前往「插件与 AI 配置」完成配置")
+		writeError(w, http.StatusBadRequest, "Claude AI 尚未配置 API Key，请先前往「插件与设置 → 系统设置」完成配置")
 		return
 	}
 
@@ -808,9 +808,9 @@ func (s *Server) buildClaudeSystemPrompt(ctx context.Context, cfg *ClaudeConfigR
 		active, rem := s.isHostDebugShellActive(&policy, now)
 		b.WriteString(fmt.Sprintf("- 当前主机 AI 授权等级: %s\n", policy.PermissionTier))
 		if policy.PermissionTier == "full_access" {
-			b.WriteString("- 权限说明: 该主机为全授权模式（full_access），可自动执行方案 1 修复且方案 2 自由 SSH 调试通道（ssh_debug_exec）常开，但仍无条件受全局急停开关、主机断联拦截与内核硬护栏约束。\n")
+			b.WriteString("- 权限说明: 该主机为全授权模式（full_access），可自动执行白名单修复且 SSH 调试通道（ssh_debug_exec）常开，但仍无条件受全局急停开关、主机断联拦截与系统安全限制约束。\n")
 		} else if active {
-			b.WriteString(fmt.Sprintf("- 方案 2 临时自由调试通道: 已开启（剩余约 %d 秒）\n", rem))
+			b.WriteString(fmt.Sprintf("- 临时 SSH 调试通道: 已开启（剩余约 %d 秒）\n", rem))
 		}
 		if strings.TrimSpace(policy.HostNote) != "" {
 			b.WriteString(fmt.Sprintf("- 主机运维备注: %s\n", strings.TrimSpace(policy.HostNote)))

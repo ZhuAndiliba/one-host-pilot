@@ -276,7 +276,7 @@ func (s *Server) handlePatchHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Actor) == "" {
-		req.Actor = "lin-admin"
+		req.Actor = "admin"
 	}
 
 	updated, err := s.store.UpdateHostMeta(r.Context(), hostID, req, s.now().UTC())
@@ -329,7 +329,7 @@ func (s *Server) handleRotateHostCredential(w http.ResponseWriter, r *http.Reque
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 
@@ -353,7 +353,7 @@ func (s *Server) handleRotateHostCredential(w http.ResponseWriter, r *http.Reque
 			TargetLabel:     fmt.Sprintf("%s (%s)", host.Name, hostID),
 			Action:          "credential_rotate",
 			Result:          protocol.AuditResultBlocked,
-			Detail:          "凭据轮换被内核拦截：必须显式通过确认门禁（viaConfirmation=true）。",
+			Detail:          "执行「轮换探针凭据」前需要完成二次确认，本次操作已取消。",
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -539,7 +539,7 @@ func (s *Server) handlePutHostSSHConfig(w http.ResponseWriter, r *http.Request) 
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		ID:              NewID("aud"),

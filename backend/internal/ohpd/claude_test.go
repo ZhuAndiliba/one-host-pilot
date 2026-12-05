@@ -1520,7 +1520,7 @@ func TestClaudeToolExecutionModeAndUnifiedTerminalStream(t *testing.T) {
 		if list[0].stream != "banner" || !strings.Contains(list[0].chunk, "$ [Stream Node] systemd_stop sshd.service") {
 			t.Fatalf("unexpected blocked entry banner: %+v", list[0])
 		}
-		if list[1].stream != "stderr" || !strings.Contains(list[1].chunk, "内核硬护栏拦截") {
+		if list[1].stream != "stderr" || !strings.Contains(list[1].chunk, "安全策略拦截") {
 			t.Fatalf("expected guardrail reason in stderr chunk, got %+v", list[1])
 		}
 		if list[2].stream != "banner" || !strings.Contains(list[2].chunk, "✗ blocked (") {

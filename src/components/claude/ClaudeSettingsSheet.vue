@@ -20,7 +20,7 @@ function handleOpenChange(next: boolean) {
     elevated
     side="right"
     size="xl"
-    title="Claude AI 运维中枢配置"
+    title="Claude AI 配置"
     description="管理 API 接入、在线拉取模型、思考强度、全局提示词与各主机授权策略"
     @update:open="handleOpenChange"
   >

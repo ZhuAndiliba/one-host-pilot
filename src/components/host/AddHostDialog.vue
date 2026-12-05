@@ -206,8 +206,8 @@ function handleOpenChange(next: boolean) {
     :title="step === 'form' ? '添加受管主机' : `接入探针 · ${registered?.name ?? ''}`"
     :description="
       step === 'form'
-        ? '在控制面登记新主机并签发一次性只读探针凭据，支持直接执行安装命令或通过主控 SSH 一键远程安装。'
-        : '任选以下两种方式之一完成接入：方式 1 直接装探针，或方式 2 先加主控 SSH 公钥后在面板内一键测通并远程安装。'
+        ? '注册新主机并生成探针凭据，支持直接执行安装命令或通过 SSH 远程安装。'
+        : '任选其一完成接入：直接执行安装命令，或先添加 SSH 公钥后远程安装。'
     "
     @update:open="handleOpenChange"
   >
@@ -276,7 +276,7 @@ function handleOpenChange(next: boolean) {
           placeholder="http://主控公网IP:19114 或 https://ohp.你的域名"
         />
         <p class="text-[11px] text-ink-muted">
-          已自动预填主控探针上报地址；客户机将从此地址下载安装包并上报指标（不暴露管理界面）。
+          已自动预填控制端上报地址，目标主机将从此地址下载探针并上报指标。
         </p>
       </label>
 
@@ -315,7 +315,7 @@ function handleOpenChange(next: boolean) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 font-medium text-ink">
             <Terminal class="h-3.5 w-3.5 text-marker" />
-            <span>方式 1（直接装探针）· 复制到客户机执行，约 10 秒上线</span>
+            <span>方式 1（直接装探针）· 复制到目标主机执行，约 10 秒上线</span>
           </div>
           <Button
             size="xs"
@@ -337,7 +337,7 @@ function handleOpenChange(next: boolean) {
         >
           <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>
-            一次性 Token 仅本次可见；如遗失或改用 SSH 远程安装，可在「主机设置」中一键重装或重新签发。
+            一次性 Token 仅本次可见；如遗失可在「主机设置」中重新签发或通过 SSH 重装。
           </span>
         </div>
       </div>
@@ -347,7 +347,7 @@ function handleOpenChange(next: boolean) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 font-medium text-ink">
             <KeyRound class="h-3.5 w-3.5 text-ink-muted" />
-            <span>方式 2（先加公钥 → 面板 SSH 远程安装，同时支持后续远程运维）</span>
+            <span>方式 2（添加公钥 → 通过 SSH 远程安装）</span>
           </div>
           <Button
             v-if="kernelInfo?.addPubkeyCommand"
@@ -383,7 +383,7 @@ function handleOpenChange(next: boolean) {
 
       <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
         <span class="text-[11px] text-ink-muted">
-          在客户机粘贴执行后，约 10–15 秒自动亮绿灯上线。
+          在目标主机执行后，约 10–15 秒即可在线。
         </span>
         <Button size="sm" @click="handleComplete">
           完成并刷新主机列表

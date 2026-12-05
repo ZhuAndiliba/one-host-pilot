@@ -251,7 +251,7 @@ const barHatchPath = computed(() => {
 
 const computedTitle = computed(() => {
   if (props.title) return props.title
-  if (isMissing.value) return `${props.label ? `${props.label}：` : ''}暂无有效样本（缺测，非 0）`
+  if (isMissing.value) return `${props.label ? `${props.label}：` : ''}暂无采样数据`
   if (props.stale) return `${props.label ? `${props.label}：` : ''}${formattedValue.value}（旧样本，非最新采集）`
   return undefined
 })

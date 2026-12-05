@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { ShieldAlert, Terminal, WifiOff } from 'lucide-vue-next'
+import { formatAuditTargetType, lookupAuditActionLabel } from '@/components/host/hostFormat'
 import { InkBadge } from '@/components/looseleaf'
 import { Badge, Dialog } from '@/components/ui'
 import { useOpsStore } from '@/stores/ops'
 import { useThemeStore } from '@/stores/theme'
-import type { AuditTargetType } from '@/types/domain'
 
 const opsStore = useOpsStore()
 const { isLooseleaf } = useThemeStore()
@@ -25,21 +25,9 @@ const dialogTone = computed<'warn' | 'danger'>(() =>
   action.value?.riskLevel === 'high' ? 'danger' : 'warn',
 )
 
-const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
-  host: '主机节点',
-  process: '系统进程',
-  systemd: 'systemd 单元',
-  docker: 'Docker 容器',
-  firewall: '防火墙规则',
-  nginx: 'Nginx 站点',
-  ssh_key: 'SSH 公钥',
-  service: '业务服务',
-  domain: '注册域',
-  endpoint: '主机名入口',
-  plugin: '内置插件',
-  claude: 'Claude 只读助手',
-  bt_panel: '宝塔面板',
-}
+const humanizedActionLabel = computed(() =>
+  lookupAuditActionLabel(action.value?.actionCode),
+)
 
 function handleConfirm() {
   void opsStore.confirmPendingAction()
@@ -80,7 +68,7 @@ function handleCancel() {
           <dd class="flex flex-wrap items-center gap-1.5 font-medium text-ink">
             <span class="font-mono-num break-all">{{ action.targetLabel }}</span>
             <Badge variant="outline" size="xs">
-              {{ TARGET_TYPE_LABELS[action.targetType] ?? action.targetType }}
+              {{ formatAuditTargetType(action.targetType) }}
             </Badge>
           </dd>
 
@@ -114,8 +102,8 @@ function handleCancel() {
               :status="action.riskLevel === 'high' ? 'danger' : 'warn'"
               :label="action.riskLevel === 'high' ? '高风险变更' : '中风险变更'"
             />
-            <Badge variant="secondary" size="xs" mono>
-              {{ action.actionCode }}
+            <Badge v-if="humanizedActionLabel" variant="secondary" size="xs">
+              {{ humanizedActionLabel }}
             </Badge>
           </dd>
         </dl>
@@ -134,7 +122,7 @@ function handleCancel() {
       <div v-if="action.commandPreview" class="space-y-1">
         <div class="font-hand flex items-center gap-1 text-[11.5px] font-semibold text-ink-2">
           <Terminal class="h-3 w-3 text-ink-muted" aria-hidden="true" />
-          <span>受控动作预览</span>
+          <span>操作预览</span>
         </div>
         <pre
           class="font-mono-num overflow-x-auto px-2.5 py-2 text-[11px] leading-relaxed text-ink"

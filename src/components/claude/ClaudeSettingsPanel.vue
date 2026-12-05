@@ -261,7 +261,7 @@ async function handleSaveConfig() {
       globalWriteKillSwitch: globalKillSwitch.value,
     })
     hydrateForm(dto)
-    opsStore.setFeedback('success', '已保存 Claude AI 运维中枢配置（密钥已加密存储）。')
+    opsStore.setFeedback('success', '已保存 Claude AI 配置（密钥已加密存储）。')
     void opsStore.refreshAuditLogs()
   } catch (err) {
     const msg = err instanceof Error ? err.message : '保存 Claude 配置失败'
@@ -408,12 +408,12 @@ onMounted(() => {
               <span class="text-[13.5px] font-semibold text-ink">全局 AI 写权限急停开关</span>
               <InkBadge
                 :status="globalKillSwitch ? 'danger' : 'ok'"
-                :label="globalKillSwitch ? '急停已生效 · 全站只读' : '正常受控运行'"
+                :label="globalKillSwitch ? '急停已生效 · 全站只读' : '正常运行'"
                 size="xs"
               />
             </div>
             <p class="text-xs leading-snug text-ink-muted">
-              一键立即阻断所有主机的 AI 写工具与方案 2 临时调试命令（只读巡检不受影响），无需点击保存即可实时生效。
+              立即暂停所有主机的 AI 写操作与调试命令（不影响只读排查），切换后即时生效。
             </p>
           </div>
         </div>
@@ -509,7 +509,7 @@ onMounted(() => {
               </span>
             </div>
             <p class="text-[11px] leading-snug text-ink-muted">
-              独立容器运行官方 Claude Code，原生会话续聊、Prompt 缓存与自动压缩，零私钥隔离（内置本地 OpenAI 协议桥）
+              独立容器运行官方 Claude Code，支持会话续聊、Prompt 缓存与自动压缩，本地协议桥接（自动隔离密钥）
             </p>
           </button>
 
@@ -641,7 +641,7 @@ onMounted(() => {
             v-if="formApiFormat === 'openai'"
             class="rounded-md border border-[var(--ll-marker-border)]/70 bg-[var(--ll-marker-soft)]/35 px-2.5 py-1.5 text-[11px] leading-snug text-ink-2"
           >
-            支持 GPT / DeepSeek / Gemini / Qwen / Ollama 等 OpenAI 兼容接口；选择「Claude Code 容器」时自动经容器内零端口本地协议桥驱动全部 MCP 工具、原生续聊与压缩。
+            支持 GPT / DeepSeek / Gemini / Qwen / Ollama 等 OpenAI 兼容接口；选择「Claude Code 容器」时通过内置本地协议桥调用全部运维工具，并支持续聊与上下文压缩。
           </p>
         </div>
 
@@ -778,7 +778,7 @@ onMounted(() => {
                 @click="handleFetchModels"
               >
                 <RefreshCw class="h-3 w-3" :class="fetchingModels ? 'animate-spin' : ''" />
-                <span>{{ fetchingModels ? '正在获取模型…' : '在线获取模型' }}</span>
+                <span>{{ fetchingModels ? '正在拉取模型…' : '拉取模型列表' }}</span>
               </button>
             </div>
             <div class="flex items-center gap-1.5">
@@ -813,7 +813,7 @@ onMounted(() => {
               </span>
             </div>
             <p v-else class="text-[11px] text-ink-faint">
-              不预设默认模型：请点击「在线获取模型」从当前接口拉取，或手动输入自定义模型 ID 添加。
+              请点击「拉取模型列表」选择模型，或手动输入模型名称。
             </p>
           </div>
 
@@ -924,7 +924,7 @@ onMounted(() => {
               <Input v-model="formMaxTokens" size="sm" mono type="number" :placeholder="String(CLAUDE_DEFAULTS.maxTokens)" />
             </label>
             <label class="space-y-1">
-              <span class="text-[11px] text-ink-muted">单轮最大工具步数 (maxToolSteps)</span>
+              <span class="text-[11px] text-ink-muted">单轮最大工具步数</span>
               <Input v-model="formMaxToolSteps" size="sm" mono type="number" :placeholder="String(CLAUDE_DEFAULTS.maxToolSteps)" />
             </label>
             <label class="space-y-1">
@@ -945,7 +945,7 @@ onMounted(() => {
             >
               <span class="inline-flex items-center gap-1.5">
                 <ShieldCheck class="h-3.5 w-3.5 text-status-ok" />
-                <span>内核安全提示词（只读 · 始终生效）</span>
+                <span>内置安全规则提示词（只读）</span>
               </span>
               <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
                 <span>{{ showKernelPrompt ? '收起' : '展开查看' }}</span>
@@ -956,14 +956,14 @@ onMounted(() => {
             <div v-if="showKernelPrompt" class="border-t border-border/70 p-3">
               <pre
                 class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-border/80 bg-card/80 p-2.5 font-mono-num text-[11px] leading-relaxed text-ink-2"
-              >{{ config?.kernelSystemPrompt || '（控制面内核安全边界与工具调用协议由 ohpd 自动注入）' }}</pre>
+              >{{ config?.kernelSystemPrompt || '（内置安全规则与工具协议由服务端自动注入）' }}</pre>
             </div>
           </div>
 
           <!-- Tier 2: Editable Global Custom System Prompt -->
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-[11.5px] font-medium text-ink">全局自定义提示词（追加在内核提示词之后）</span>
+              <span class="text-[11.5px] font-medium text-ink">全局自定义提示词（追加在内置安全规则之后）</span>
               <div class="flex flex-wrap items-center gap-1">
                 <span class="text-[10.5px] text-ink-faint">快捷模板：</span>
                 <button
@@ -1034,8 +1034,8 @@ onMounted(() => {
           <thead>
             <tr class="border-b border-border text-[11px] text-ink-muted">
               <th class="py-1.5 pr-3 font-medium">主机</th>
-              <th class="px-2 py-1.5 font-medium">AI 权限级别（方案 1）</th>
-              <th class="px-2 py-1.5 font-medium">临时调试通道（方案 2）</th>
+              <th class="px-2 py-1.5 font-medium">AI 权限级别</th>
+              <th class="px-2 py-1.5 font-medium">临时调试命令</th>
               <th class="px-2 py-1.5 font-medium">主机备注</th>
               <th class="py-1.5 pl-2 text-right font-medium">操作</th>
             </tr>
@@ -1090,7 +1090,7 @@ onMounted(() => {
                 <span
                   v-if="p.permissionTier === 'full_access'"
                   class="inline-flex items-center gap-1 rounded-md border border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-purple-900)]"
-                  title="全授权模式已常开方案 2 自由调试命令（仍受全局急停与内核硬护栏约束）"
+                  title="全授权模式下已默认开启调试命令（仍受全局急停和安全限制约束）"
                 >
                   <Sparkles class="h-3 w-3 shrink-0" />
                   <span>全授权常开</span>

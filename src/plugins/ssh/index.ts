@@ -7,7 +7,7 @@ export default definePlugin({
   name: 'SSH 与公钥',
   shortDesc: '主机授权公钥与 sshd 安全策略查看',
   longDesc:
-    '巡检宿主机 sshd 安全基线（端口、root 登录、密码认证、fail2ban 状态）并安全管理 authorized_keys 公钥生命周期。',
+    '查看主机 sshd 安全基线（端口、root 登录、密码认证、fail2ban 状态）与当前授权公钥列表。',
   category: 'security',
   categoryLabel: '安全',
   scope: 'none',
@@ -29,7 +29,7 @@ export default definePlugin({
     id: 'ssh',
     label: 'SSH 与公钥',
     shortLabel: 'SSH',
-    description: 'sshd 安全基线与授权公钥生命周期管理',
+    description: '查看 sshd 安全基线与当前授权公钥列表',
     group: 'security',
     order: 20,
     icon: KeyRound,

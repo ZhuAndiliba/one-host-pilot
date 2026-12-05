@@ -535,7 +535,7 @@ func (s *Server) handleSyncDomains(w http.ResponseWriter, r *http.Request) {
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 
@@ -998,7 +998,7 @@ func (s *Server) handleCreateDomainRecord(w http.ResponseWriter, r *http.Request
 	}
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 
 	if !req.ViaConfirmation {
@@ -1011,13 +1011,13 @@ func (s *Server) handleCreateDomainRecord(w http.ResponseWriter, r *http.Request
 			TargetLabel:     dom.Domain,
 			Action:          "dns_record_create",
 			Result:          protocol.AuditResultBlocked,
-			Detail:          "新增 DNS 解析记录被内核拦截：必须显式通过确认门禁（viaConfirmation=true）。",
+			Detail:          "执行「新增 DNS 解析记录」前需要完成二次确认，本次操作已取消。",
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusBadRequest, protocol.DNSRecordMutationResponse{
 			OK:       false,
 			AuditLog: &auditEntry,
-			Message:  "新增 DNS 解析记录必须通过确认门禁（viaConfirmation=true）",
+			Message:  "执行「新增 DNS 解析记录」前需要完成二次确认，本次操作已取消。",
 		})
 		return
 	}
@@ -1134,7 +1134,7 @@ func (s *Server) handleUpdateDomainRecord(w http.ResponseWriter, r *http.Request
 	}
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 
 	if !req.ViaConfirmation {
@@ -1147,13 +1147,13 @@ func (s *Server) handleUpdateDomainRecord(w http.ResponseWriter, r *http.Request
 			TargetLabel:     dom.Domain,
 			Action:          "dns_record_update",
 			Result:          protocol.AuditResultBlocked,
-			Detail:          "修改 DNS 解析记录被内核拦截：必须显式通过确认门禁（viaConfirmation=true）。",
+			Detail:          "执行「修改 DNS 解析记录」前需要完成二次确认，本次操作已取消。",
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusBadRequest, protocol.DNSRecordMutationResponse{
 			OK:       false,
 			AuditLog: &auditEntry,
-			Message:  "修改 DNS 解析记录必须通过确认门禁（viaConfirmation=true）",
+			Message:  "执行「修改 DNS 解析记录」前需要完成二次确认，本次操作已取消。",
 		})
 		return
 	}
@@ -1279,7 +1279,7 @@ func (s *Server) handleDeleteDomainRecord(w http.ResponseWriter, r *http.Request
 	}
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 
 	if !req.ViaConfirmation {
@@ -1292,13 +1292,13 @@ func (s *Server) handleDeleteDomainRecord(w http.ResponseWriter, r *http.Request
 			TargetLabel:     dom.Domain,
 			Action:          "dns_record_delete",
 			Result:          protocol.AuditResultBlocked,
-			Detail:          "删除 DNS 解析记录被内核拦截：必须显式通过确认门禁（viaConfirmation=true）。",
+			Detail:          "执行「删除 DNS 解析记录」前需要完成二次确认，本次操作已取消。",
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusBadRequest, protocol.DNSRecordMutationResponse{
 			OK:       false,
 			AuditLog: &auditEntry,
-			Message:  "删除 DNS 解析记录必须通过确认门禁（viaConfirmation=true）",
+			Message:  "执行「删除 DNS 解析记录」前需要完成二次确认，本次操作已取消。",
 		})
 		return
 	}

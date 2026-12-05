@@ -7,7 +7,7 @@ import { useOpsStore } from './ops'
 
 export type PluginWithState = FrontendPluginDefinition & { enabled: boolean }
 
-const DEFAULT_ACTOR = 'lin-admin'
+const DEFAULT_ACTOR = 'admin'
 
 const VALID_PLUGIN_IDS = new Set<string>(ALL_REGISTERED_PLUGINS.map((p) => p.id))
 const TOGGLEABLE_PLUGINS = ALL_REGISTERED_PLUGINS.filter((p) => p.toggleable !== false)
@@ -83,7 +83,7 @@ async function hydratePlugins(): Promise<boolean> {
     syncError.value = null
     return true
   } catch (err) {
-    syncError.value = err instanceof Error ? err.message : '无法从 ohpd 加载插件状态'
+    syncError.value = err instanceof Error ? err.message : '无法从后端服务加载插件状态'
     return false
   } finally {
     isHydrating.value = false
@@ -118,7 +118,7 @@ async function persistPluginToggle(
       ...enabledMap.value,
       [id]: previous,
     }
-    const reason = err instanceof ApiError ? err.message : '控制面暂不可达'
+    const reason = err instanceof ApiError ? err.message : '后端服务暂不可达'
     syncError.value = reason
     ops.setFeedback('error', `切换插件「${meta.name}」失败（已回滚）：${reason}`)
     return false
@@ -177,7 +177,7 @@ async function resetPlugins(): Promise<void> {
   if (failed.length > 0) {
     enabledMap.value = prevSnapshot
     await hydratePlugins()
-    ops.setFeedback('error', '恢复默认插件配置失败，请确认 ohpd 服务连接正常后重试。')
+    ops.setFeedback('error', '恢复默认插件配置失败，请确认后端服务连接正常后重试。')
     return
   }
 
@@ -198,7 +198,7 @@ function getDisabledNotice(id: PluginId): {
     pluginId: id,
     pluginName,
     title: `${pluginName} 已停用`,
-    description: '插件已停用，历史数据已保留，真实服务不受影响。',
+    description: '插件已停用，历史数据已保留，主机上的服务不受影响。',
   }
 }
 

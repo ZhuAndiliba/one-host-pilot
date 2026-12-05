@@ -233,7 +233,7 @@ function handleRefresh() {
               v-if="opsStore.dataMode.value === 'error'"
               class="text-[11px] font-medium text-status-danger"
             >
-              ohpd 连接异常
+              控制端连接异常
             </span>
             <span
               v-else-if="opsStore.lastSyncedAt.value"
@@ -246,7 +246,7 @@ function handleRefresh() {
               variant="outline"
               size="xs"
               :disabled="opsStore.isRefreshing.value"
-              title="从 ohpd 控制面立即刷新实时主机数据"
+              title="从控制端立即刷新实时主机数据"
               @click="handleRefresh"
             >
               <RefreshCw
@@ -257,7 +257,7 @@ function handleRefresh() {
             </Button>
             <Button
               size="xs"
-              title="登记新受管主机并生成主控直下探针安装命令"
+              title="添加主机并生成探针安装命令"
               @click="addHostOpen = true"
             >
               <Plus class="h-3 w-3" />
@@ -355,13 +355,13 @@ function handleRefresh() {
               </button>
             </div>
 
-            <!-- Right action: manual refresh from live ohpd -->
+            <!-- Right action: manual refresh from control plane -->
             <div class="flex items-center gap-2">
               <span
                 v-if="opsStore.dataMode.value === 'error'"
                 class="text-[11px] font-medium text-status-danger"
               >
-                ohpd 连接异常
+                控制端连接异常
               </span>
               <span
                 v-else-if="opsStore.lastSyncedAt.value"
@@ -374,7 +374,7 @@ function handleRefresh() {
                 variant="outline"
                 size="xs"
                 :disabled="opsStore.isRefreshing.value"
-                title="从 ohpd 控制面立即刷新实时主机数据"
+                title="从控制端立即刷新实时主机数据"
                 @click="handleRefresh"
               >
                 <RefreshCw
@@ -385,7 +385,7 @@ function handleRefresh() {
               </Button>
               <Button
                 size="xs"
-                title="登记新受管主机并生成主控直下探针安装命令"
+                title="添加主机并生成探针安装命令"
                 @click="addHostOpen = true"
               >
                 <Plus class="h-3 w-3" />
@@ -450,7 +450,7 @@ function handleRefresh() {
       padding="md"
       class="text-center"
     >
-      <p class="font-hand text-sm font-semibold text-ink">正在从 ohpd 加载实时主机数据…</p>
+      <p class="font-hand text-sm font-semibold text-ink">正在加载实时主机数据…</p>
     </InkCard>
 
     <InkCard
@@ -461,7 +461,7 @@ function handleRefresh() {
       padding="md"
       class="text-center"
     >
-      <p class="font-hand text-sm font-semibold text-status-danger">无法连接 ohpd 控制面</p>
+      <p class="font-hand text-sm font-semibold text-status-danger">无法连接控制端</p>
       <p v-if="opsStore.apiError.value" class="mt-1 font-mono-num text-xs text-ink-muted">
         {{ opsStore.apiError.value }}
       </p>
@@ -481,8 +481,12 @@ function handleRefresh() {
     >
       <p class="font-hand text-sm font-semibold text-ink">当前暂无已注册主机</p>
       <p class="mt-1 text-xs text-ink-muted">
-        请使用 ohpd register-host 注册宿主机并启动 ohp-probe 只读探针上报。
+        点击下方按钮添加第一台主机，按引导安装探针后即可开始监控。
       </p>
+      <Button size="xs" class="mt-3" @click="addHostOpen = true">
+        <Plus class="h-3 w-3" />
+        <span>添加主机</span>
+      </Button>
     </InkCard>
 
     <InkCard
@@ -553,7 +557,7 @@ function handleRefresh() {
               <InkBadge
                 v-else-if="srv.probeStatus === 'stale'"
                 status="stale"
-                label="重复旧样本"
+                label="旧样本"
                 size="xs"
               />
               <InkBadge
@@ -725,7 +729,7 @@ function handleRefresh() {
               <div class="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span
                   class="inline-flex items-center gap-1"
-                  :title="`ohpd 最近收到探针回报：${formatFullLocalTime(srv.lastSampleAt)}`"
+                  :title="`最近收到探针上报：${formatFullLocalTime(srv.lastSampleAt)}`"
                 >
                   <Clock class="h-3 w-3 shrink-0" aria-hidden="true" />
                   收到 {{ formatClock(srv.lastSampleAt) }}
@@ -825,7 +829,7 @@ function handleRefresh() {
             "
             @click.stop="openStaleMonitor(srv)"
           >
-            <span class="truncate font-semibold">连续读到重复旧样本 · 排查探针采集</span>
+            <span class="truncate font-semibold">连续读到旧样本 · 排查探针采集</span>
             <ArrowRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>
 

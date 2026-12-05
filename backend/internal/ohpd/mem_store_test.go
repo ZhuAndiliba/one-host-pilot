@@ -147,7 +147,7 @@ func defaultTestPlugins() []protocol.PluginConfig {
 		{ID: "domains", Name: "域名资产", Category: "edge", CategoryLabel: "网络与边缘", DefaultEnabled: true, Enabled: true},
 		{ID: "ssh", Name: "SSH 与公钥", Category: "security", CategoryLabel: "安全基线", DefaultEnabled: true, Enabled: true},
 		{ID: "web-ssh", Name: "SSH 网页终端", Category: "security", CategoryLabel: "安全", DefaultEnabled: true, Enabled: true},
-		{ID: "claude", Name: "Claude 只读排查", Category: "assistant", CategoryLabel: "辅助排查", DefaultEnabled: true, Enabled: true},
+		{ID: "claude", Name: "Claude AI 助手", Category: "assistant", CategoryLabel: "辅助排查", DefaultEnabled: true, Enabled: true},
 		{ID: "looseleaf-theme", Name: "Looseleaf 纸墨手绘主题", Category: "appearance", CategoryLabel: "外观主题", DefaultEnabled: false, Enabled: false},
 		{ID: "bt-panel", Name: "宝塔面板桥接", Category: "integration", CategoryLabel: "第三方桥接", DefaultEnabled: false, Enabled: false},
 	}
@@ -261,7 +261,7 @@ func (m *MemStore) RevokeCredential(_ context.Context, credID, actor string, now
 		c.RevokedAt = &t
 	}
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	m.audits = append(m.audits, protocol.AuditLogEntry{
 		ID:              NewID("aud"),
@@ -756,7 +756,7 @@ func (m *MemStore) SetPluginEnabled(_ context.Context, pluginID string, enabled 
 			m.plugins[i].Enabled = enabled
 			m.plugins[i].UpdatedAt = now.UTC().Format(time.RFC3339)
 			if strings.TrimSpace(actor) == "" {
-				actor = "lin-admin"
+				actor = "admin"
 			}
 			action := "启用内置插件"
 			if !enabled {
@@ -1033,7 +1033,7 @@ func (m *MemStore) UpdateHostMeta(ctx context.Context, hostID string, req protoc
 	}
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	m.audits = append(m.audits, protocol.AuditLogEntry{
 		ID:              NewID("aud"),
@@ -1118,7 +1118,7 @@ func (m *MemStore) RotateHostCredential(_ context.Context, hostID, label string,
 	}
 
 	if strings.TrimSpace(actor) == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	audit := protocol.AuditLogEntry{
 		ID:              NewID("aud"),

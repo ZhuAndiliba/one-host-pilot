@@ -424,10 +424,10 @@ async function handleRemoteInstallProbe() {
         <div class="flex flex-wrap items-center gap-2">
           <KeyRound class="h-4 w-4 shrink-0 text-status-ok" />
           <span class="font-hand text-[14.5px] font-semibold text-ink">主控执行通道</span>
-          <InkBadge status="ok" label="本机直连（无需 SSH）" size="xs" />
+          <InkBadge status="ok" label="本机直连" size="xs" />
         </div>
         <span class="text-xs text-ink-muted">
-          主控本机直连执行，无需配置 SSH。
+          当前主机为控制端所在本机，无需配置 SSH。
         </span>
       </div>
     </InkCard>
@@ -594,7 +594,7 @@ async function handleRemoteInstallProbe() {
         <div class="space-y-3 text-xs">
           <div class="flex flex-wrap items-end gap-2.5">
             <label class="min-w-[240px] flex-1 space-y-1">
-              <span class="text-[11px] text-ink-muted">主控上报地址（客户机可访问的探针端口）</span>
+              <span class="text-[11px] text-ink-muted">控制端上报地址（目标主机可访问的探针端口）</span>
               <Input
                 v-model="remoteInstallServerUrl"
                 size="sm"
@@ -664,14 +664,14 @@ async function handleRemoteInstallProbe() {
       </InkCard>
     </template>
 
-    <!-- 3. 探针凭据与接入 (ohp-probe) -->
+    <!-- 3. 探针凭据与接入 -->
     <InkCard :seed="`host-settings-creds-${host.id}`" density="crisp" padding="sm">
       <template #header>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-1.5">
             <ShieldCheck class="h-4 w-4 text-marker" />
             <h2 class="font-hand text-[14.5px] font-semibold text-ink">
-              探针凭据与接入 (ohp-probe)
+              探针凭据与接入
             </h2>
             <Badge variant="secondary" size="xs" mono>{{ credentials.length }}</Badge>
           </div>

@@ -85,7 +85,7 @@ async function handleRefreshObservation() {
         refreshedNotice.value = false
       }, 3000)
     } else {
-      probeError.value = '单点探测失败，请检查控制面网络。'
+      probeError.value = '探测失败，请检查控制端网络。'
     }
   } finally {
     isRefreshing.value = false
@@ -199,7 +199,7 @@ function goToHostNginx() {
       <span>{{ dnsMeta.alertBanner.text }}</span>
     </div>
 
-    <!-- DNS 观测 -->
+    <!-- DNS 解析 -->
     <InkDivider :seed="`ep-div-dns-${endpoint.id}`" label="DNS 解析" />
 
     <InkCard
@@ -231,7 +231,7 @@ function goToHostNginx() {
             @click="handleRefreshObservation"
           >
             <RefreshCw class="h-3 w-3" :class="isRefreshing ? 'animate-spin' : ''" />
-            <span>{{ isRefreshing ? '探测中…' : '立即刷新观测' }}</span>
+            <span>{{ isRefreshing ? '探测中…' : '立即探测' }}</span>
           </Button>
         </div>
 
@@ -265,7 +265,7 @@ function goToHostNginx() {
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-ink-muted">
-          <span>{{ endpoint.observedFrom || '主控单点观测' }}</span>
+          <span>{{ endpoint.observedFrom || '控制端探测' }}</span>
           <span class="font-mono-num">
             {{ formatObservedTime(endpoint.observedAt) }}
             <span v-if="refreshedNotice" class="ml-1 text-status-ok">· 已更新</span>

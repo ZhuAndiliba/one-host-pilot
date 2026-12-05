@@ -5,14 +5,11 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Blocks,
-  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Copy,
-  ExternalLink,
-  GitPullRequest,
   KeyRound,
   RefreshCw,
   RotateCcw,
@@ -54,11 +51,6 @@ import type {
 
 type PluginsPageTab = 'plugins' | 'settings' | 'audit'
 type PluginStatusFilter = 'all' | 'enabled' | 'disabled'
-
-const CONTRIBUTING_GUIDE_URL =
-  'https://github.com/ZhuAndiliba/one-host-pilot/blob/main/CONTRIBUTING_PLUGIN.md'
-
-const COMMUNITY_PLUGIN_EXAMPLES = ['1Panel', 'PM2', 'Caddy', '飞书告警', '自定义 DNS']
 
 const route = useRoute()
 const router = useRouter()
@@ -365,7 +357,7 @@ const pluginCatalogGroups = computed<PluginCatalogGroup[]>(() => {
     groups.push({
       id: 'core',
       title: '内置功能模块',
-      subtitle: '随主控开箱即用的基础运维插件，支持在线热开关',
+      subtitle: '内置运维插件，支持随时启停',
       plugins: core,
     })
   }
@@ -468,9 +460,9 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   ssh_key: 'SSH 公钥',
   service: '服务',
   domain: '域名',
-  endpoint: '站点',
+  endpoint: '站点入口',
   plugin: '插件',
-  claude: 'Claude',
+  claude: 'Claude AI',
   bt_panel: '宝塔',
 }
 
@@ -520,7 +512,7 @@ function goHostAudit(hostId: string) {
           v-if="kernelInfo"
           class="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-muted"
         >
-          <span>ohpd v{{ kernelInfo.version }}</span>
+          <span>v{{ kernelInfo.version }}</span>
           <span class="text-ink-faint">·</span>
           <span>旧样本 {{ kernelInfo.staleThresholdSec }}s / 断联 {{ kernelInfo.disconnectThresholdSec }}s</span>
           <span class="text-ink-faint">·</span>
@@ -893,71 +885,6 @@ function goHostAudit(hostId: string) {
             </div>
           </section>
         </div>
-
-        <!-- 底部低调社区 PR 插件贡献引导卡 -->
-        <InkCard
-          seed="plugin-contribute-callout"
-          density="subtle"
-          padding="sm"
-          class="bg-muted/25"
-        >
-          <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-            <div class="flex min-w-0 items-start gap-3">
-              <span
-                class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-card text-[var(--ll-marker)]"
-                aria-hidden="true"
-              >
-                <GitPullRequest class="h-4 w-4" />
-              </span>
-
-              <div class="min-w-0 space-y-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <h3 class="text-[13px] font-semibold text-ink">
-                    需要其他工具？通过社区 PR 贡献插件
-                  </h3>
-                  <Badge variant="muted" size="xs" mono>
-                    自发现插件架构
-                  </Badge>
-                </div>
-                <p class="text-xs leading-relaxed text-ink-muted">
-                  无需修改核心框架：新增前端
-                  <code class="font-mono-num rounded bg-muted px-1 py-0.5 text-[11px] text-ink-2">src/plugins/&lt;id&gt;/index.ts</code>
-                  与后端
-                  <code class="font-mono-num rounded bg-muted px-1 py-0.5 text-[11px] text-ink-2">backend/internal/ohpd/&lt;id&gt;_plugin.go</code>
-                  即可自动注册页签、运行时提供者与加密配置。
-                </p>
-                <div class="flex flex-wrap items-center gap-1 pt-0.5">
-                  <span class="text-[10.5px] text-ink-faint">例如：</span>
-                  <span
-                    v-for="example in COMMUNITY_PLUGIN_EXAMPLES"
-                    :key="example"
-                    class="rounded border border-border/80 bg-card px-1.5 py-0.5 text-[10.5px] leading-none text-ink-muted"
-                  >
-                    {{ example }}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div class="flex shrink-0 flex-col items-start gap-1 sm:items-end">
-              <Button
-                as="a"
-                :href="CONTRIBUTING_GUIDE_URL"
-                target="_blank"
-                rel="noopener noreferrer"
-                size="xs"
-                variant="outline"
-              >
-                <BookOpen class="h-3 w-3" />
-                <span>插件开发指南</span>
-                <ExternalLink class="h-3 w-3 opacity-70" />
-              </Button>
-              <span class="font-mono-num text-[10.5px] text-ink-faint">
-                CONTRIBUTING_PLUGIN.md
-              </span>
-            </div>
-          </div>
-        </InkCard>
       </TabsContent>
 
       <!-- ==================== Tab 2: 系统设置 ==================== -->
@@ -1067,13 +994,13 @@ function goHostAudit(hostId: string) {
                   <div class="min-w-0 flex-1 space-y-1">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="text-[13.5px] font-semibold text-ink">
-                        Claude AI 运维中枢
+                        Claude AI 配置
                       </span>
                       <Badge variant="secondary" size="xs">系统核心</Badge>
                     </div>
 
                     <p class="text-xs leading-snug text-ink-muted">
-                      全局运维对话、MCP 工具层、实时终端直播与按主机权限授权
+                      全局运维对话、运维工具调用、实时终端输出与按主机权限控制
                     </p>
 
                     <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -1125,14 +1052,14 @@ function goHostAudit(hostId: string) {
           </div>
         </section>
 
-        <!-- 主控内核运行信息 & SSH 公钥 & 恢复默认插件配置 -->
+        <!-- 服务运行信息 & SSH 公钥 & 恢复默认插件配置 -->
         <section aria-labelledby="kernel-runtime-heading" class="space-y-2.5">
           <h2 id="kernel-runtime-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">
-            主控内核与维护
+            系统信息与维护
           </h2>
 
           <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <!-- 主控内核运行信息 + 主控 SSH 公钥 -->
+            <!-- 服务运行信息 + 主控 SSH 公钥 -->
             <InkCard seed="settings-kernel-runtime" density="crisp" padding="sm">
               <div class="space-y-3">
                 <div class="flex items-start justify-between gap-2">
@@ -1144,9 +1071,9 @@ function goHostAudit(hostId: string) {
                       <Server class="h-3.5 w-3.5" />
                     </span>
                     <div>
-                      <h3 class="text-[13px] font-semibold text-ink">主控内核运行信息</h3>
+                      <h3 class="text-[13px] font-semibold text-ink">服务运行信息</h3>
                       <p class="text-[11px] text-ink-muted">
-                        ohpd 控制面版本、采样阈值与探针分发架构
+                        控制端版本、采集间隔与探针安装包信息
                       </p>
                     </div>
                   </div>
@@ -1163,7 +1090,7 @@ function goHostAudit(hostId: string) {
                   class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs sm:grid-cols-3"
                 >
                   <div>
-                    <dt class="text-[10.5px] text-ink-muted">控制面监听</dt>
+                    <dt class="text-[10.5px] text-ink-muted">服务监听地址</dt>
                     <dd class="font-mono-num mt-0.5 truncate font-medium text-ink">
                       {{ kernelInfo.listenAddr || '—' }}
                     </dd>
@@ -1182,7 +1109,7 @@ function goHostAudit(hostId: string) {
                   </div>
                 </dl>
                 <p v-else class="rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs text-ink-muted">
-                  暂未获取到主控内核运行信息，请确认 ohpd 控制面连接正常。
+                  暂未获取到服务运行信息，请确认后端服务连接正常。
                 </p>
 
                 <!-- 主控 SSH 公钥快捷复制 -->
@@ -1233,7 +1160,7 @@ function goHostAudit(hostId: string) {
                       <div>
                         <h3 class="text-[13px] font-semibold text-ink">插件开关恢复默认</h3>
                         <p class="text-[11px] text-ink-muted">
-                          将全部可开关插件重置为出厂推荐启用状态
+                          将全部可开关插件重置为默认启用状态
                         </p>
                       </div>
                     </div>
@@ -1246,7 +1173,7 @@ function goHostAudit(hostId: string) {
                   <p class="rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs leading-relaxed text-ink-muted">
                     当前已启用
                     <strong class="font-mono-num text-ink">{{ pluginStore.enabledCount.value }}/{{ pluginStore.totalCount.value }}</strong>
-                    个可开关插件（含主题外观层）。恢复默认仅重置开关状态，绝不删除域名商账号、宝塔绑定、历史指标或审计日志。
+                    个可开关插件。恢复默认仅重置开关状态，不会删除账号配置、历史指标或审计日志。
                   </p>
                 </div>
 

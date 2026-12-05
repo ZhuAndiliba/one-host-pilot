@@ -53,7 +53,7 @@ function diagnoseContainer(ctr: DockerContainer) {
       sublabel: `Docker · ${ctr.name}`,
       routePath: `/hosts/${props.host.id}?tab=docker&focus=${encodeURIComponent(ctr.id)}`,
     },
-    `请排查主机「${props.host.name}」(${props.host.id}) 上的 Docker 容器 ${ctr.name}（镜像：${ctr.image}，状态：${ctr.state}，健康：${ctr.health}，重启次数：${ctr.restarts}）。请先读取容器日志与配置详情，分析是否存在异常或隐患。`,
+    `请排查主机「${props.host.name}」(${props.host.id}) 上的 Docker 容器 ${ctr.name}（镜像：${ctr.image}，状态：${formatContainerState(ctr.state)}，健康：${ctr.health}，重启次数：${ctr.restarts}）。请先读取容器日志与配置详情，分析是否存在异常或隐患。`,
   )
 }
 
@@ -719,6 +719,25 @@ watch(
   },
   { immediate: true },
 )
+
+function formatContainerState(state: string): string {
+  switch (state.toLowerCase()) {
+    case 'running':
+      return '运行中'
+    case 'exited':
+      return '已退出'
+    case 'restarting':
+      return '重启中'
+    case 'dead':
+      return '已终止'
+    case 'created':
+      return '已创建'
+    case 'paused':
+      return '已暂停'
+    default:
+      return state
+  }
+}
 
 function statusDotClass(c: DockerContainer): string {
   if (c.state === 'running') {
@@ -1563,7 +1582,7 @@ function requestComposeAction(
                         <span
                           class="h-2 w-2 shrink-0 rounded-full"
                           :class="statusDotClass(ctr)"
-                          :title="ctr.state"
+                          :title="formatContainerState(ctr.state)"
                         />
                         <span
                           class="font-mono-num max-w-[260px] truncate font-medium text-ink"
@@ -1594,7 +1613,7 @@ function requestComposeAction(
                       class="whitespace-nowrap py-1.5 px-2 font-mono-num text-[11px] text-ink-muted"
                       :title="formatFullLocalTime(ctr.startedAt)"
                     >
-                      {{ ctr.state === 'running' ? formatUptimeSince(ctr.startedAt) : ctr.state }}
+                      {{ ctr.state === 'running' ? formatUptimeSince(ctr.startedAt) : formatContainerState(ctr.state) }}
                     </td>
 
                     <!-- 3. CPU / 内存（内存主强调，空转 CPU 弱化） -->

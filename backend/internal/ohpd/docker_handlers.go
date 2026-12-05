@@ -209,12 +209,12 @@ func (s *Server) handlePutComposeFile(w http.ResponseWriter, r *http.Request) {
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 
 	// Disconnect Gate (Semantic Iron Rule #3): block compose edits on disconnected host.
 	if host.ProbeStatus == protocol.ProbeStatusDisconnected {
-		msg := fmt.Sprintf("目标主机 %s (%s) 当前处于探针断联状态，内核闸门已拦截 Compose 文件编辑「%s」。", host.Name, host.ID, project)
+		msg := fmt.Sprintf("目标主机 %s (%s) 当前已断联，暂不支持编辑 Compose 文件「%s」。", host.Name, host.ID, project)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,
@@ -241,7 +241,7 @@ func (s *Server) handlePutComposeFile(w http.ResponseWriter, r *http.Request) {
 
 	// Confirmation Gate: require explicit viaConfirmation == true.
 	if !req.ViaConfirmation {
-		msg := fmt.Sprintf("编辑 Compose 文件「%s」未携带内核确认标记（viaConfirmation=true），已被确认闸门拦截。", project)
+		msg := fmt.Sprintf("执行「编辑 Compose 文件 %s」前需要完成二次确认，本次操作已取消。", project)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,

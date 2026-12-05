@@ -42,6 +42,16 @@ const emit = defineEmits<{
 
 const resolvedOtherHosts = computed(() => props.otherHostNames ?? props.card.otherHostNames)
 
+const ENTRY_STATUS_LABELS: Record<string, string> = {
+  ok: '正常',
+  warn: '异常',
+  fail: '不可达',
+}
+
+const entryStatusFallback = computed(
+  () => ENTRY_STATUS_LABELS[props.card.entryStatus] ?? '未探测',
+)
+
 const multiHostTitle = computed(() =>
   resolvedOtherHosts.value.length > 0
     ? `同时部署于：${resolvedOtherHosts.value.join('、')}`
@@ -160,9 +170,9 @@ const multiHostTitle = computed(() =>
                 : 'ok'
           "
           size="xs"
-          mono
+          :mono="card.entryHttpCode !== null"
         >
-          {{ card.entryHttpCode !== null ? `HTTP ${card.entryHttpCode}` : card.entryStatus }}
+          {{ card.entryHttpCode !== null ? `HTTP ${card.entryHttpCode}` : entryStatusFallback }}
         </Badge>
       </div>
       <div

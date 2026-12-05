@@ -884,9 +884,9 @@ Filesystem      Size  Used Avail Use% Mounted on
                 <rect x="2" y="3" width="20" height="14" rx="2" />
                 <path d="M8 21h8m-4-4v4" />
               </svg>
-              <span>单机高频治理</span>
+              <span>单机日常运维</span>
             </div>
-            <h3>单机高频治理，常用工具一屏全搞定</h3>
+            <h3>单机日常运维，常用工具一屏全搞定</h3>
             <p>
               点进任意服务器，4 组清晰的折叠导航把日常排障和维护归置妥当，从磁盘、进程到 Nginx、防火墙和宝塔桥接都能直接操作。
             </p>
@@ -895,7 +895,7 @@ Filesystem      Size  Used Avail Use% Mounted on
               <div class="lp-gov-group">
                 <span class="lp-gov-title">磁盘与终端</span>
                 <div class="lp-gov-chips">
-                  <span>去重真实磁盘</span>
+                  <span>真实磁盘占用</span>
                   <span>Web SSH 终端</span>
                 </div>
               </div>

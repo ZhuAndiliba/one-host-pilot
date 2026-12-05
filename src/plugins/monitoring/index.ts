@@ -7,7 +7,7 @@ export default definePlugin({
   name: '监控与磁盘',
   shortDesc: 'CPU、内存、负载与磁盘容量监控',
   longDesc:
-    '基于主机只读探针采集的 CPU、内存、系统负载、网络吞吐及去重真实挂载点容量趋势监控，支持高水位磁盘告警与旧样本状态识别。',
+    '基于主机只读探针采集的 CPU、内存、系统负载、网络吞吐及磁盘挂载点容量趋势，支持高水位磁盘告警与旧样本状态识别。',
   category: 'observability',
   categoryLabel: '监控',
   scope: 'none',
@@ -30,7 +30,7 @@ export default definePlugin({
     id: 'disks',
     label: '监控与磁盘',
     shortLabel: '磁盘监控',
-    description: '探针采样轨迹与去重后的真实挂载点容量',
+    description: '探针采样趋势与磁盘挂载点容量',
     group: 'overview',
     order: 20,
     icon: HardDrive,

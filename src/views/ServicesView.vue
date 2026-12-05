@@ -13,7 +13,6 @@ import { InkCard } from '@/components/looseleaf'
 import { Badge, Button, Input, Select, Sheet } from '@/components/ui'
 import ServiceAppCard from '@/components/services/ServiceAppCard.vue'
 import ServiceDetailPanel from '@/components/services/ServiceDetailPanel.vue'
-import UnmappedProcessesSection from '@/components/services/UnmappedProcessesSection.vue'
 import {
   buildHostServiceCard,
   getRuntimeProviderMeta,
@@ -311,7 +310,7 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
           class="h-3 w-3"
           :class="opsStore.isDiscovering.value ? 'animate-spin' : ''"
         />
-        <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '从真机发现 / 同步' }}</span>
+        <span>{{ opsStore.isDiscovering.value ? '发现同步中…' : '发现并同步资产' }}</span>
       </Button>
     </header>
 
@@ -378,7 +377,7 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
       <div class="flex flex-col items-center justify-center gap-2 py-8 text-center">
         <p class="font-hand text-sm font-semibold text-ink">当前暂无纳管业务服务</p>
         <p class="max-w-md text-xs text-ink-muted">
-          尚未接入受管主机或同步服务资产，可先在「服务器总览」接入主机后执行真机发现。
+          尚未接入受管主机或同步服务资产，可先在「服务器总览」接入主机后同步主机资产。
         </p>
       </div>
     </InkCard>
@@ -409,7 +408,13 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
             <span
               class="h-2 w-2 shrink-0 rounded-full"
               :class="probeDotClass(section.probeStatus)"
-              :title="section.probeStatus"
+              :title="
+                section.probeStatus === 'online'
+                  ? '探针在线'
+                  : section.probeStatus === 'stale'
+                    ? '旧样本'
+                    : '探针断联'
+              "
             />
             <Server class="h-3.5 w-3.5 shrink-0 text-ink-muted" />
             <h2 class="font-hand text-[14.5px] font-semibold tracking-tight text-ink">{{ section.name }}</h2>
@@ -496,9 +501,6 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
         </div>
       </section>
     </div>
-
-    <!-- 仅存在未归并同名进程时才展示独立审计区块 -->
-    <UnmappedProcessesSection v-if="opsStore.unmappedHostProcesses.value.length > 0" />
 
     <!-- 全端统一右侧滑出服务详情抽屉 -->
     <Sheet

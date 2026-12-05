@@ -401,7 +401,7 @@ func (s *Server) handlePutClaudeConfig(w http.ResponseWriter, r *http.Request) {
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		ID:              NewID("aud"),
@@ -409,7 +409,7 @@ func (s *Server) handlePutClaudeConfig(w http.ResponseWriter, r *http.Request) {
 		Actor:           actor,
 		HostID:          "global",
 		TargetType:      "plugin",
-		TargetLabel:     "Claude AI 运维中枢",
+		TargetLabel:     "Claude AI 配置",
 		Action:          "claude_config_save",
 		Result:          protocol.AuditResultSuccess,
 		Detail:          fmt.Sprintf("已更新 Claude 全局配置（runtime=%s，apiFormat=%s，model=%s，thinking=%s，killSwitch=%t，apiKey=%s）。", saved.RuntimeMode, saved.APIFormat, saved.DefaultModel, saved.ThinkingEffort, saved.GlobalWriteKillSwitch, keyAction),
@@ -708,7 +708,7 @@ func (s *Server) handlePutClaudeHostPolicy(w http.ResponseWriter, r *http.Reques
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		ID:              NewID("aud"),
@@ -763,11 +763,11 @@ func (s *Server) handleToggleClaudeDebugShell(w http.ResponseWriter, r *http.Req
 		exp := now.Add(time.Duration(ttl) * time.Minute)
 		cur.DebugShellEnabled = true
 		cur.DebugShellExpiresAt = &exp
-		detail = fmt.Sprintf("已为主机「%s」开启方案 2 临时自由调试通道（有效期 %d 分钟，到期 %s）。", host.Name, ttl, exp.Format(time.RFC3339))
+		detail = fmt.Sprintf("已为主机「%s」开启临时 SSH 调试通道（有效期 %d 分钟，到期 %s）。", host.Name, ttl, exp.Format(time.RFC3339))
 	} else {
 		cur.DebugShellEnabled = false
 		cur.DebugShellExpiresAt = nil
-		detail = fmt.Sprintf("已关闭主机「%s」的方案 2 临时自由调试通道。", host.Name)
+		detail = fmt.Sprintf("已关闭主机「%s」的临时 SSH 调试通道。", host.Name)
 	}
 
 	saved, err := s.store.UpsertClaudeHostPolicy(r.Context(), cur, now)
@@ -778,7 +778,7 @@ func (s *Server) handleToggleClaudeDebugShell(w http.ResponseWriter, r *http.Req
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		ID:              NewID("aud"),
@@ -959,7 +959,7 @@ func (s *Server) handleCleanupClaudeSessions(w http.ResponseWriter, r *http.Requ
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 
@@ -973,7 +973,7 @@ func (s *Server) handleCleanupClaudeSessions(w http.ResponseWriter, r *http.Requ
 			TargetLabel:     "Claude 历史会话",
 			Action:          "claude_sessions_cleanup",
 			Result:          protocol.AuditResultBlocked,
-			Detail:          "批量清理 Claude 会话历史被内核拦截：必须显式通过确认门禁（viaConfirmation=true）。",
+			Detail:          "批量清理 Claude 会话历史未通过二次确认，已取消。",
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -1045,7 +1045,7 @@ func (s *Server) handleClaudeApprovalDecision(w http.ResponseWriter, r *http.Req
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	now := s.now().UTC()
 

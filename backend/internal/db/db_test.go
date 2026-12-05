@@ -25,6 +25,7 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	found016 := false
 	found017 := false
 	found018 := false
+	found020 := false
 	for _, f := range files {
 		if f == "012_claude_full_access.sql" {
 			found012 = true
@@ -47,6 +48,9 @@ func TestListMigrationsContainsInit(t *testing.T) {
 		if f == "018_plugin_settings.sql" {
 			found018 = true
 		}
+		if f == "020_clean_plugin_copy.sql" {
+			found020 = true
+		}
 	}
 	if !found012 {
 		t.Fatalf("expected 012_claude_full_access.sql in migrations, got %v", files)
@@ -68,6 +72,9 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	}
 	if !found018 {
 		t.Fatalf("expected 018_plugin_settings.sql in migrations, got %v", files)
+	}
+	if !found020 {
+		t.Fatalf("expected 020_clean_plugin_copy.sql in migrations, got %v", files)
 	}
 
 	raw, err := fs.ReadFile(migrations.FS, "001_init.sql")
@@ -416,5 +423,32 @@ func TestMigrateLiveDatabase(t *testing.T) {
 	}
 	if rowAPIKey == "" && rowDefaultModel != "" {
 		t.Fatalf("expected unconfigured default claude_config row to have empty default_model, got %q", rowDefaultModel)
+	}
+
+	// Verify 020_clean_plugin_copy.sql updates plugin descriptions and hostname_endpoints default disclaimer.
+	var migration020Applied bool
+	var looseleafDesc, looseleafNote, btDesc, disclaimerDefault string
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '020_clean_plugin_copy.sql'),
+			COALESCE((SELECT short_desc FROM plugin_configs WHERE id = 'looseleaf-theme'), ''),
+			COALESCE((SELECT disable_impact_note FROM plugin_configs WHERE id = 'looseleaf-theme'), ''),
+			COALESCE((SELECT short_desc FROM plugin_configs WHERE id = 'bt-panel'), ''),
+			COALESCE((SELECT column_default FROM information_schema.columns WHERE table_name='hostname_endpoints' AND column_name='single_point_disclaimer'), '')
+	`).Scan(&migration020Applied, &looseleafDesc, &looseleafNote, &btDesc, &disclaimerDefault)
+	if err != nil {
+		t.Fatalf("check 020_clean_plugin_copy schema: %v", err)
+	}
+	if !migration020Applied {
+		t.Fatal("expected 020_clean_plugin_copy.sql to be recorded in schema_migrations")
+	}
+	if strings.Contains(looseleafDesc, "shadcn/ui") || strings.Contains(looseleafNote, "shadcn/ui") {
+		t.Fatalf("expected looseleaf-theme copy without shadcn/ui, got desc=%q note=%q", looseleafDesc, looseleafNote)
+	}
+	if strings.Contains(btDesc, "运行时提供方") || strings.Contains(btDesc, "经内核确认") {
+		t.Fatalf("expected cleaned bt-panel short_desc, got %q", btDesc)
+	}
+	if !strings.Contains(disclaimerDefault, "主控单点观测") {
+		t.Fatalf("expected hostname_endpoints.single_point_disclaimer default to contain '主控单点观测', got %q", disclaimerDefault)
 	}
 }

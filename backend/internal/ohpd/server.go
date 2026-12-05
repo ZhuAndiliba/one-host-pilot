@@ -365,7 +365,7 @@ func (s *Server) handleRegisterHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Actor) == "" {
-		req.Actor = "lin-admin"
+		req.Actor = "admin"
 	}
 
 	cred, err := GenerateCredential(req.ID)
@@ -563,7 +563,7 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	targetType := strings.TrimSpace(req.TargetType)
 	if targetType == "" {
@@ -606,7 +606,7 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 	// Kernel Guardrail (Semantic Iron Rule #3): NEVER permit write actions on a
 	// disconnected host; return HTTP 409 and record an immutable 'blocked' audit entry.
 	if host.ProbeStatus == protocol.ProbeStatusDisconnected {
-		msg := fmt.Sprintf("目标主机 %s (%s) 当前处于探针断联状态，内核闸门已拦截变更操作「%s」。", host.Name, host.ID, action)
+		msg := fmt.Sprintf("目标主机 %s (%s) 当前已断联，暂不支持执行「%s」。", host.Name, host.ID, action)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,
@@ -635,7 +635,7 @@ func (s *Server) handleHostAction(w http.ResponseWriter, r *http.Request) {
 	// Confirmation Gate: require explicit confirmation flag or non-empty confirmation token.
 	confirmed := req.ViaConfirmation || strings.TrimSpace(req.ConfirmToken) != ""
 	if !confirmed {
-		msg := fmt.Sprintf("操作「%s」未携带内核确认标记或 confirmToken，已被确认闸门拦截。", action)
+		msg := fmt.Sprintf("执行「%s」前需要完成二次确认，本次操作已取消。", action)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,
@@ -859,12 +859,12 @@ func (s *Server) handlePutSystemdUnitFile(w http.ResponseWriter, r *http.Request
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 
 	// Disconnect Gate (Semantic Iron Rule #3): block unit file writes on disconnected host.
 	if host.ProbeStatus == protocol.ProbeStatusDisconnected {
-		msg := fmt.Sprintf("目标主机 %s (%s) 当前处于探针断联状态，内核闸门已拦截启动文件编辑「%s」。", host.Name, host.ID, unit)
+		msg := fmt.Sprintf("目标主机 %s (%s) 当前已断联，暂不支持编辑启动文件「%s」。", host.Name, host.ID, unit)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,
@@ -892,7 +892,7 @@ func (s *Server) handlePutSystemdUnitFile(w http.ResponseWriter, r *http.Request
 
 	// Confirmation Gate: require explicit viaConfirmation == true.
 	if !req.ViaConfirmation {
-		msg := fmt.Sprintf("编辑启动文件「%s」未携带内核确认标记（viaConfirmation=true），已被确认闸门拦截。", unit)
+		msg := fmt.Sprintf("执行「编辑启动文件 %s」前需要完成二次确认，本次操作已取消。", unit)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,

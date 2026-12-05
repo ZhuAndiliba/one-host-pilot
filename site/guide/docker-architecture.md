@@ -11,7 +11,7 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 | 容器名 | 镜像（GHCR 版） | 宿主机端口 | 持久化卷 | 职责与安全边界 |
 | :--- | :--- | :--- | :--- | :--- |
 | `ohp-postgres` | `postgres:18-alpine` | **无**（仅内网 `:5432`） | `ohp-pgdata:/var/lib/postgresql` | 存放主机元数据、探针快照、加密凭据与操作记录，不对外暴露数据库端口 |
-| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`（本机管理）<br>`0.0.0.0:19114`（纯探针） | `ohp-ssh:/etc/ohp/ssh`（源码版绑定宿主机 `/etc/ohp/ssh`） | Go 控制面主程序：接收探针上报、执行受控 SSH、分发探针包、`cap_drop: [ALL]`、注入 `host.docker.internal` |
+| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`（本机管理）<br>`0.0.0.0:19114`（纯探针） | `ohp-ssh:/etc/ohp/ssh`（源码版绑定宿主机 `/etc/ohp/ssh`） | Go 控制面主程序：接收探针上报、执行 SSH 运维与远程维护、分发探针包、`cap_drop: [ALL]`、注入 `host.docker.internal` |
 | `ohp-web` | `ghcr.io/zhuandiliba/one-host-pilot-web:latest` | `${OHP_WEB_PORT:-5173}:80` | 无（只读根文件系统 + tmpfs） | 静态前端页面 + 内置 Nginx 代理 `/api/` 与 `/install/`，容器文件系统设为只读 |
 | `ohp-claude` | `ghcr.io/zhuandiliba/one-host-pilot-claude:latest` | **无**（仅内网 `:18095`） | `ohp-claude-data:/home/claude/.claude` | 可选容器：非 root 运行官方 `@anthropic-ai/claude-code` CLI，**容器内没有任何数据库密码、管理密钥或 SSH 私钥** |
 

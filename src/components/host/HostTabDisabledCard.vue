@@ -56,13 +56,13 @@ function goToPlugins() {
             <InkBadge status="muted" label="插件已停用" size="xs" />
           </div>
           <p class="mt-0.5 text-xs text-ink-muted">
-            当前链接指向「{{ tabLabel }}」栏目（由内置插件 <span class="font-mono-num">{{ pluginId }}</span> 提供）
+            当前链接指向「{{ tabLabel }}」栏目（由插件「{{ notice.pluginName }}」提供）
           </p>
         </div>
       </div>
 
       <p class="text-xs text-ink-muted">
-        插件已停用，历史数据已保留，真实服务不受影响。
+        插件已停用，历史数据已保留，主机上的服务不受影响。
       </p>
 
       <div class="flex flex-wrap items-center gap-2 pt-0.5">

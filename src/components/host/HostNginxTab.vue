@@ -162,7 +162,7 @@ function serviceLabel(serviceId: string | undefined): string {
       padding="md"
     >
       <p class="font-hand text-sm font-semibold text-ink-2">
-        当前主机未配置 Nginx 站点（非 Web 边缘接入节点）
+        当前主机未检测到 Nginx 站点
       </p>
     </InkCard>
 

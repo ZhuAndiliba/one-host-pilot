@@ -111,7 +111,7 @@ function goPlugins() {
     </template>
 
     <div class="space-y-2 text-xs leading-relaxed text-ink-2">
-      <p>插件已停用，历史数据已保留，真实服务不受影响。</p>
+      <p>插件已停用，历史数据已保留，主机上的服务不受影响。</p>
       <p v-if="contextNote" class="text-ink-muted">
         {{ contextNote }}
       </p>

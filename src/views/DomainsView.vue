@@ -322,7 +322,7 @@ function formatNsCompact(nameservers: string[]): string {
               <div class="min-w-0">
                 <h2 class="text-sm font-semibold text-ink">域名资产已停用</h2>
                 <p class="mt-1 text-xs text-ink-muted">
-                  插件已停用，历史数据已保留，真实服务不受影响。
+                  插件已停用，历史数据已保留，主机上的服务不受影响。
                 </p>
               </div>
             </div>

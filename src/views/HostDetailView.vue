@@ -331,7 +331,7 @@ function clearFocus() {
       <div class="flex items-center gap-2 text-xs text-ink-muted">
         <RefreshCw class="h-4 w-4 animate-spin text-marker" />
         <span class="font-hand text-sm font-semibold text-ink">
-          正在从 ohpd 加载主机 <span class="font-mono-num">{{ hostId }}</span> 的实时快照…
+          正在加载主机 <span class="font-mono-num">{{ hostId }}</span> 数据…
         </span>
       </div>
     </InkCard>

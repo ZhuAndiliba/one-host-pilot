@@ -36,7 +36,7 @@ func (btPanelPlugin) Manifest() PluginManifest {
 	return PluginManifest{
 		ID:            btPluginID,
 		Name:          "宝塔面板桥接",
-		ShortDesc:     "可选按主机绑定宝塔面板官方 API，作为运行时提供方纳管 Node/Go/Python 项目与站点，查看防火墙规则、计划任务与托管数据库，并经内核确认执行受控启停/日志/放行/备份操作。",
+		ShortDesc:     "按主机绑定宝塔面板 API，管理站点与 Node/Go/Python 项目、防火墙规则、计划任务及数据库备份，支持启停、查看日志与放行操作。",
 		Category:      "integration",
 		CategoryLabel: "第三方桥接",
 		Scope:         PluginScopeHost,
@@ -560,7 +560,7 @@ func (s *Server) handlePutBtBinding(w http.ResponseWriter, r *http.Request) {
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		CreatedAt:       now,
@@ -610,7 +610,7 @@ func (s *Server) handleDeleteBtBinding(w http.ResponseWriter, r *http.Request) {
 
 	actor := strings.TrimSpace(body.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		CreatedAt:       now,
@@ -889,7 +889,7 @@ func (s *Server) handleBtAction(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 	targetLabel := strings.TrimSpace(req.TargetLabel)
 	if targetLabel == "" {
@@ -902,7 +902,7 @@ func (s *Server) handleBtAction(w http.ResponseWriter, r *http.Request) {
 
 	// Guardrail 1: disconnected host -> HTTP 409 + blocked audit entry.
 	if host.ProbeStatus == protocol.ProbeStatusDisconnected {
-		msg := fmt.Sprintf("目标主机 %s (%s) 当前处于探针断联状态，内核闸门已拦截宝塔面板操作「%s」。", host.Name, host.ID, action)
+		msg := fmt.Sprintf("目标主机 %s (%s) 当前已断联，暂不支持执行「%s」。", host.Name, host.ID, action)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,
@@ -929,7 +929,7 @@ func (s *Server) handleBtAction(w http.ResponseWriter, r *http.Request) {
 
 	// Guardrail 2: confirmation gate -> HTTP 400 + blocked audit entry.
 	if !req.ViaConfirmation {
-		msg := fmt.Sprintf("宝塔面板操作「%s」未携带内核确认标记（viaConfirmation=true），已被确认闸门拦截。", action)
+		msg := fmt.Sprintf("执行「%s」前需要完成二次确认，本次操作已取消。", action)
 		auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			CreatedAt:       now,
 			Actor:           actor,

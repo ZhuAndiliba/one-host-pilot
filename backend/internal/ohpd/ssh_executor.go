@@ -1088,7 +1088,7 @@ func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			ID:              NewID("aud"),
 			CreatedAt:       testedAt,
-			Actor:           "lin-admin",
+			Actor:           "admin",
 			HostID:          hostID,
 			TargetType:      "host",
 			TargetLabel:     targetStr,
@@ -1124,7 +1124,7 @@ func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		ID:              NewID("aud"),
 		CreatedAt:       testedAt,
-		Actor:           "lin-admin",
+		Actor:           "admin",
 		HostID:          hostID,
 		TargetType:      "host",
 		TargetLabel:     targetStr,
@@ -1173,7 +1173,7 @@ func (s *Server) handleRemoteInstallProbe(w http.ResponseWriter, r *http.Request
 
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
-		actor = "lin-admin"
+		actor = "admin"
 	}
 
 	if !req.ViaConfirmation {
@@ -1186,7 +1186,7 @@ func (s *Server) handleRemoteInstallProbe(w http.ResponseWriter, r *http.Request
 			TargetLabel:     fmt.Sprintf("%s (%s)", host.Name, hostID),
 			Action:          "probe_remote_install",
 			Result:          protocol.AuditResultBlocked,
-			Detail:          "SSH 远程安装探针被内核拦截：必须显式通过确认门禁（viaConfirmation=true）。",
+			Detail:          "执行「SSH 远程安装探针」前需要完成二次确认，本次操作已取消。",
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusBadRequest, map[string]any{

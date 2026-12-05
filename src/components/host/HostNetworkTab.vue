@@ -296,9 +296,9 @@ function fwActionVariant(action: ListeningPort['firewallAction'] | FirewallRule[
 }
 
 function fwActionLabel(action: ListeningPort['firewallAction'] | FirewallRule['action']): string {
-  if (action === 'allow') return '允许 allow'
-  if (action === 'limit') return '限速 limit'
-  return '拒绝 deny'
+  if (action === 'allow') return '允许'
+  if (action === 'limit') return '限速'
+  return '拒绝'
 }
 
 function afterUfwMutation() {
@@ -563,7 +563,7 @@ function jumpToSystemd(unitName: string) {
       >
         <Info class="h-3.5 w-3.5 shrink-0 text-ink-faint" />
         <span>
-          当前节点探针以非特权模式运行，尚未读取其他用户的进程描述符。在「主机设置」中完成主控 SSH 配置后，系统将自动补全每个端口对应的进程名与 PID。
+          当前以只读权限采集，暂不显示其他用户的进程名。在「主机设置」中配置 SSH 后可补全进程信息。
         </span>
       </div>
 
@@ -658,7 +658,7 @@ function jumpToSystemd(unitName: string) {
                 </Badge>
               </td>
               <td class="whitespace-nowrap py-1.5 px-2">
-                <Badge :variant="fwActionVariant(item.firewallAction)" size="xs" mono>
+                <Badge :variant="fwActionVariant(item.firewallAction)" size="xs">
                   {{ fwActionLabel(item.firewallAction) }}
                 </Badge>
               </td>
@@ -698,11 +698,11 @@ function jumpToSystemd(unitName: string) {
                       size="xs"
                       variant="outline"
                       class="h-6 px-2 text-[11px] text-status-ok hover:border-status-ok"
-                      :title="`通过 UFW 放行 ${item.port}/${item.proto.startsWith('udp') ? 'udp' : 'tcp'}`"
+                      :title="`通过 UFW 允许 ${item.port}/${item.proto.startsWith('udp') ? 'udp' : 'tcp'}`"
                       @click="handleQuickPortRule(item, 'allow')"
                     >
                       <ShieldCheck class="h-3 w-3" />
-                      放行
+                      允许
                     </Button>
                     <Button
                       v-if="item.firewallAction !== 'limit'"
@@ -735,7 +735,7 @@ function jumpToSystemd(unitName: string) {
       </div>
     </InkCard>
 
-    <!-- 2. 原生 UFW 防火墙策略规则（全功能受控管理 + SSH 防锁死保护） -->
+    <!-- 2. 原生 UFW 防火墙策略规则（SSH 防锁死保护） -->
     <InkCard :seed="`network-fw-${host.id}`" density="crisp" padding="sm">
       <template #header>
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -828,9 +828,9 @@ function jumpToSystemd(unitName: string) {
             aria-label="防火墙动作"
             class="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:border-ring focus:outline-none"
           >
-            <option value="allow">放行 allow</option>
-            <option value="limit">限速 limit</option>
-            <option value="deny">拒绝 deny</option>
+            <option value="allow">允许</option>
+            <option value="limit">限速</option>
+            <option value="deny">拒绝</option>
           </select>
 
           <select
@@ -838,8 +838,8 @@ function jumpToSystemd(unitName: string) {
             aria-label="方向"
             class="h-7 rounded-md border border-border bg-card px-2 font-mono-num text-xs text-foreground focus:border-ring focus:outline-none"
           >
-            <option value="in">入站 IN</option>
-            <option value="out">出站 OUT</option>
+            <option value="in">入站</option>
+            <option value="out">出站</option>
           </select>
 
           <Input
@@ -891,7 +891,7 @@ function jumpToSystemd(unitName: string) {
           :variant="ruleActionFilter === 'allow' ? 'default' : 'outline'"
           @click="ruleActionFilter = 'allow'"
         >
-          放行 ({{ allowRuleCount }})
+          允许 ({{ allowRuleCount }})
         </Button>
         <Button
           v-if="limitRuleCount > 0 || ruleActionFilter === 'limit'"
@@ -985,7 +985,7 @@ function jumpToSystemd(unitName: string) {
                 {{ rule.source }}
               </td>
               <td class="whitespace-nowrap py-1.5 px-2">
-                <Badge :variant="fwActionVariant(rule.action)" size="xs" mono>
+                <Badge :variant="fwActionVariant(rule.action)" size="xs">
                   {{ fwActionLabel(rule.action) }}
                 </Badge>
               </td>

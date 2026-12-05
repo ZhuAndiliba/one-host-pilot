@@ -386,7 +386,7 @@ function openPip(options?: {
   if (options?.toolCall) {
     const tc = options.toolCall
     const hostId = tc.hostId || options.hostId || pipActiveHostId.value
-    const hostName = tc.hostName || options.hostName || hostId || 'ohpd'
+    const hostName = tc.hostName || options.hostName || hostId || '控制端'
     const cmdLabel = tc.command || tc.summary || tc.toolName
     if (hostId) pipActiveHostId.value = hostId
     if (hostName) pipActiveHostName.value = hostName
@@ -427,8 +427,10 @@ function openPip(options?: {
           tc.status === 'success'
             ? `${prefix}\x1b[32m✓ 完成${dur}\x1b[0m\r\n`
             : tc.status === 'rejected'
-              ? `${prefix}\x1b[33m⊘ 已由管理员拒绝${dur}\x1b[0m\r\n`
-              : `${prefix}\x1b[31m✗ ${tc.status || 'error'}${dur}\x1b[0m\r\n`
+              ? `${prefix}\x1b[33m⊘ 已拒绝${dur}\x1b[0m\r\n`
+              : tc.status === 'blocked'
+                ? `${prefix}\x1b[31m✗ 已拦截${dur}\x1b[0m\r\n`
+                : `${prefix}\x1b[31m✗ 执行失败${dur}\x1b[0m\r\n`
         pushPipChunk({
           sessionId: options.sessionId ?? activeSessionId.value,
           toolCallId: tc.id,
@@ -1354,7 +1356,7 @@ async function sendMessage(
         // Backend Single-Source-of-Truth: only executionMode === 'ssh' activates PiP
         if (ev.data.executionMode === 'ssh') {
           const hostId = ev.data.hostId ?? ''
-          const hostName = ev.data.hostName || hostId || 'ohpd'
+          const hostName = ev.data.hostName || hostId || '控制端'
           const cmdText = ev.data.command || ev.data.summary || ev.data.toolName
           if (hostId) pipActiveHostId.value = hostId
           pipActiveHostName.value = hostName
@@ -1370,7 +1372,7 @@ async function sendMessage(
 
       case 'tool_chunk': {
         const hostId = ev.data.hostId || pipActiveHostId.value || ''
-        const hostName = ev.data.hostName || pipActiveHostName.value || hostId || 'ohpd'
+        const hostName = ev.data.hostName || pipActiveHostName.value || hostId || '控制端'
         if (hostId) pipActiveHostId.value = hostId
         if (hostName) pipActiveHostName.value = hostName
 
@@ -1595,7 +1597,7 @@ async function sendMessage(
         errorMessage: m.errorMessage || '已由管理员主动中断',
       }))
     } else {
-      const errMsg = err instanceof Error ? err.message : '与 Claude 控制面通信失败'
+      const errMsg = err instanceof Error ? err.message : '与 Claude 服务通信失败'
       updateAssistant((m) => ({
         ...m,
         status: 'error',

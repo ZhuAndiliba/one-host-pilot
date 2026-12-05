@@ -3,7 +3,6 @@ import { computed, ref } from 'vue'
 import {
   Activity,
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   HardDrive,
@@ -346,22 +345,21 @@ function fmt1(v: number | null): string {
       </div>
     </InkCard>
 
-    <!-- 2. 真实挂载点（已去重） -->
+    <!-- 2. 磁盘与挂载点 -->
     <div class="space-y-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-1.5">
           <HardDrive class="h-4 w-4 text-marker" />
-          <h2 class="font-hand text-[14.5px] font-semibold text-ink">
-            真实磁盘与挂载点（已去重）
+          <h2
+            class="font-hand text-[14.5px] font-semibold text-ink"
+            title="已自动过滤容器与临时虚拟挂载点"
+          >
+            磁盘与挂载点
           </h2>
           <Badge variant="secondary" size="xs" mono>
             {{ detail.disks.length }} 个挂载点
           </Badge>
         </div>
-        <span class="inline-flex items-center gap-1 text-[11px] text-ink-muted">
-          <CheckCircle2 class="h-3.5 w-3.5 text-status-ok" />
-          已自动过滤 Docker overlay2、bind mount、/snap 与 tmpfs 重复挂载
-        </span>
       </div>
 
       <InkCard
@@ -488,7 +486,7 @@ function fmt1(v: number | null): string {
           <div class="flex items-center gap-1.5">
             <Activity class="h-4 w-4 text-marker" />
             <h3 class="font-hand text-[14.5px] font-semibold text-ink">
-              探针采样明细（最新优先）
+              最近采样记录
             </h3>
             <Badge variant="outline" size="xs" mono>
               v{{ host.probeVersion.replace(/^v/, '') }}
@@ -596,7 +594,7 @@ function fmt1(v: number | null): string {
               </td>
               <td class="py-1.5 pl-3 text-right">
                 <Badge v-if="pt.isRepeated" variant="stale" size="xs">
-                  重复旧样本
+                  旧样本
                 </Badge>
                 <Badge
                   v-else-if="pt.cpuPct === null && pt.memPct === null"
