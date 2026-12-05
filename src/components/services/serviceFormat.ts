@@ -451,7 +451,7 @@ export function sortHostServiceCards(cards: HostServiceCardModel[]): HostService
     systemd: 3,
   }
   return [...cards].sort((a, b) => {
-    const abDiff = (a.abnormalCount > 0 ? 0 : 1) - (b.abnormalCount > 0 ? 0 : 1)
+    const abDiff = (isServiceCardAttention(a) ? 0 : 1) - (isServiceCardAttention(b) ? 0 : 1)
     if (abDiff !== 0) return abDiff
     const rDiff = rank[a.runtimeCategory] - rank[b.runtimeCategory]
     if (rDiff !== 0) return rDiff
@@ -464,6 +464,7 @@ export function sortHostServiceCards(cards: HostServiceCardModel[]): HostService
 
 export function isServiceCardAttention(card: HostServiceCardModel): boolean {
   return (
+    card.service.runtimeRollupStatus !== 'healthy' ||
     card.abnormalCount > 0 ||
     card.service.entryCheck.status === 'fail' ||
     card.service.entryCheck.status === 'warn' ||

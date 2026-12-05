@@ -36,6 +36,30 @@ const hostFilter = ref<string>('all')
 const runtimeFilter = ref<'all' | ServiceRuntimeCategory>('all')
 const statusFilter = ref<'all' | 'attention' | 'healthy'>('all')
 
+watch(
+  () => route.query.status,
+  (raw) => {
+    const value = Array.isArray(raw) ? raw[0] : raw
+    statusFilter.value = value === 'attention' || value === 'healthy' ? value : 'all'
+  },
+  { immediate: true },
+)
+
+function setStatusFilter(next: 'all' | 'attention' | 'healthy') {
+  statusFilter.value = next
+  const currentRaw = route.query.status
+  const currentVal = Array.isArray(currentRaw) ? currentRaw[0] : currentRaw
+  const desired = next === 'all' ? undefined : next
+  if (currentVal === desired) return
+  const nextQuery = { ...route.query }
+  if (desired) {
+    nextQuery.status = desired
+  } else {
+    delete nextQuery.status
+  }
+  router.replace({ query: nextQuery })
+}
+
 const hostFilterOptions = computed(() => [
   { value: 'all', label: `全部主机 (${allServers.value.length})` },
   ...allServers.value.map((srv) => ({ value: srv.id, label: srv.name })),
@@ -67,7 +91,7 @@ function resetFilters() {
   searchQuery.value = ''
   hostFilter.value = 'all'
   runtimeFilter.value = 'all'
-  statusFilter.value = 'all'
+  setStatusFilter('all')
 }
 
 const allServices = computed(() => opsStore.services.value)
@@ -291,9 +315,23 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
         <span class="font-mono-num text-xs text-ink-muted">
           {{ stats.totalServices }} 项服务 · {{ stats.totalInstances }} 实例 · {{ stats.totalHosts }} 台主机
         </span>
-        <Badge v-if="stats.attention > 0" variant="warn" size="xs" mono>
-          {{ stats.attention }} 需关注
-        </Badge>
+        <button
+          v-if="stats.attention > 0"
+          type="button"
+          class="inline-flex cursor-pointer items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :title="statusFilter === 'attention' ? '取消仅看异常筛选' : '只看需关注服务'"
+          @click="setStatusFilter(statusFilter === 'attention' ? 'all' : 'attention')"
+        >
+          <Badge
+            variant="warn"
+            size="xs"
+            mono
+            class="transition-all hover:brightness-95 dark:hover:brightness-110"
+            :class="statusFilter === 'attention' ? 'ring-1 ring-current/45' : ''"
+          >
+            {{ stats.attention }} 需关注
+          </Badge>
+        </button>
         <Badge v-if="stats.entryFailed > 0" variant="danger" size="xs" mono>
           {{ stats.entryFailed }} 入口异常
         </Badge>
@@ -351,7 +389,7 @@ function probeDotClass(status: HostSectionModel['probeStatus']): string {
           aria-label="按运行状态筛选"
           size="sm"
           class="min-w-[116px]"
-          @update:model-value="(v) => (statusFilter = v as 'all' | 'attention' | 'healthy')"
+          @update:model-value="(v) => setStatusFilter(v as 'all' | 'attention' | 'healthy')"
         />
 
         <Button

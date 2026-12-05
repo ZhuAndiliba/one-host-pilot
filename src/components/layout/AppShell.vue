@@ -58,10 +58,14 @@ interface NavItem {
   icon: typeof Server
   badge?: string
   badgeVariant?: 'secondary' | 'warn' | 'danger' | 'outline'
+  badgeTo?: string
+  badgeTitle?: string
 }
 
 const navItems = computed<NavItem[]>(() => {
   const stats = opsStore.summaryStats.value
+  const hasServerAlerts =
+    stats.criticalAnomalies > 0 || stats.staleServers > 0 || stats.disconnectedServers > 0
   const items: NavItem[] = [
     {
       key: 'servers',
@@ -75,6 +79,8 @@ const navItems = computed<NavItem[]>(() => {
           : stats.staleServers > 0 || stats.disconnectedServers > 0
             ? 'warn'
             : 'secondary',
+      badgeTo: hasServerAlerts ? '/?filter=abnormal' : undefined,
+      badgeTitle: hasServerAlerts ? '只看异常主机' : undefined,
     },
     {
       key: 'services',
@@ -83,6 +89,8 @@ const navItems = computed<NavItem[]>(() => {
       icon: Layers,
       badge: stats.degradedServices > 0 ? `${stats.degradedServices} 异常` : `${opsStore.services.value.length}`,
       badgeVariant: stats.degradedServices > 0 ? 'warn' : 'secondary',
+      badgeTo: stats.degradedServices > 0 ? '/services?status=attention' : undefined,
+      badgeTitle: stats.degradedServices > 0 ? '只看异常服务' : undefined,
     },
   ]
 
@@ -95,6 +103,18 @@ const navItems = computed<NavItem[]>(() => {
       icon: Globe,
       badge: domainAlerts > 0 ? `${domainAlerts} 提醒` : undefined,
       badgeVariant: stats.failingEndpoints > 0 ? 'danger' : domainAlerts > 0 ? 'warn' : 'secondary',
+      badgeTo:
+        domainAlerts > 0
+          ? stats.failingEndpoints > 0
+            ? '/domains?tab=endpoints&filter=attention'
+            : '/domains?tab=domains&filter=expiring'
+          : undefined,
+      badgeTitle:
+        domainAlerts > 0
+          ? stats.failingEndpoints > 0
+            ? '只看异常 / 告警站点'
+            : '只看临近到期域名'
+          : undefined,
     })
   }
 
@@ -303,13 +323,13 @@ function sidebarBadgeStyle(item: NavItem) {
 
       <!-- Primary Navigation -->
       <nav aria-label="主导航" class="min-h-0 flex-1 space-y-1 overflow-y-auto px-2.5 py-3">
-        <RouterLink
+        <div
           v-for="item in navItems"
           :key="item.key"
-          :to="item.to"
           :data-active="activeNavKey === item.key"
-          class="group relative flex items-center justify-between gap-2 px-2.5 py-2 text-[13.5px] transition-all"
-          :class="
+          class="group relative flex items-center gap-1 text-[13.5px] transition-all"
+          :class="[
+            item.badge && item.badgeTo ? 'pr-2' : '',
             isLooseleaf
               ? [
                   'rounded-[var(--ll-radius)]',
@@ -317,46 +337,79 @@ function sidebarBadgeStyle(item: NavItem) {
                     ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
                     : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover/85 hover:text-ink',
                 ]
-              : 'ohp-sidebar-nav-item rounded-[6px]'
-          "
+              : 'ohp-sidebar-nav-item rounded-[6px]',
+          ]"
         >
-          <span class="flex min-w-0 items-center gap-2.5">
-            <component
-              :is="item.icon"
-              class="h-4 w-4 shrink-0 transition-colors"
-              :class="
-                isLooseleaf
-                  ? activeNavKey === item.key
-                    ? 'text-ink'
-                    : 'text-ink-muted group-hover:text-ink'
-                  : ''
-              "
-              :style="
-                !isLooseleaf && activeNavKey === item.key
-                  ? { color: 'var(--sb-active-fg)' }
-                  : undefined
-              "
-              aria-hidden="true"
-            />
-            <span class="font-hand truncate">{{ item.label }}</span>
-          </span>
+          <RouterLink
+            :to="item.to"
+            class="flex min-w-0 flex-1 items-center rounded-[inherit] py-2 text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :class="item.badge && item.badgeTo ? 'gap-2.5 pl-2.5 pr-1' : 'justify-between gap-2 px-2.5'"
+          >
+            <span class="flex min-w-0 items-center gap-2.5">
+              <component
+                :is="item.icon"
+                class="h-4 w-4 shrink-0 transition-colors"
+                :class="
+                  isLooseleaf
+                    ? activeNavKey === item.key
+                      ? 'text-ink'
+                      : 'text-ink-muted group-hover:text-ink'
+                    : ''
+                "
+                :style="
+                  !isLooseleaf && activeNavKey === item.key
+                    ? { color: 'var(--sb-active-fg)' }
+                    : undefined
+                "
+                aria-hidden="true"
+              />
+              <span class="font-hand truncate">{{ item.label }}</span>
+            </span>
 
-          <Badge
-            v-if="item.badge && isLooseleaf"
-            :variant="item.badgeVariant ?? 'secondary'"
-            size="xs"
-            mono
+            <template v-if="item.badge && !item.badgeTo">
+              <Badge
+                v-if="isLooseleaf"
+                :variant="item.badgeVariant ?? 'secondary'"
+                size="xs"
+                mono
+              >
+                {{ item.badge }}
+              </Badge>
+              <span
+                v-else
+                class="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
+                :style="sidebarBadgeStyle(item)"
+              >
+                {{ item.badge }}
+              </span>
+            </template>
+          </RouterLink>
+
+          <RouterLink
+            v-if="item.badge && item.badgeTo"
+            :to="item.badgeTo"
+            :title="item.badgeTitle"
+            :aria-label="`${item.label}：${item.badgeTitle ?? item.badge}`"
+            class="inline-flex shrink-0 cursor-pointer items-center rounded-full transition-all hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:brightness-110"
           >
-            {{ item.badge }}
-          </Badge>
-          <span
-            v-else-if="item.badge"
-            class="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
-            :style="sidebarBadgeStyle(item)"
-          >
-            {{ item.badge }}
-          </span>
-        </RouterLink>
+            <Badge
+              v-if="isLooseleaf"
+              :variant="item.badgeVariant ?? 'secondary'"
+              size="xs"
+              mono
+              class="hover:ring-1 hover:ring-current/35"
+            >
+              {{ item.badge }}
+            </Badge>
+            <span
+              v-else
+              class="font-mono-num rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none ring-1 ring-transparent transition-all hover:ring-current/40"
+              :style="sidebarBadgeStyle(item)"
+            >
+              {{ item.badge }}
+            </span>
+          </RouterLink>
+        </div>
       </nav>
 
       <div v-if="isLooseleaf" class="px-2.5">
@@ -522,13 +575,13 @@ function sidebarBadgeStyle(item: NavItem) {
       @update:open="mobileNavOpen = $event"
     >
       <nav aria-label="移动端主导航" class="space-y-1">
-        <RouterLink
+        <div
           v-for="item in navItems"
           :key="item.key"
-          :to="item.to"
           :data-active="activeNavKey === item.key"
-          class="relative flex items-center justify-between gap-2 px-2.5 py-2.5 text-[13.5px] transition-all"
-          :class="
+          class="relative flex items-center gap-1 text-[13.5px] transition-all"
+          :class="[
+            item.badge && item.badgeTo ? 'pr-2' : '',
             isLooseleaf
               ? [
                   'rounded-[var(--ll-radius)]',
@@ -536,34 +589,70 @@ function sidebarBadgeStyle(item: NavItem) {
                     ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
                     : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover hover:text-ink',
                 ]
-              : 'ohp-sidebar-nav-item rounded-[6px]'
-          "
+              : 'ohp-sidebar-nav-item rounded-[6px]',
+          ]"
         >
-          <span class="flex min-w-0 items-center gap-2.5">
-            <component
-              :is="item.icon"
-              class="h-4 w-4 shrink-0"
-              :style="!isLooseleaf && activeNavKey === item.key ? { color: 'var(--sb-active-fg)' } : undefined"
-              aria-hidden="true"
-            />
-            <span class="font-hand truncate">{{ item.label }}</span>
-          </span>
-          <Badge
-            v-if="item.badge && isLooseleaf"
-            :variant="item.badgeVariant ?? 'secondary'"
-            size="xs"
-            mono
+          <RouterLink
+            :to="item.to"
+            class="flex min-w-0 flex-1 items-center rounded-[inherit] py-2.5 text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :class="item.badge && item.badgeTo ? 'gap-2.5 pl-2.5 pr-1' : 'justify-between gap-2 px-2.5'"
+            @click="mobileNavOpen = false"
           >
-            {{ item.badge }}
-          </Badge>
-          <span
-            v-else-if="item.badge"
-            class="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
-            :style="sidebarBadgeStyle(item)"
+            <span class="flex min-w-0 items-center gap-2.5">
+              <component
+                :is="item.icon"
+                class="h-4 w-4 shrink-0"
+                :style="!isLooseleaf && activeNavKey === item.key ? { color: 'var(--sb-active-fg)' } : undefined"
+                aria-hidden="true"
+              />
+              <span class="font-hand truncate">{{ item.label }}</span>
+            </span>
+
+            <template v-if="item.badge && !item.badgeTo">
+              <Badge
+                v-if="isLooseleaf"
+                :variant="item.badgeVariant ?? 'secondary'"
+                size="xs"
+                mono
+              >
+                {{ item.badge }}
+              </Badge>
+              <span
+                v-else
+                class="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
+                :style="sidebarBadgeStyle(item)"
+              >
+                {{ item.badge }}
+              </span>
+            </template>
+          </RouterLink>
+
+          <RouterLink
+            v-if="item.badge && item.badgeTo"
+            :to="item.badgeTo"
+            :title="item.badgeTitle"
+            :aria-label="`${item.label}：${item.badgeTitle ?? item.badge}`"
+            class="inline-flex shrink-0 cursor-pointer items-center rounded-full transition-all hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:brightness-110"
+            @click="mobileNavOpen = false"
           >
-            {{ item.badge }}
-          </span>
-        </RouterLink>
+            <Badge
+              v-if="isLooseleaf"
+              :variant="item.badgeVariant ?? 'secondary'"
+              size="xs"
+              mono
+              class="hover:ring-1 hover:ring-current/35"
+            >
+              {{ item.badge }}
+            </Badge>
+            <span
+              v-else
+              class="font-mono-num rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none ring-1 ring-transparent transition-all hover:ring-current/40"
+              :style="sidebarBadgeStyle(item)"
+            >
+              {{ item.badge }}
+            </span>
+          </RouterLink>
+        </div>
       </nav>
 
       <div class="mt-6 space-y-2 pt-2">

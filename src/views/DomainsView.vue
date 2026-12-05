@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CalendarClock,
+  Clock,
   CloudDownload,
   Globe,
   PlugZap,
@@ -14,22 +15,25 @@ import {
   Server,
   Settings2,
 } from 'lucide-vue-next'
-import { InkBadge, InkCard } from '@/components/looseleaf'
+import { InkBadge, InkCard, type InkCardStatus } from '@/components/looseleaf'
 import { Badge, Button, Input, Select, Sheet, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui'
 import EndpointDetailPanel from '@/components/domains/EndpointDetailPanel.vue'
 import RegisteredDomainDetailPanel from '@/components/domains/RegisteredDomainDetailPanel.vue'
 import PluginSettingsSheet from '@/components/plugins/PluginSettingsSheet.vue'
 import {
   cleanRegistrarDisplay,
-  formatHttpSummary,
+  formatObservedTime,
   formatTlsDaysLeft,
   getDnsProviderBadgeClass,
   getDomainDnsStatus,
+  getEndpointAlertReason,
   getEndpointDnsStatusMeta,
   getEndpointHealthMeta,
+  getEndpointSortPriority,
   hasKnownDomainExpiry,
-  isDnsOkButSiteError,
   isDomainExpiringSoon,
+  isEndpointAttention,
+  type EndpointAlertReason,
 } from '@/components/domains/domainFormat'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
@@ -43,8 +47,33 @@ const pluginStore = usePluginStore()
 const isDomainsEnabled = computed(() => pluginStore.isEnabled('domains'))
 const hasPendingConfirm = computed(() => opsStore.pendingAction.value !== null)
 
+type DomainsTab = 'domains' | 'endpoints'
+type DomOwnershipFilter = 'all' | 'managed' | 'external' | 'expiring'
+type EpHealthFilter = 'all' | 'attention' | 'ok'
+
+const DOM_OWNERSHIP_FILTERS = new Set<DomOwnershipFilter>(['all', 'managed', 'external', 'expiring'])
+const EP_HEALTH_FILTERS = new Set<EpHealthFilter>(['all', 'attention', 'ok'])
+
+function readQueryString(val: unknown): string {
+  if (typeof val === 'string') return val.trim()
+  if (Array.isArray(val) && typeof val[0] === 'string') return val[0].trim()
+  return ''
+}
+
+function parseDomFilter(raw: string): DomOwnershipFilter {
+  return DOM_OWNERSHIP_FILTERS.has(raw as DomOwnershipFilter)
+    ? (raw as DomOwnershipFilter)
+    : 'all'
+}
+
+function parseEpFilter(raw: string): EpHealthFilter {
+  return EP_HEALTH_FILTERS.has(raw as EpHealthFilter)
+    ? (raw as EpHealthFilter)
+    : 'all'
+}
+
 // 默认进入「我的域名」页签，第二页签「站点观测」
-const activeTab = ref<'domains' | 'endpoints'>('domains')
+const activeTab = ref<DomainsTab>('domains')
 const selectedDomainId = ref<string>('')
 const selectedEndpointId = ref<string>('')
 const detailDrawerOpen = ref<boolean>(false)
@@ -62,7 +91,7 @@ onMounted(() => {
 })
 
 // 我的域名筛选
-const domOwnershipFilter = ref<'all' | 'managed' | 'external' | 'expiring'>('all')
+const domOwnershipFilter = ref<DomOwnershipFilter>('all')
 const domAccountFilter = ref<string>('all')
 const domSearchQuery = ref<string>('')
 
@@ -73,10 +102,49 @@ const hasDomFilters = computed(
     domSearchQuery.value.trim() !== '',
 )
 
+function syncRouteQuery(options?: { clearSelection?: boolean }) {
+  const nextQuery: Record<string, string> = {}
+  for (const [k, v] of Object.entries(route.query)) {
+    if (k === 'tab' || k === 'filter') continue
+    if (options?.clearSelection && (k === 'domain' || k === 'endpoint')) continue
+    const str = readQueryString(v)
+    if (str) nextQuery[k] = str
+  }
+
+  const activeFilter =
+    activeTab.value === 'endpoints' ? epHealthFilter.value : domOwnershipFilter.value
+
+  if (activeTab.value === 'endpoints') {
+    nextQuery.tab = 'endpoints'
+  } else if (activeFilter !== 'all') {
+    nextQuery.tab = 'domains'
+  }
+
+  if (activeFilter !== 'all') {
+    nextQuery.filter = activeFilter
+  }
+
+  const changed =
+    readQueryString(route.query.tab) !== (nextQuery.tab ?? '') ||
+    readQueryString(route.query.filter) !== (nextQuery.filter ?? '') ||
+    readQueryString(route.query.domain) !== (nextQuery.domain ?? '') ||
+    readQueryString(route.query.endpoint) !== (nextQuery.endpoint ?? '')
+
+  if (changed) {
+    void router.replace({ query: nextQuery })
+  }
+}
+
+function setDomOwnershipFilter(next: DomOwnershipFilter) {
+  domOwnershipFilter.value = next
+  syncRouteQuery()
+}
+
 function resetDomFilters() {
   domOwnershipFilter.value = 'all'
   domAccountFilter.value = 'all'
   domSearchQuery.value = ''
+  syncRouteQuery()
 }
 
 const filteredDomains = computed<RegisteredDomain[]>(() => {
@@ -107,7 +175,7 @@ const filteredDomains = computed<RegisteredDomain[]>(() => {
 
 // 站点观测筛选
 const epDomainFilter = ref<string>('all')
-const epHealthFilter = ref<'all' | 'attention' | 'ok'>('all')
+const epHealthFilter = ref<EpHealthFilter>('all')
 const epSearchQuery = ref<string>('')
 
 const hasEpFilters = computed(
@@ -117,51 +185,105 @@ const hasEpFilters = computed(
     epSearchQuery.value.trim() !== '',
 )
 
+function setEpHealthFilter(next: EpHealthFilter) {
+  epHealthFilter.value = next
+  syncRouteQuery()
+}
+
 function resetEpFilters() {
   epDomainFilter.value = 'all'
   epHealthFilter.value = 'all'
   epSearchQuery.value = ''
+  syncRouteQuery()
 }
 
 const filteredEndpoints = computed<HostnameEndpoint[]>(() => {
   const kw = epSearchQuery.value.trim().toLowerCase()
-  return allEndpoints.value.filter((ep) => {
-    if (epDomainFilter.value !== 'all' && ep.registeredDomainId !== epDomainFilter.value) {
-      return false
-    }
-    if (epHealthFilter.value === 'attention') {
-      const hasIssue =
-        ep.endpointHealth === 'error' ||
-        ep.endpointHealth === 'degraded' ||
-        ep.tlsStatus === 'expiring' ||
-        ep.tlsStatus === 'error'
-      if (!hasIssue) return false
-    } else if (epHealthFilter.value === 'ok') {
-      if (ep.endpointHealth !== 'ok') return false
+  return allEndpoints.value
+    .filter((ep) => {
+      if (epDomainFilter.value !== 'all' && ep.registeredDomainId !== epDomainFilter.value) {
+        return false
+      }
+      if (epHealthFilter.value === 'attention') {
+        if (!isEndpointAttention(ep)) return false
+      } else if (epHealthFilter.value === 'ok') {
+        if (ep.endpointHealth !== 'ok') return false
+      }
+
+      if (kw) {
+        const dom = opsStore.registeredDomainById(ep.registeredDomainId)
+        const host = ep.linkedHostId ? opsStore.serverById(ep.linkedHostId) : undefined
+        const dnsLabel = getEndpointDnsStatusMeta(ep).badgeLabel
+        const reasonText = getEndpointAlertReason(ep).text
+        const hay = `${ep.fqdn} ${ep.expectedValue} ${ep.observedValue ?? ''} ${dnsLabel} ${reasonText} ${dom?.domain ?? ''} ${host?.name ?? ''}`.toLowerCase()
+        if (!hay.includes(kw)) return false
+      }
+      return true
+    })
+    .sort((a, b) => {
+      const priorityDiff = getEndpointSortPriority(a) - getEndpointSortPriority(b)
+      if (priorityDiff !== 0) return priorityDiff
+      return a.fqdn.localeCompare(b.fqdn)
+    })
+})
+
+interface EndpointCardView {
+  ep: HostnameEndpoint
+  health: ReturnType<typeof getEndpointHealthMeta>
+  cardStatus: InkCardStatus
+  reason: EndpointAlertReason
+  reasonTooltip: string
+  observedLabel: string
+  compactProbe: string
+  hostName: string
+}
+
+const filteredEndpointCards = computed<EndpointCardView[]>(() =>
+  filteredEndpoints.value.map((ep) => {
+    const health = getEndpointHealthMeta(ep.endpointHealth)
+    const reason = getEndpointAlertReason(ep)
+    const cardStatus: InkCardStatus =
+      ep.endpointHealth === 'error'
+        ? 'danger'
+        : ep.endpointHealth === 'degraded'
+          ? 'degraded'
+          : reason.isAlert
+            ? reason.tone === 'danger'
+              ? 'danger'
+              : 'degraded'
+            : health.cardStatus
+
+    const observedLabel = ep.observedAt?.trim() ? formatObservedTime(ep.observedAt) : '尚未探测'
+    const probeParts: string[] = []
+    if (reason.isAlert) {
+      if (ep.httpStatus !== null) probeParts.push(`HTTP ${ep.httpStatus}`)
+      if (ep.tlsDaysLeft !== null && Number.isFinite(ep.tlsDaysLeft)) {
+        probeParts.push(`TLS ${formatTlsDaysLeft(ep.tlsDaysLeft)}`)
+      }
     }
 
-    if (kw) {
-      const dom = opsStore.registeredDomainById(ep.registeredDomainId)
-      const host = ep.linkedHostId ? opsStore.serverById(ep.linkedHostId) : undefined
-      const dnsLabel = getEndpointDnsStatusMeta(ep).badgeLabel
-      const hay = `${ep.fqdn} ${ep.expectedValue} ${ep.observedValue ?? ''} ${dnsLabel} ${dom?.domain ?? ''} ${host?.name ?? ''}`.toLowerCase()
-      if (!hay.includes(kw)) return false
+    const hostName = ep.linkedHostId
+      ? (opsStore.serverById(ep.linkedHostId)?.name ?? ep.linkedHostId)
+      : '外部入口'
+
+    return {
+      ep,
+      health,
+      cardStatus,
+      reason,
+      reasonTooltip: reason.allReasons?.join('；') ?? reason.text,
+      observedLabel,
+      compactProbe: probeParts.join(' · '),
+      hostName,
     }
-    return true
-  })
-})
+  }),
+)
 
 const stats = computed(() => {
   const managedDomCount = allDomains.value.filter((d) => getDomainDnsStatus(d).managed).length
   const externalDomCount = allDomains.value.length - managedDomCount
   const expiringDomCount = allDomains.value.filter((d) => isDomainExpiringSoon(d)).length
-  const epIssues = allEndpoints.value.filter(
-    (ep) =>
-      ep.endpointHealth === 'error' ||
-      ep.endpointHealth === 'degraded' ||
-      ep.tlsStatus === 'expiring' ||
-      ep.tlsStatus === 'error',
-  ).length
+  const epIssues = allEndpoints.value.filter((ep) => isEndpointAttention(ep)).length
   return {
     totalDomains: allDomains.value.length,
     managedDomCount,
@@ -180,20 +302,58 @@ const selectedEndpoint = computed<HostnameEndpoint | undefined>(() =>
   selectedEndpointId.value ? opsStore.endpointById(selectedEndpointId.value) : undefined,
 )
 
-// URL 深链双向同步：?domain=<id> / ?endpoint=<id>
+// URL 双向同步：?tab=...&filter=... 与 ?domain=<id> / ?endpoint=<id> 深链
 watch(
-  () => [route.query.domain, route.query.endpoint] as const,
-  ([rawDom, rawEp]) => {
-    const qDom = typeof rawDom === 'string' ? rawDom : ''
-    const qEp = typeof rawEp === 'string' ? rawEp : ''
-    if (qEp && allEndpoints.value.some((e) => e.id === qEp)) {
-      activeTab.value = 'endpoints'
-      selectedEndpointId.value = qEp
-      detailDrawerOpen.value = true
-    } else if (qDom && allDomains.value.some((d) => d.id === qDom)) {
+  () => route.query,
+  (query) => {
+    const qTab = readQueryString(query.tab)
+    const qFilter = readQueryString(query.filter)
+    const qDom = readQueryString(query.domain)
+    const qEp = readQueryString(query.endpoint)
+
+    // 无任何查询参数（如点击侧栏「域名资产」名称）时恢复全部未筛选默认视图
+    if (!qTab && !qFilter && !qDom && !qEp) {
       activeTab.value = 'domains'
-      selectedDomainId.value = qDom
-      detailDrawerOpen.value = true
+      domOwnershipFilter.value = 'all'
+      epHealthFilter.value = 'all'
+      if (detailDrawerOpen.value && !hasPendingConfirm.value) {
+        detailDrawerOpen.value = false
+      }
+      return
+    }
+
+    if (qTab === 'endpoints') {
+      activeTab.value = 'endpoints'
+      epHealthFilter.value = parseEpFilter(qFilter)
+    } else if (qTab === 'domains') {
+      activeTab.value = 'domains'
+      domOwnershipFilter.value = parseDomFilter(qFilter)
+    } else if (qFilter) {
+      if (qFilter === 'attention' || qFilter === 'ok') {
+        activeTab.value = 'endpoints'
+        epHealthFilter.value = qFilter
+      } else {
+        activeTab.value = 'domains'
+        domOwnershipFilter.value = parseDomFilter(qFilter)
+      }
+    }
+
+    if (qEp) {
+      if (!qTab) activeTab.value = 'endpoints'
+      if (allEndpoints.value.some((e) => e.id === qEp)) {
+        activeTab.value = 'endpoints'
+        selectedEndpointId.value = qEp
+        detailDrawerOpen.value = true
+      }
+    } else if (qDom) {
+      if (!qTab) activeTab.value = 'domains'
+      if (allDomains.value.some((d) => d.id === qDom)) {
+        activeTab.value = 'domains'
+        selectedDomainId.value = qDom
+        detailDrawerOpen.value = true
+      }
+    } else if (detailDrawerOpen.value && !hasPendingConfirm.value) {
+      detailDrawerOpen.value = false
     }
   },
   { immediate: true },
@@ -202,13 +362,21 @@ watch(
 watch(
   [allDomains, allEndpoints],
   () => {
-    const qEp = typeof route.query.endpoint === 'string' ? route.query.endpoint : ''
-    const qDom = typeof route.query.domain === 'string' ? route.query.domain : ''
-    if (qEp && !selectedEndpointId.value && allEndpoints.value.some((e) => e.id === qEp)) {
+    const qEp = readQueryString(route.query.endpoint)
+    const qDom = readQueryString(route.query.domain)
+    if (
+      qEp &&
+      (!detailDrawerOpen.value || selectedEndpointId.value !== qEp) &&
+      allEndpoints.value.some((e) => e.id === qEp)
+    ) {
       activeTab.value = 'endpoints'
       selectedEndpointId.value = qEp
       detailDrawerOpen.value = true
-    } else if (qDom && !selectedDomainId.value && allDomains.value.some((d) => d.id === qDom)) {
+    } else if (
+      qDom &&
+      (!detailDrawerOpen.value || selectedDomainId.value !== qDom) &&
+      allDomains.value.some((d) => d.id === qDom)
+    ) {
       activeTab.value = 'domains'
       selectedDomainId.value = qDom
       detailDrawerOpen.value = true
@@ -221,7 +389,10 @@ function clearUrlSelection() {
   const nextQuery = { ...route.query }
   delete nextQuery.domain
   delete nextQuery.endpoint
-  router.replace({ query: nextQuery })
+  if (activeTab.value === 'endpoints' && !readQueryString(nextQuery.tab)) {
+    nextQuery.tab = 'endpoints'
+  }
+  void router.replace({ query: nextQuery })
 }
 
 function openDomainDrawer(dom: RegisteredDomain) {
@@ -230,8 +401,8 @@ function openDomainDrawer(dom: RegisteredDomain) {
   const nextQuery = { ...route.query }
   delete nextQuery.endpoint
   nextQuery.domain = dom.id
-  if (route.query.domain !== dom.id || route.query.endpoint) {
-    router.replace({ query: nextQuery })
+  if (readQueryString(route.query.domain) !== dom.id || route.query.endpoint) {
+    void router.replace({ query: nextQuery })
   }
 }
 
@@ -241,8 +412,15 @@ function openEndpointDrawer(ep: HostnameEndpoint) {
   const nextQuery = { ...route.query }
   delete nextQuery.domain
   nextQuery.endpoint = ep.id
-  if (route.query.endpoint !== ep.id || route.query.domain) {
-    router.replace({ query: nextQuery })
+  if (activeTab.value === 'endpoints' && !readQueryString(nextQuery.tab)) {
+    nextQuery.tab = 'endpoints'
+  }
+  if (
+    readQueryString(route.query.endpoint) !== ep.id ||
+    route.query.domain ||
+    (activeTab.value === 'endpoints' && readQueryString(route.query.tab) !== 'endpoints')
+  ) {
+    void router.replace({ query: nextQuery })
   }
 }
 
@@ -257,21 +435,34 @@ function handleDrawerOpenChange(open: boolean) {
 function handleTabChange(nextVal: string | number) {
   activeTab.value = nextVal === 'endpoints' ? 'endpoints' : 'domains'
   detailDrawerOpen.value = false
-  clearUrlSelection()
+  syncRouteQuery({ clearSelection: true })
 }
 
 function jumpToRegisteredDomain(domainId: string) {
   const dom = opsStore.registeredDomainById(domainId)
   if (!dom) return
   activeTab.value = 'domains'
-  openDomainDrawer(dom)
+  selectedDomainId.value = dom.id
+  detailDrawerOpen.value = true
+  const nextQuery: Record<string, string> = { domain: dom.id }
+  if (domOwnershipFilter.value !== 'all') {
+    nextQuery.tab = 'domains'
+    nextQuery.filter = domOwnershipFilter.value
+  }
+  void router.replace({ query: nextQuery })
 }
 
 function jumpToEndpoint(endpointId: string) {
   const ep = opsStore.endpointById(endpointId)
   if (!ep) return
   activeTab.value = 'endpoints'
-  openEndpointDrawer(ep)
+  selectedEndpointId.value = ep.id
+  detailDrawerOpen.value = true
+  const nextQuery: Record<string, string> = { tab: 'endpoints', endpoint: ep.id }
+  if (epHealthFilter.value !== 'all') {
+    nextQuery.filter = epHealthFilter.value
+  }
+  void router.replace({ query: nextQuery })
 }
 
 function handleDiscover() {
@@ -425,50 +616,50 @@ function formatNsCompact(nameservers: string[]): string {
               >
                 <button
                   type="button"
-                  class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
+                  class="inline-flex h-5.5 cursor-pointer items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                   :class="
                     domOwnershipFilter === 'all'
                       ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                       : 'text-muted-foreground hover:text-foreground'
                   "
-                  @click="domOwnershipFilter = 'all'"
+                  @click="setDomOwnershipFilter('all')"
                 >
                   全部 ({{ stats.totalDomains }})
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
+                  class="inline-flex h-5.5 cursor-pointer items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                   :class="
                     domOwnershipFilter === 'managed'
                       ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                       : 'text-muted-foreground hover:text-foreground'
                   "
-                  @click="domOwnershipFilter = 'managed'"
+                  @click="setDomOwnershipFilter('managed')"
                 >
                   已托管 ({{ stats.managedDomCount }})
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
+                  class="inline-flex h-5.5 cursor-pointer items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                   :class="
                     domOwnershipFilter === 'external'
                       ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                       : 'text-muted-foreground hover:text-foreground'
                   "
-                  @click="domOwnershipFilter = 'external'"
+                  @click="setDomOwnershipFilter('external')"
                 >
                   DNS 在外部 ({{ stats.externalDomCount }})
                 </button>
                 <button
-                  v-if="stats.expiringDomCount > 0"
+                  v-if="stats.expiringDomCount > 0 || domOwnershipFilter === 'expiring'"
                   type="button"
-                  class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
+                  class="inline-flex h-5.5 cursor-pointer items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                   :class="
                     domOwnershipFilter === 'expiring'
                       ? 'bg-status-warn-bg text-status-warn shadow-[var(--ds-shadow-small)]'
                       : 'text-muted-foreground hover:text-foreground'
                   "
-                  @click="domOwnershipFilter = 'expiring'"
+                  @click="setDomOwnershipFilter('expiring')"
                 >
                   即将到期 ({{ stats.expiringDomCount }})
                 </button>
@@ -645,37 +836,37 @@ function formatNsCompact(nameservers: string[]): string {
                 >
                   <button
                     type="button"
-                    class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
+                    class="inline-flex h-5.5 cursor-pointer items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                     :class="
                       epHealthFilter === 'all'
                         ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                         : 'text-muted-foreground hover:text-foreground'
                     "
-                    @click="epHealthFilter = 'all'"
+                    @click="setEpHealthFilter('all')"
                   >
                     全部 ({{ stats.totalEndpoints }})
                   </button>
                   <button
                     type="button"
-                    class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
+                    class="inline-flex h-5.5 cursor-pointer items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                     :class="
                       epHealthFilter === 'attention'
                         ? 'bg-status-danger-bg text-status-danger shadow-[var(--ds-shadow-small)]'
                         : 'text-muted-foreground hover:text-foreground'
                     "
-                    @click="epHealthFilter = 'attention'"
+                    @click="setEpHealthFilter('attention')"
                   >
                     异常 / 告警 ({{ stats.epIssues }})
                   </button>
                   <button
                     type="button"
-                    class="inline-flex h-5.5 cursor-pointer items-center rounded-[4px] px-2 text-[11px] font-medium transition-colors"
+                    class="inline-flex h-5.5 cursor-pointer items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] font-medium transition-colors"
                     :class="
                       epHealthFilter === 'ok'
                         ? 'bg-card text-foreground shadow-[var(--ds-shadow-small)]'
                         : 'text-muted-foreground hover:text-foreground'
                     "
-                    @click="epHealthFilter = 'ok'"
+                    @click="setEpHealthFilter('ok')"
                   >
                     正常
                   </button>
@@ -727,63 +918,103 @@ function formatNsCompact(nameservers: string[]): string {
             <!-- 3 列站点卡片网格 -->
             <div v-else class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
               <InkCard
-                v-for="ep in filteredEndpoints"
-                :key="ep.id"
-                :seed="`ep-card-${ep.id}`"
+                v-for="card in filteredEndpointCards"
+                :key="card.ep.id"
+                :seed="`ep-card-${card.ep.id}`"
                 density="crisp"
                 padding="none"
                 interactive
-                :selected="detailDrawerOpen && activeTab === 'endpoints' && selectedEndpoint?.id === ep.id"
-                :status="getEndpointHealthMeta(ep.endpointHealth).cardStatus"
+                :selected="detailDrawerOpen && activeTab === 'endpoints' && selectedEndpoint?.id === card.ep.id"
+                :status="card.cardStatus"
                 role="button"
                 tabindex="0"
                 class="flex h-full flex-col [&>div:last-child]:flex [&>div:last-child]:h-full [&>div:last-child]:flex-1 [&>div:last-child]:flex-col"
-                @click="openEndpointDrawer(ep)"
-                @keydown.enter.prevent="openEndpointDrawer(ep)"
-                @keydown.space.prevent="openEndpointDrawer(ep)"
+                @click="openEndpointDrawer(card.ep)"
+                @keydown.enter.prevent="openEndpointDrawer(card.ep)"
+                @keydown.space.prevent="openEndpointDrawer(card.ep)"
               >
                 <div class="flex flex-1 flex-col gap-2.5 p-3">
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="min-w-0 flex-1">
-                      <h3 class="font-mono-num truncate text-[13.5px] font-semibold text-ink" :title="ep.fqdn">
-                        {{ ep.fqdn }}
+                  <!-- 首行视觉焦点：站点名 + 状态胶囊 + 具体告警原因（完整 IP 留到详情抽屉） -->
+                  <div class="flex flex-col gap-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <h3
+                        class="font-mono-num min-w-0 flex-1 truncate text-[13.5px] font-semibold text-ink"
+                        :title="card.ep.fqdn"
+                      >
+                        {{ card.ep.fqdn }}
                       </h3>
-                      <div class="mt-1 flex flex-wrap items-center gap-1">
-                        <Badge variant="outline" size="xs" mono>{{ ep.recordType }}</Badge>
-                        <Badge :variant="getEndpointDnsStatusMeta(ep).badgeVariant" size="xs">
-                          {{ getEndpointDnsStatusMeta(ep).badgeLabel }}
-                        </Badge>
-                        <Badge v-if="isDnsOkButSiteError(ep)" variant="danger" size="xs">
-                          源站异常
-                        </Badge>
-                      </div>
+
+                      <InkBadge
+                        :status="card.health.badgeStatus"
+                        :label="card.health.label"
+                        size="xs"
+                        class="shrink-0 whitespace-nowrap"
+                      />
                     </div>
 
-                    <InkBadge
-                      :status="getEndpointHealthMeta(ep.endpointHealth).badgeStatus"
-                      :label="getEndpointHealthMeta(ep.endpointHealth).label"
-                      size="xs"
-                    />
-                  </div>
-
-                  <div class="font-mono-num flex-1 space-y-1 rounded border border-border/60 bg-muted/20 px-2 py-1.5 text-[11px] text-ink-2">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-ink-muted">观测值</span>
-                      <span class="truncate">{{ ep.observedValue ?? '缺测' }}</span>
-                    </div>
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-ink-muted">TLS / HTTP</span>
-                      <span class="truncate">
-                        {{ formatTlsDaysLeft(ep.tlsDaysLeft) }} · {{ formatHttpSummary(ep) }}
+                    <div
+                      v-if="card.reason.isAlert"
+                      class="flex min-w-0 items-center gap-1.5 rounded border px-2 py-1 text-[12px] leading-snug"
+                      :class="
+                        card.reason.tone === 'danger'
+                          ? 'border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
+                          : 'border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn'
+                      "
+                      :title="card.reasonTooltip"
+                    >
+                      <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+                      <span class="min-w-0 flex-1 truncate font-medium">{{ card.reason.text }}</span>
+                      <span
+                        v-if="card.reason.extraCount"
+                        class="font-mono-num shrink-0 whitespace-nowrap rounded border border-current/25 px-1 py-0.5 text-[10px] font-medium leading-none"
+                      >
+                        +{{ card.reason.extraCount }} 项
                       </span>
                     </div>
+
+                    <p
+                      v-else
+                      class="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-snug"
+                      :class="card.reason.tone === 'ok' ? 'text-ink-2' : 'text-ink-muted'"
+                      :title="card.reason.text"
+                    >
+                      <span
+                        class="h-1.5 w-1.5 shrink-0 rounded-full"
+                        :class="card.reason.tone === 'ok' ? 'bg-status-ok' : 'bg-ink-faint'"
+                      />
+                      <span class="font-mono-num min-w-0 flex-1 truncate">{{ card.reason.text }}</span>
+                    </p>
                   </div>
 
-                  <div class="mt-auto flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px] text-ink-muted">
-                    <span class="truncate">
-                      {{ ep.linkedHostId ? (opsStore.serverById(ep.linkedHostId)?.name ?? ep.linkedHostId) : '外部入口' }}
+                  <!-- 第二行：上次检查时间 +（告警卡）紧凑 HTTP/TLS 速览，绝不竖排挤压 -->
+                  <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-ink-muted">
+                    <div class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+                      <Clock class="h-3 w-3 shrink-0 text-ink-faint" />
+                      <span class="shrink-0 whitespace-nowrap">上次检查</span>
+                      <span class="font-mono-num shrink-0 whitespace-nowrap text-ink-2">
+                        {{ card.observedLabel }}
+                      </span>
+                    </div>
+
+                    <span
+                      v-if="card.compactProbe"
+                      class="font-mono-num shrink-0 whitespace-nowrap text-[10.5px] text-ink-muted"
+                    >
+                      {{ card.compactProbe }}
                     </span>
-                    <span class="font-medium text-marker">详情 →</span>
+                  </div>
+
+                  <!-- 底栏：关联主机 + 记录类型 + 详情入口 -->
+                  <div class="mt-auto flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px] text-ink-muted">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <span class="truncate" :title="card.hostName">
+                        {{ card.hostName }}
+                      </span>
+                      <Badge variant="outline" size="xs" mono class="shrink-0 whitespace-nowrap">
+                        {{ card.ep.recordType }}
+                      </Badge>
+                    </div>
+                    <span class="shrink-0 whitespace-nowrap font-medium text-marker">详情 →</span>
                   </div>
                 </div>
               </InkCard>

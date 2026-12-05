@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
   ArrowDown,
@@ -25,6 +25,7 @@ import { useThemeStore } from '@/stores/theme'
 import { formatClockOnly, formatFullLocalTime } from '@/components/host/hostFormat'
 import type { HostAnomaly, ProbeStatus, ServerNode } from '@/types/domain'
 
+const route = useRoute()
 const router = useRouter()
 const claudeStore = useClaudeStore()
 const opsStore = useOpsStore()
@@ -40,6 +41,30 @@ const selectedRegion = ref<string>('all')
 const selectedProbeStatus = ref<'all' | ProbeStatus>('all')
 const onlyAbnormal = ref(false)
 const addHostOpen = ref(false)
+
+watch(
+  () => route.query.filter,
+  (raw) => {
+    const value = Array.isArray(raw) ? raw[0] : raw
+    onlyAbnormal.value = value === 'abnormal'
+  },
+  { immediate: true },
+)
+
+function setOnlyAbnormal(next: boolean) {
+  onlyAbnormal.value = next
+  const currentRaw = route.query.filter
+  const currentVal = Array.isArray(currentRaw) ? currentRaw[0] : currentRaw
+  const desired = next ? 'abnormal' : undefined
+  if (currentVal === desired) return
+  const nextQuery = { ...route.query }
+  if (desired) {
+    nextQuery.filter = desired
+  } else {
+    delete nextQuery.filter
+  }
+  router.replace({ query: nextQuery })
+}
 
 const monitoringEnabled = computed(() => pluginStore.isEnabled('monitoring'))
 
@@ -175,7 +200,7 @@ function clearFilters() {
   searchQuery.value = ''
   selectedRegion.value = 'all'
   selectedProbeStatus.value = 'all'
-  onlyAbnormal.value = false
+  setOnlyAbnormal(false)
 }
 
 function handleRefresh() {
@@ -226,6 +251,22 @@ function handleRefresh() {
             >
               {{ opsStore.summaryStats.value.totalAnomalies }} 项异常
             </Badge>
+            <button
+              v-if="onlyAbnormal || abnormalHostCount > 0"
+              type="button"
+              class="inline-flex h-6 cursor-pointer items-center gap-1 border px-2 text-[11px] font-medium transition-colors"
+              :class="[
+                isLooseleaf ? 'rounded-md' : 'rounded-full',
+                onlyAbnormal
+                  ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
+                  : 'border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink',
+              ]"
+              @click="setOnlyAbnormal(!onlyAbnormal)"
+            >
+              <AlertTriangle class="h-3 w-3" aria-hidden="true" />
+              <span>仅看异常主机</span>
+              <span class="font-mono-num">({{ abnormalHostCount }})</span>
+            </button>
           </div>
 
           <div class="flex items-center gap-2">
@@ -275,7 +316,7 @@ function handleRefresh() {
                 type="button"
                 class="inline-flex h-7 cursor-pointer items-center gap-1.5 border px-2.5 text-xs font-medium transition-colors"
                 :class="
-                  selectedProbeStatus === 'all'
+                  selectedProbeStatus === 'all' && !onlyAbnormal
                     ? isLooseleaf
                       ? 'll-marker-highlight ll-ink-shadow-sm rounded-md border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
                       : 'rounded-full border-primary bg-primary text-primary-foreground'
@@ -283,7 +324,10 @@ function handleRefresh() {
                       ? 'rounded-md border-border bg-secondary/70 text-ink-2 hover:bg-surface-hover hover:text-ink'
                       : 'rounded-full border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink'
                 "
-                @click="selectedProbeStatus = 'all'"
+                @click="
+                  selectedProbeStatus = 'all';
+                  setOnlyAbnormal(false)
+                "
               >
                 <span>全部节点</span>
                 <span class="font-mono-num text-[11px]">{{ opsStore.summaryStats.value.totalServers }}</span>
@@ -352,6 +396,23 @@ function handleRefresh() {
                 <span class="font-mono-num text-[11px]">
                   {{ opsStore.summaryStats.value.disconnectedServers }}
                 </span>
+              </button>
+
+              <button
+                v-if="isCompactFleet && (onlyAbnormal || abnormalHostCount > 0)"
+                type="button"
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 border px-2.5 text-xs font-medium transition-colors"
+                :class="[
+                  isLooseleaf ? 'rounded-md' : 'rounded-full',
+                  onlyAbnormal
+                    ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
+                    : 'border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink',
+                ]"
+                @click="setOnlyAbnormal(!onlyAbnormal)"
+              >
+                <AlertTriangle class="h-3 w-3" aria-hidden="true" />
+                <span>仅看异常主机</span>
+                <span class="font-mono-num text-[11px]">({{ abnormalHostCount }})</span>
               </button>
             </div>
 
@@ -426,7 +487,7 @@ function handleRefresh() {
                   ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
                   : 'border-border bg-card text-ink-2 hover:border-[var(--ds-gray-alpha-600)] hover:text-ink',
               ]"
-              @click="onlyAbnormal = !onlyAbnormal"
+              @click="setOnlyAbnormal(!onlyAbnormal)"
             >
               <AlertTriangle class="h-3 w-3" aria-hidden="true" />
               <span>仅看异常主机</span>

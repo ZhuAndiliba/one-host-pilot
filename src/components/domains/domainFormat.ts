@@ -269,6 +269,17 @@ export interface EndpointDnsStatusMeta {
   }
 }
 
+function isValidIpv4Literal(s: string): boolean {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s)
+  if (!v4) return false
+  return (
+    Number(v4[1]) <= 255 &&
+    Number(v4[2]) <= 255 &&
+    Number(v4[3]) <= 255 &&
+    Number(v4[4]) <= 255
+  )
+}
+
 function isPrivateOrNonPublicIp(raw: string): boolean {
   const s = raw.trim().toLowerCase()
   if (!s) return false
@@ -292,13 +303,33 @@ function isPrivateOrNonPublicIp(raw: string): boolean {
   return false
 }
 
+/** 识别 Docker / 本机 / 局域网非公网主机名别名（与后端 dns_eval.go 保持一致） */
+export function isNonPublicHostname(raw: string): boolean {
+  const h = raw.trim().toLowerCase().replace(/\.+$/, '')
+  if (!h) return false
+  if (isValidIpv4Literal(h) || h.includes(':')) return false
+  if (h === 'localhost' || !h.includes('.')) return true
+  const nonPublicSuffixes = [
+    '.localhost',
+    '.internal',
+    '.local',
+    '.lan',
+    '.home.arpa',
+    '.localdomain',
+  ]
+  return nonPublicSuffixes.some((suffix) => h.endsWith(suffix))
+}
+
 export function isPrivateExpectedTarget(expected?: string | null): boolean {
   if (!expected) return false
   const parts = expected
     .split(',')
     .map((p) => p.trim())
     .filter(Boolean)
-  return parts.length > 0 && parts.every((p) => isPrivateOrNonPublicIp(p))
+  return (
+    parts.length > 0 &&
+    parts.every((p) => isPrivateOrNonPublicIp(p) || isNonPublicHostname(p))
+  )
 }
 
 export function resolveEndpointDnsStatus(ep: HostnameEndpoint): EndpointDnsStatus {
@@ -319,6 +350,11 @@ export function resolveEndpointDnsStatus(ep: HostnameEndpoint): EndpointDnsStatu
 export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatusMeta {
   const status = resolveEndpointDnsStatus(ep)
   const expectedIsPrivate = isPrivateExpectedTarget(ep.expectedValue)
+  const expectedHasNonPublicHost = (ep.expectedValue ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .some((p) => isNonPublicHostname(p))
   const expectedLabel = ep.proxied ? '源站期望值（已开启代理）' : '期望值'
   const observedLabel = ep.proxied ? '当前解析（代理边缘）' : '当前解析'
 
@@ -357,7 +393,9 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
     case 'unverified': {
       let expectedHint = '未配置公网期望值，仅检测可达性'
       if (expectedIsPrivate) {
-        expectedHint = '宿主机内网 IP，不参与公网 DNS 偏差校验'
+        expectedHint = expectedHasNonPublicHost
+          ? '非公网内网主机名，不参与公网 DNS 偏差校验'
+          : '宿主机内网 IP，不参与公网 DNS 偏差校验'
       } else if (ep.recordType === 'CNAME' && ep.expectedValue?.trim()) {
         expectedHint = '当前解析为 IP，点击「立即探测」可执行 CNAME 校验'
       }
@@ -411,7 +449,11 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
         isIssue: true,
         expectedLabel,
         observedLabel,
-        expectedHint: expectedIsPrivate ? '宿主机内网 IP，尚未同步公网解析记录' : undefined,
+        expectedHint: expectedIsPrivate
+          ? expectedHasNonPublicHost
+            ? '非公网内网主机名，尚未同步公网解析记录'
+            : '宿主机内网 IP，尚未同步公网解析记录'
+          : undefined,
         alertBanner: {
           tone: 'danger',
           text: '未解析到公网 DNS 记录，域名可能尚未配置解析或记录已删除',
@@ -431,7 +473,11 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
         isIssue: false,
         expectedLabel,
         observedLabel,
-        expectedHint: expectedIsPrivate ? '宿主机内网 IP，不参与公网 DNS 偏差校验' : undefined,
+        expectedHint: expectedIsPrivate
+          ? expectedHasNonPublicHost
+            ? '非公网内网主机名，不参与公网 DNS 偏差校验'
+            : '宿主机内网 IP，不参与公网 DNS 偏差校验'
+          : undefined,
       }
     case 'mismatch':
     default:
@@ -454,6 +500,135 @@ export function getEndpointDnsStatusMeta(ep: HostnameEndpoint): EndpointDnsStatu
         },
       }
   }
+}
+
+/** 识别需要用户关注的站点（覆盖 ops.ts failingEndpoints 全部异常/告警项 + TLS 异常/临期） */
+export function isEndpointAttention(ep: HostnameEndpoint): boolean {
+  return (
+    ep.endpointHealth === 'error' ||
+    ep.endpointHealth === 'degraded' ||
+    ep.tlsStatus === 'expiring' ||
+    ep.tlsStatus === 'error' ||
+    (ep.tlsDaysLeft !== null && Number.isFinite(ep.tlsDaysLeft) && ep.tlsDaysLeft < 0)
+  )
+}
+
+export interface EndpointAlertReason {
+  text: string
+  tone: 'danger' | 'warn' | 'muted' | 'ok'
+  isAlert: boolean
+  extraCount?: number
+  allReasons?: string[]
+}
+
+function formatDiagnosticNoteSummary(note?: string | null): string {
+  const trimmed = (note ?? '').trim().replace(/[。；;]+$/, '')
+  if (!trimmed) return ''
+  if (/Nginx.*已停用|站点.*停用/.test(trimmed)) return '宿主机 Nginx 站点已停用'
+  if (/Nginx.*异常/.test(trimmed)) return '宿主机 Nginx 站点异常'
+  return trimmed.length > 30 ? `${trimmed.slice(0, 30)}…` : trimmed
+}
+
+/** 返回告警卡首行可直接展示的具体原因（不含原始 IP 列表） */
+export function getEndpointAlertReason(ep: HostnameEndpoint): EndpointAlertReason {
+  const dnsMeta = getEndpointDnsStatusMeta(ep)
+  const effectiveDnsStatus = dnsMeta.status
+  const issues: Array<{ text: string; tone: 'danger' | 'warn' }> = []
+
+  if (ep.httpStatus !== null && ep.httpStatus >= 500) {
+    issues.push({ text: `源站返回 HTTP ${ep.httpStatus}`, tone: 'danger' })
+  }
+
+  if (
+    ep.endpointHealth === 'error' &&
+    ep.httpStatus === null &&
+    effectiveDnsStatus !== 'unresolved'
+  ) {
+    issues.push({ text: 'HTTP 探测不可达 / 超时', tone: 'danger' })
+  }
+
+  if (effectiveDnsStatus === 'unresolved') {
+    issues.push({ text: '公网 DNS 未解析', tone: 'danger' })
+  } else if (effectiveDnsStatus === 'origin_exposed') {
+    issues.push({ text: 'CDN 代理未生效，直连源站', tone: 'warn' })
+  } else if (effectiveDnsStatus === 'mismatch') {
+    issues.push({ text: '公网 DNS 解析与期望值不符', tone: 'warn' })
+  }
+
+  if (
+    ep.tlsStatus === 'error' ||
+    (ep.tlsDaysLeft !== null && Number.isFinite(ep.tlsDaysLeft) && ep.tlsDaysLeft < 0)
+  ) {
+    issues.push({ text: 'TLS 证书已过期或异常', tone: 'danger' })
+  } else if (ep.tlsStatus === 'expiring') {
+    const daysText =
+      ep.tlsDaysLeft !== null && Number.isFinite(ep.tlsDaysLeft)
+        ? `TLS 证书剩余 ${formatTlsDaysLeft(ep.tlsDaysLeft)}`
+        : 'TLS 证书临近过期'
+    issues.push({ text: daysText, tone: 'warn' })
+  }
+
+  if (ep.httpStatus !== null && ep.httpStatus >= 400 && ep.httpStatus < 500) {
+    issues.push({ text: `站点返回 HTTP ${ep.httpStatus}`, tone: 'warn' })
+  }
+
+  if (issues.length > 0) {
+    const primary = issues[0]!
+    return {
+      text: primary.text,
+      tone: primary.tone,
+      isAlert: true,
+      extraCount: issues.length > 1 ? issues.length - 1 : undefined,
+      allReasons: issues.map((item) => item.text),
+    }
+  }
+
+  if (ep.endpointHealth === 'error' || ep.endpointHealth === 'degraded') {
+    const noteSummary = formatDiagnosticNoteSummary(ep.diagnosticNote)
+    const fallbackText =
+      noteSummary || (ep.endpointHealth === 'error' ? '站点健康探测异常' : '站点存在告警项')
+    return {
+      text: fallbackText,
+      tone: ep.endpointHealth === 'error' ? 'danger' : 'warn',
+      isAlert: true,
+      allReasons: [fallbackText],
+    }
+  }
+
+  if (ep.endpointHealth === 'unknown') {
+    return {
+      text: '尚未完成公网探测',
+      tone: 'muted',
+      isAlert: false,
+    }
+  }
+
+  const tlsSummary =
+    ep.tlsStatus === 'none' && ep.tlsDaysLeft === null
+      ? '无 TLS'
+      : `TLS ${formatTlsDaysLeft(ep.tlsDaysLeft)}`
+  return {
+    text: `${dnsMeta.badgeLabel} · ${formatHttpSummary(ep)} · ${tlsSummary}`,
+    tone: 'ok',
+    isAlert: false,
+  }
+}
+
+/** 站点卡片排序权重：异常 (0) -> 告警/TLS/DNS 异常 (1) -> 未探测 (2) -> 正常 (3) */
+export function getEndpointSortPriority(ep: HostnameEndpoint): number {
+  const dnsMeta = getEndpointDnsStatusMeta(ep)
+  if (ep.endpointHealth === 'error') return 0
+  if (
+    ep.endpointHealth === 'degraded' ||
+    ep.tlsStatus === 'error' ||
+    ep.tlsStatus === 'expiring' ||
+    (ep.tlsDaysLeft !== null && Number.isFinite(ep.tlsDaysLeft) && ep.tlsDaysLeft < 0) ||
+    dnsMeta.isIssue
+  ) {
+    return 1
+  }
+  if (ep.endpointHealth === 'unknown') return 2
+  return 3
 }
 
 /** 识别「DNS 解析可达（含代理）但源站异常（如 502）」 */
