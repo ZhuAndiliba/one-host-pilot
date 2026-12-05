@@ -228,7 +228,7 @@ const fillPath = computed(() =>
         stroke-linejoin="round"
       />
     </svg>
-    <span class="relative z-[1] inline-flex items-center gap-1 leading-none">
+    <span class="relative z-[1] inline-flex items-center gap-1">
       <slot />
     </span>
   </span>

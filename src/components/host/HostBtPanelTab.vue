@@ -286,6 +286,11 @@ function submitAddFirewall() {
     fwFormError.value = '端口格式需为单个端口（如 8080）或范围（如 8000:8010）。'
     return
   }
+  const [start, end = start] = port.split(':').map(Number)
+  if (start! < 1 || end! > 65535 || start! > end!) {
+    fwFormError.value = '端口需在 1–65535 之间，且范围起始端口不大于结束端口。'
+    return
+  }
   opsStore.requestBtAction(props.host.id, {
     action: 'bt_firewall_add',
     targetId: port,

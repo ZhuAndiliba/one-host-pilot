@@ -1984,7 +1984,38 @@ WantedBy=multi-user.target
   }
 }
 
-let state: DemoState = createInitialDemoState()
+// Demo edits survive a refresh within the same tab; a new tab/visit starts from the seed data.
+const DEMO_STATE_KEY = 'ohp-demo-state-v1'
+
+function loadDemoState(): DemoState {
+  const initial = createInitialDemoState()
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(DEMO_STATE_KEY) || 'null') as {
+      seq?: number
+      state?: DemoState
+    } | null
+    // shortcut: only top-level keys are checked, bump DEMO_STATE_KEY when the seed shape changes deeper.
+    if (saved?.state && Object.keys(initial).every((k) => k in saved.state!)) {
+      seqCounter = Math.max(seqCounter, saved.seq ?? 0)
+      return saved.state
+    }
+  } catch {
+    // unreadable storage: fall back to seed data
+  }
+  return initial
+}
+
+let state: DemoState = loadDemoState()
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    try {
+      sessionStorage.setItem(DEMO_STATE_KEY, JSON.stringify({ seq: seqCounter, state }))
+    } catch {
+      // storage full/blocked: demo just resets on refresh as before
+    }
+  })
+}
 
 export function resetDemoState(): void {
   for (const [, cancel] of activeRunCancelers) {
@@ -2000,6 +2031,13 @@ export function resetDemoState(): void {
   }
   activeApprovalWaiters.clear()
   state = createInitialDemoState()
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.removeItem(DEMO_STATE_KEY)
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function clone<T>(val: T): T {
@@ -3072,6 +3110,51 @@ export async function handleDemoApiRequest<T>(
         viaConfirmation: Boolean(body.viaConfirmation),
       })
       return makeResponse(409, { ok: false, result: 'blocked', message: '主机已断联，操作已拦截。', auditLog }, rawUrl, accept)
+    }
+    const ov = state.btOverviews[hostId]
+    const params = (body.params ?? {}) as Record<string, string>
+    const targetId = Number(params.id)
+    if (ov) {
+      switch (body.action) {
+        case 'bt_firewall_add':
+          ov.firewallRules.push({
+            id: Math.max(0, ...ov.firewallRules.map((r) => r.id)) + 1,
+            port: String(params.port),
+            ps: String(params.ps || ''),
+            addtime: nowIso().slice(0, 10),
+            status: '1',
+            protocol: String(params.protocol || 'tcp'),
+            types: 'accept',
+            source: '',
+          })
+          break
+        case 'bt_firewall_del':
+          ov.firewallRules = ov.firewallRules.filter((r) => r.id !== targetId)
+          break
+        case 'bt_site_start':
+        case 'bt_site_stop': {
+          const site = ov.sites.find((s) => s.id === targetId)
+          if (site) site.status = body.action === 'bt_site_start' ? '1' : '0'
+          break
+        }
+        case 'bt_project_start':
+        case 'bt_project_restart':
+        case 'bt_project_stop': {
+          const proj = ov.projects.find((p) => p.name === params.name)
+          if (proj) proj.runStatus = body.action === 'bt_project_stop' ? 'stopped' : 'running'
+          break
+        }
+        case 'bt_crontab_toggle': {
+          const cron = ov.crontabs.find((c) => c.id === targetId)
+          if (cron) cron.status = String(cron.status) === '1' ? '0' : '1'
+          break
+        }
+        case 'bt_database_backup': {
+          const db = ov.databases.find((d) => d.id === targetId || d.name === params.name)
+          if (db) db.backupCount += 1
+          break
+        }
+      }
     }
     const auditLog = recordAudit({
       actor: String(body.actor || DEMO_ACTOR),
