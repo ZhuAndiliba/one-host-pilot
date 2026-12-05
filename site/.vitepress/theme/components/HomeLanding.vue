@@ -1350,7 +1350,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   --lp-badge-slate-border: rgba(255, 255, 255, 0.12);
   border-radius: 12px;
   border: 1px solid var(--lp-window-border);
-  background: #000000;
+  background: #131316;
   box-shadow: var(--lp-shadow-xl);
   overflow: hidden;
   color: #ededed;
@@ -1363,7 +1363,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 12px;
   padding: 10px 16px;
-  background: #0a0a0a;
+  background: #18181b;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -1385,7 +1385,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   gap: 3px;
   padding: 3px;
   border-radius: 8px;
-  background: #000000;
+  background: #131316;
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -1407,7 +1407,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-ptab.active {
   background: #ededed;
-  color: #0a0a0a;
+  color: #141417;
   font-weight: 600;
 }
 
@@ -1420,7 +1420,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-window-body {
   min-height: 368px;
   padding: 16px;
-  background: #000000;
+  background: #131316;
 }
 
 /* Mock Tab 1: Overview (Geist Same-Polarity Left Rail + Hairline Cards) */
@@ -1435,7 +1435,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   flex-direction: column;
   padding: 12px;
   border-radius: 8px;
-  background: #0a0a0a;
+  background: #18181b;
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -1459,7 +1459,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   height: 18px;
   border-radius: 4px;
   background: #ededed;
-  color: #0a0a0a;
+  color: #141417;
   flex-shrink: 0;
 }
 
@@ -1567,7 +1567,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-kpi {
   padding: 10px 12px;
-  background: #0a0a0a;
+  background: #18181b;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1601,7 +1601,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-host-card {
   padding: 13px;
   border-radius: 8px;
-  background: #0a0a0a;
+  background: #18181b;
   border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   flex-direction: column;
@@ -1793,7 +1793,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   gap: 12px;
   padding: 14px;
   border-radius: 8px;
-  background: #0a0a0a;
+  background: #18181b;
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -1839,7 +1839,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   padding: 9px 13px;
   border-radius: 8px;
   background: #ededed;
-  color: #0a0a0a;
+  color: #141417;
   font-size: 0.81rem;
   font-weight: 500;
   line-height: 1.5;
@@ -1937,7 +1937,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-app-btn.approve {
   background: #ededed;
-  color: #0a0a0a;
+  color: #141417;
 }
 
 .lp-app-btn.approve:hover {
@@ -1980,7 +1980,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   flex-direction: column;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #000000;
+  background: #131316;
   overflow: hidden;
 }
 
@@ -1990,7 +1990,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 8px;
   padding: 9px 12px;
-  background: #0a0a0a;
+  background: #18181b;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   font-family: var(--vp-font-family-mono);
   font-size: 0.71rem;
@@ -2038,7 +2038,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-mock-ssh {
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #000000;
+  background: #131316;
   overflow: hidden;
 }
 
@@ -2049,7 +2049,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 8px;
   padding: 10px 14px;
-  background: #0a0a0a;
+  background: #18181b;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -2106,7 +2106,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 .lp-topo-box {
   padding: 13px;
   border-radius: 8px;
-  background: #0a0a0a;
+  background: #18181b;
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -2153,7 +2153,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 10px;
   padding: 10px 16px;
-  background: #0a0a0a;
+  background: #18181b;
   border-top: 1px solid rgba(255, 255, 255, 0.12);
   font-size: 0.76rem;
   color: #a1a1a1;
@@ -2736,7 +2736,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   margin: 0 auto;
   border-radius: 12px;
   border: 1px solid var(--lp-window-border);
-  background: #000000;
+  background: #131316;
   color: #ededed;
   overflow: hidden;
   box-shadow: var(--lp-shadow-xl);
@@ -2749,7 +2749,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
   justify-content: space-between;
   gap: 10px;
   padding: 10px 16px;
-  background: #0a0a0a;
+  background: #18181b;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -2777,7 +2777,7 @@ redis-cache     <span class="t-green">Up 18 days (healthy)</span>     127.0.0.1:
 
 .lp-dtab.active {
   background: #ededed;
-  color: #0a0a0a;
+  color: #141417;
   font-weight: 600;
 }
 

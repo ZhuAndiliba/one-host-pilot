@@ -581,7 +581,7 @@ function handleRefresh() {
               :class="
                 isLooseleaf
                   ? 'rounded-md border border-border/70 bg-muted/35'
-                  : 'bg-[var(--ds-background-200)]'
+                  : 'bg-[var(--ds-surface-tile)]'
               "
             >
               <MetricReading
@@ -603,7 +603,7 @@ function handleRefresh() {
               :class="
                 isLooseleaf
                   ? 'rounded-md border border-border/70 bg-muted/35'
-                  : 'bg-[var(--ds-background-200)]'
+                  : 'bg-[var(--ds-surface-tile)]'
               "
             >
               <MetricReading
@@ -623,7 +623,7 @@ function handleRefresh() {
               :class="
                 isLooseleaf
                   ? 'rounded-md border border-border/70 bg-muted/35'
-                  : 'bg-[var(--ds-background-200)]'
+                  : 'bg-[var(--ds-surface-tile)]'
               "
             >
               <MetricReading
@@ -645,7 +645,7 @@ function handleRefresh() {
               :class="
                 isLooseleaf
                   ? 'rounded-md border border-border/70 bg-muted/35'
-                  : 'bg-[var(--ds-background-200)]'
+                  : 'bg-[var(--ds-surface-tile)]'
               "
             >
               <div class="flex items-center justify-between gap-1">

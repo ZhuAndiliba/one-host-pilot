@@ -158,10 +158,10 @@ function initXterm() {
       "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
     allowProposedApi: false,
     theme: {
-      background: '#0a0a0a',
+      background: '#131316',
       foreground: '#ededed',
       cursor: '#52a8ff',
-      cursorAccent: '#0a0a0a',
+      cursorAccent: '#131316',
       selectionBackground: 'rgba(82, 168, 255, 0.28)',
       black: '#484f58',
       red: '#ff7b72',
@@ -378,7 +378,7 @@ onBeforeUnmount(() => {
         <!-- Minimized sleek floating pill -->
         <div
           v-if="isMinimized"
-          class="flex cursor-grab items-center gap-2 rounded-full border border-white/12 bg-[#0a0a0a]/95 px-3 py-1.5 text-xs text-[#ededed] shadow-[var(--ds-shadow-modal)] backdrop-blur-md active:cursor-grabbing"
+          class="flex cursor-grab items-center gap-2 rounded-full border border-white/10 bg-[#131316]/95 px-3 py-1.5 text-xs text-[#ededed] shadow-[var(--ds-shadow-modal)] backdrop-blur-md active:cursor-grabbing"
           @pointerdown="startDrag"
         >
           <span
@@ -425,11 +425,11 @@ onBeforeUnmount(() => {
         <!-- Expanded Draggable & Resizable Live Terminal Window -->
         <div
           v-else
-          class="flex h-full w-full flex-col overflow-hidden rounded-xl border border-white/12 bg-[#0a0a0a] text-[#ededed] shadow-[var(--ds-shadow-modal)]"
+          class="flex h-full w-full flex-col overflow-hidden rounded-xl border border-white/10 bg-[#131316] text-[#ededed] shadow-[var(--ds-shadow-modal)]"
         >
           <!-- Draggable Header Bar -->
           <div
-            class="flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-white/12 bg-[#141414] px-2.5 py-1.5 active:cursor-grabbing"
+            class="flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-white/10 bg-[#1b1b1f] px-2.5 py-1.5 active:cursor-grabbing"
             @pointerdown="startDrag"
           >
             <div class="flex min-w-0 items-center gap-2">
@@ -465,7 +465,7 @@ onBeforeUnmount(() => {
                 :class="
                   pipMode === 'auto'
                     ? 'border-[#52a8ff]/40 bg-[#52a8ff]/15 text-[#52a8ff] hover:bg-[#52a8ff]/25'
-                    : 'border-white/12 bg-white/6 text-[#a1a1a1] hover:text-[#ededed]'
+                    : 'border-white/10 bg-white/6 text-[#a1a1a1] hover:text-[#ededed]'
                 "
                 :title="
                   pipMode === 'auto'
@@ -541,14 +541,14 @@ onBeforeUnmount(() => {
           <!-- Active command sub-bar -->
           <div
             v-if="activeCommand"
-            class="flex shrink-0 items-center gap-1.5 border-b border-white/12 bg-[#0a0a0a] px-3 py-1 font-mono-num text-[11px] text-[#52a8ff]"
+            class="flex shrink-0 items-center gap-1.5 border-b border-white/10 bg-[#131316] px-3 py-1 font-mono-num text-[11px] text-[#52a8ff]"
           >
             <span class="shrink-0 text-[#666666]">$</span>
             <span class="truncate">{{ activeCommand }}</span>
           </div>
 
           <!-- Read-only xterm.js viewport -->
-          <div class="relative min-h-0 flex-1 bg-[#0a0a0a] p-1.5 select-text">
+          <div class="relative min-h-0 flex-1 bg-[#131316] p-1.5 select-text">
             <div ref="terminalHostRef" class="h-full w-full overflow-hidden" />
 
             <!-- Bottom-right resize grip -->

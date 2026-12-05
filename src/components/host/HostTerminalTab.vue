@@ -315,10 +315,10 @@ function initTerminalInstance() {
       "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
     allowProposedApi: false,
     theme: {
-      background: '#0a0a0a',
+      background: '#131316',
       foreground: '#ededed',
       cursor: '#52a8ff',
-      cursorAccent: '#0a0a0a',
+      cursorAccent: '#131316',
       selectionBackground: 'rgba(82, 168, 255, 0.28)',
       black: '#484f58',
       red: '#ff7b72',
@@ -1030,7 +1030,7 @@ onBeforeUnmount(() => {
 
       <!-- Dark Terminal Canvas Wrapper -->
       <div
-        class="relative w-full bg-[#0a0a0a]"
+        class="relative w-full bg-[#131316]"
         :class="
           isFullscreen
             ? 'h-[calc(100vh-4.75rem)] min-h-[360px]'
@@ -1046,10 +1046,10 @@ onBeforeUnmount(() => {
         <!-- Pre-connect Ready / Blocked Overlay (hidden once user initiates a session) -->
         <div
           v-if="!hasEverConnected"
-          class="absolute inset-0 z-10 flex items-center justify-center bg-[#0a0a0a]/88 p-4 backdrop-blur-[1px]"
+          class="absolute inset-0 z-10 flex items-center justify-center bg-[#131316]/88 p-4 backdrop-blur-[1px]"
         >
-          <div class="w-full max-w-md space-y-3 rounded-xl border border-white/12 bg-[#141414] p-5 text-center text-[#ededed] shadow-[var(--ds-shadow-modal)]">
-            <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-white/12 bg-[#0a0a0a] text-[#52a8ff]">
+          <div class="w-full max-w-md space-y-3 rounded-xl border border-white/10 bg-[#1b1b1f] p-5 text-center text-[#ededed] shadow-[var(--ds-shadow-modal)]">
+            <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-white/10 bg-[#131316] text-[#52a8ff]">
               <RefreshCw v-if="loadingPreflight" class="h-5 w-5 animate-spin" />
               <TerminalIcon v-else class="h-5 w-5" />
             </div>

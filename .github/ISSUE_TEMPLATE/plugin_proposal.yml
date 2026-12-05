@@ -1,0 +1,61 @@
+name: 社区插件提案
+description: 提议或认领新的仓库内自注册插件（如 1Panel、PM2、Caddy、告警通道、DNS 提供商等）
+title: "[Plugin]: "
+labels: ["plugin", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交插件提案前建议先阅读 [插件开发与社区贡献指南](https://github.com/ZhuAndiliba/one-host-pilot/blob/main/CONTRIBUTING_PLUGIN.md)。
+        所有插件均需遵守 **不突破 `ohp-probe` 非 root 零端口只读边界** 与 **插件停用四条铁律**（隐藏入口、`403 plugin_disabled`、绝不删数据、绝不停宿主机服务）。
+
+  - type: input
+    id: plugin_id
+    attributes:
+      label: 建议插件 ID 与名称
+      description: ID 需使用小写短横线格式（kebab-case），前后端保持一致
+      placeholder: 例如：pm2 / PM2 进程管理
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 配置作用域
+      options:
+        - host（按主机独立配置）
+        - global（全局配置）
+        - none（无额外配置）
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: extensions
+    attributes:
+      label: 预计使用的扩展点
+      options:
+        - label: 单机详情页签（hostTab）
+        - label: 主机设置配置卡片（hostSettingsSection）
+        - label: 服务总览运行时提供方（runtimeProviders / RuntimeProvider）
+        - label: 通用加密配置表（plugin_settings，AES-256-GCM）
+        - label: 独立后端管理员鉴权路由（mountRegisteredPlugins）
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 插件目标与核心功能
+      description: 说明该插件解决什么场景、需要哪些读写能力以及如何保证只读/确认闸门安全
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: compliance
+    attributes:
+      label: 架构与安全确认
+      options:
+        - label: 确认不向 `:19114` 探针端口暴露管理路由，不给 `ohp-probe` 增加远程命令执行能力
+          required: true
+        - label: 确认遵守停用四条铁律（优雅降级、`403 plugin_disabled`、不删数据、不停宿主机服务）
+          required: true
+        - label: 我计划按 `CONTRIBUTING_PLUGIN.md` 提交实现 PR
+          required: false

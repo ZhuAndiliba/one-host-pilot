@@ -1,0 +1,84 @@
+name: Bug 反馈
+description: 反馈面板交互、后端接口、只读探针、Web SSH、Claude AI 或 Docker 部署中的缺陷
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！为了更快定位，请如实填写复现步骤与环境信息。
+        **安全提醒**：贴日志、配置或截图前，请务必脱敏删除 `OHP_ADMIN_KEY`、`OHP_SECRET_KEY`、`POSTGRES_PASSWORD`、SSH 私钥、API Key、域名商凭据及敏感公网地址。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块
+      options:
+        - 前端控制台 (ohp-web / src)
+        - Go 控制面后端 (ohp-api / backend)
+        - 只读探针 (ohp-probe)
+        - Claude AI 运维中枢 (ohp-claude / MCP)
+        - Web SSH 终端
+        - 域名与 DNS 资产 (domains)
+        - 插件系统与配置
+        - Docker Compose / 部署脚本
+        - 官网文档站与 Demo (site)
+    validations:
+      required: true
+
+  - type: input
+    id: deployment
+    attributes:
+      label: 部署方式与版本
+      description: 说明使用 GHCR 镜像、本地源码构建还是源码直跑，以及 commit SHA 或镜像 tag
+      placeholder: 例如：Docker Compose (ghcr.io latest) / commit c46132a
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 主控与被管机 OS/架构；若为前端问题请补充浏览器与主题（Geist 日/夜 或 纸墨手绘）
+      placeholder: 例如：Ubuntu 24.04 amd64、Debian 12 arm64、Chrome 132（Geist 深色）
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 问题描述与复现步骤
+      description: 清晰列出触发问题的最小步骤
+      placeholder: |
+        1. 打开「...」页面
+        2. 点击「...」
+        3. 观察到异常现象...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期行为与实际行为
+      placeholder: |
+        - 预期行为：...
+        - 实际行为：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志、接口返回或截图
+      description: 可直接粘贴 `docker compose logs --tail=80 ohp-api`、浏览器控制台报错或拖入截图（请先脱敏）
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前自检
+      options:
+        - label: 我已检索现有 Issue 与排错文档，确认并非重复问题
+          required: true
+        - label: 我已确认提交内容中不包含任何真实密钥、私钥或敏感凭据
+          required: true

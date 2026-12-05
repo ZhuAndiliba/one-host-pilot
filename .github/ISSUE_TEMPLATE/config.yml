@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 官方文档与排错指南
+    url: https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html
+    about: 部署、反向代理、探针断联与 Claude AI 常见问题排查
+  - name: 在线互动 Demo
+    url: https://zhuandiliba.github.io/one-host-pilot/demo/
+    about: 免部署体验面板交互，复现前端界面或主题问题前可先对照
+  - name: 社区插件开发指南
+    url: https://github.com/ZhuAndiliba/one-host-pilot/blob/main/CONTRIBUTING_PLUGIN.md
+    about: 了解前后端自注册微内核插件扩展点与安全边界

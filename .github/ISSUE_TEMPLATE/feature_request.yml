@@ -1,0 +1,55 @@
+name: 功能建议与优化
+description: 提出新能力、交互体验改进、设计细节或文档补充建议
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进建议！OH Pilot 坚持「高密度与低噪声并存、只读默认安全、事实与推断分离（缺测 ≠ 0%、旧样本 ≠ 新采样、断联 ≠ 恢复）」原则，描述清楚真实运维场景有助于我们快速评估。
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 建议分类
+      options:
+        - 核心运维与巡检体验
+        - UI 视觉与交互（Geist / 纸墨主题）
+        - 服务拓扑与域名资产
+        - Claude AI 运维中枢 / MCP
+        - 安全模型、审计与权限
+        - Docker 部署与安装脚本
+        - 官网与使用指南文档
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 你在多机运维中遇到了什么具体问题？目前有哪些不便？
+      placeholder: 例如：当同时管理 10+ 台节点时，希望按标签快速筛选...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案与行为边界
+      description: 描述你期望的交互、接口或配置方式，以及在异常/断联/停用状态下的表现
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案或参考案例（可选）
+      description: 如有现行变通做法、其他工具参考或草图截图，可在此补充
+
+  - type: checkboxes
+    id: pr_willing
+    attributes:
+      label: 参与意愿
+      options:
+        - label: 方向确认后，我愿意为此需求提交 Pull Request
+          required: false

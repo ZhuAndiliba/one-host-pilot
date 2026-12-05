@@ -46,8 +46,8 @@
   --lp-btn-primary-fg: #ffffff;
   --lp-grid-line: rgba(0, 0, 0, 0.055);
   --lp-crosshair: rgba(0, 0, 0, 0.24);
-  --lp-window-bg: #0a0a0a;
-  --lp-window-bar: #000000;
+  --lp-window-bg: #141417;
+  --lp-window-bar: #18181b;
   --lp-window-border: rgba(0, 0, 0, 0.16);
   --lp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
   --lp-shadow-xl: 0 24px 56px -20px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.08);
@@ -80,68 +80,68 @@
   --vp-c-brand-3: #0070f3;
   --vp-c-brand-soft: rgba(82, 168, 255, 0.12);
 
-  /* Vercel Geist Dark Surfaces & Neutrals */
-  --vp-c-bg: #000000;
-  --vp-c-bg-alt: #0a0a0a;
-  --vp-c-bg-soft: #141414;
-  --vp-c-bg-elv: #0a0a0a;
-  --vp-c-text-1: #ededed;
-  --vp-c-text-2: #a1a1a1;
-  --vp-c-text-3: #737373;
-  --vp-c-divider: rgba(255, 255, 255, 0.12);
-  --vp-c-gutter: rgba(255, 255, 255, 0.12);
-  --vp-c-border: rgba(255, 255, 255, 0.14);
+  /* Vercel Geist Soft Charcoal Surfaces & Neutrals (Dark) */
+  --vp-c-bg: #111113;
+  --vp-c-bg-alt: #18181b;
+  --vp-c-bg-soft: #202024;
+  --vp-c-bg-elv: #18181b;
+  --vp-c-text-1: #e6e6e8;
+  --vp-c-text-2: #9e9ea7;
+  --vp-c-text-3: #7c7c85;
+  --vp-c-divider: rgba(255, 255, 255, 0.1);
+  --vp-c-gutter: rgba(255, 255, 255, 0.1);
+  --vp-c-border: rgba(255, 255, 255, 0.1);
 
-  --vp-code-block-bg: #0a0a0a;
-  --vp-code-tab-bg: #0a0a0a;
-  --vp-code-tab-divider: rgba(255, 255, 255, 0.12);
-  --vp-code-copy-code-bg: #141414;
-  --vp-code-copy-code-hover-bg: #1f1f1f;
-  --vp-code-copy-code-border-color: rgba(255, 255, 255, 0.12);
+  --vp-code-block-bg: #151518;
+  --vp-code-tab-bg: #18181b;
+  --vp-code-tab-divider: rgba(255, 255, 255, 0.1);
+  --vp-code-copy-code-bg: #202024;
+  --vp-code-copy-code-hover-bg: #27272b;
+  --vp-code-copy-code-border-color: rgba(255, 255, 255, 0.1);
 
-  /* Landing Page Semantic Tokens (Geist Dark) */
-  --lp-bg: #000000;
-  --lp-bg-alt: #0a0a0a;
-  --lp-surface: #0a0a0a;
-  --lp-surface-hover: #111111;
-  --lp-surface-2: #141414;
-  --lp-border: rgba(255, 255, 255, 0.12);
-  --lp-border-strong: rgba(255, 255, 255, 0.26);
-  --lp-text: #ededed;
-  --lp-muted: #a1a1a1;
-  --lp-dim: #737373;
-  --lp-accent: #52a8ff;
-  --lp-accent-fg: #ededed;
-  --lp-btn-primary-bg: #ededed;
-  --lp-btn-primary-hover: #ffffff;
-  --lp-btn-primary-fg: #0a0a0a;
-  --lp-grid-line: rgba(255, 255, 255, 0.06);
-  --lp-crosshair: rgba(255, 255, 255, 0.28);
-  --lp-window-bg: #0a0a0a;
-  --lp-window-bar: #000000;
-  --lp-window-border: rgba(255, 255, 255, 0.14);
-  --lp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
-  --lp-shadow-xl: 0 28px 72px -24px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  /* Landing Page Semantic Tokens (Geist Dark Soft Charcoal) */
+  --lp-bg: #111113;
+  --lp-bg-alt: #151518;
+  --lp-surface: #18181b;
+  --lp-surface-hover: #202024;
+  --lp-surface-2: #202024;
+  --lp-border: rgba(255, 255, 255, 0.1);
+  --lp-border-strong: rgba(255, 255, 255, 0.22);
+  --lp-text: #e6e6e8;
+  --lp-muted: #9e9ea7;
+  --lp-dim: #7c7c85;
+  --lp-accent: #5eaeff;
+  --lp-accent-fg: #e6e6e8;
+  --lp-btn-primary-bg: #e4e4e7;
+  --lp-btn-primary-hover: #f4f4f5;
+  --lp-btn-primary-fg: #141417;
+  --lp-grid-line: rgba(255, 255, 255, 0.055);
+  --lp-crosshair: rgba(255, 255, 255, 0.24);
+  --lp-window-bg: #141417;
+  --lp-window-bar: #18181b;
+  --lp-window-border: rgba(255, 255, 255, 0.1);
+  --lp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --lp-shadow-xl: 0 24px 64px -20px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.1);
 
-  /* Geist Semantic Badges (Dark) */
-  --lp-badge-green-bg: rgba(70, 167, 88, 0.14);
-  --lp-badge-green-fg: #62c073;
-  --lp-badge-green-border: rgba(98, 192, 115, 0.28);
-  --lp-badge-blue-bg: rgba(82, 168, 255, 0.14);
-  --lp-badge-blue-fg: #52a8ff;
-  --lp-badge-blue-border: rgba(82, 168, 255, 0.28);
-  --lp-badge-amber-bg: rgba(255, 178, 36, 0.14);
-  --lp-badge-amber-fg: #ffb224;
-  --lp-badge-amber-border: rgba(255, 178, 36, 0.28);
-  --lp-badge-red-bg: rgba(255, 97, 102, 0.14);
-  --lp-badge-red-fg: #ff6166;
-  --lp-badge-red-border: rgba(255, 97, 102, 0.28);
-  --lp-badge-slate-bg: rgba(255, 255, 255, 0.07);
-  --lp-badge-slate-fg: #a1a1a1;
-  --lp-badge-slate-border: rgba(255, 255, 255, 0.12);
+  /* Geist Semantic Badges (Dark Soft Charcoal) */
+  --lp-badge-green-bg: rgba(69, 165, 87, 0.14);
+  --lp-badge-green-fg: #68c77a;
+  --lp-badge-green-border: rgba(104, 199, 122, 0.26);
+  --lp-badge-blue-bg: rgba(94, 174, 255, 0.14);
+  --lp-badge-blue-fg: #5eaeff;
+  --lp-badge-blue-border: rgba(94, 174, 255, 0.26);
+  --lp-badge-amber-bg: rgba(245, 185, 66, 0.13);
+  --lp-badge-amber-fg: #f5b942;
+  --lp-badge-amber-border: rgba(245, 185, 66, 0.26);
+  --lp-badge-red-bg: rgba(255, 107, 112, 0.14);
+  --lp-badge-red-fg: #ff6b70;
+  --lp-badge-red-border: rgba(255, 107, 112, 0.26);
+  --lp-badge-slate-bg: rgba(255, 255, 255, 0.06);
+  --lp-badge-slate-fg: #9e9ea7;
+  --lp-badge-slate-border: rgba(255, 255, 255, 0.1);
 
   /* Geist Double-Ring Focus */
-  --lp-focus-ring: 0 0 0 2px #000000, 0 0 0 4px #52a8ff;
+  --lp-focus-ring: 0 0 0 2px #18181b, 0 0 0 4px #5eaeff;
 }
 
 /* Base Font Rendering */
@@ -160,7 +160,7 @@ html {
 }
 
 .dark .VPNavBar {
-  background-color: rgba(0, 0, 0, 0.8) !important;
+  background-color: rgba(17, 17, 19, 0.82) !important;
 }
 
 .VPNavBar .content-body {
@@ -222,7 +222,7 @@ html {
 }
 
 .dark .VPLocalNav {
-  background-color: rgba(0, 0, 0, 0.85) !important;
+  background-color: rgba(17, 17, 19, 0.86) !important;
 }
 
 .VPDocAsideOutline .content {
@@ -365,7 +365,7 @@ html {
 }
 
 .dark .vp-doc div[class*='language-'] {
-  background-color: #0a0a0a;
+  background-color: #151518;
 }
 
 .vp-doc .vp-code-group .tabs {
