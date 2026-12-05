@@ -8,4 +8,4 @@ contact_links:
     about: 免部署体验面板交互，复现前端界面或主题问题前可先对照
   - name: 社区插件开发指南
     url: https://github.com/ZhuAndiliba/one-host-pilot/blob/main/CONTRIBUTING_PLUGIN.md
-    about: 了解前后端自注册微内核插件扩展点与安全边界
+    about: 查看前后端自注册插件的扩展点、加密存储与开发示例

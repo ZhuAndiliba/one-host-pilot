@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   title: 'OH Pilot',
   titleTemplate: ':title · OH Pilot',
-  description: '一台主控统管多台 Linux 服务器的微内核运维面板',
+  description: '轻量、自托管的 Linux 多机运维面板：实时监控、Web SSH、Docker Compose 编辑回滚、多账号 DNS 与多模型 AI 排障助手。',
   lang: 'zh-CN',
   appearance: 'dark',
   base: '/one-host-pilot/',
@@ -24,7 +24,7 @@ export default defineConfig({
       'meta',
       {
         property: 'og:description',
-        content: '一台主控统管多台 Linux 服务器的微内核运维面板：4 容器隔离、只读探针、Web SSH、多账号 DNS 与原生 Claude Code 运维中枢。',
+        content: '轻量、自托管的 Linux 多机运维面板，集多机监控、浏览器 Web SSH、Docker Compose 与 Nginx 管理、Cloudflare/阿里云 DNS 以及多模型 AI 运维助手于一体。',
       },
     ],
   ],
@@ -71,9 +71,9 @@ export default defineConfig({
           ],
         },
         {
-          text: 'Claude AI',
+          text: 'AI 助手',
           items: [
-            { text: '原生 Claude AI 运维中枢', link: '/guide/claude-ai' },
+            { text: 'Claude 与多模型 AI 运维助手', link: '/guide/claude-ai' },
           ],
         },
         {
@@ -134,7 +134,7 @@ export default defineConfig({
     externalLinkIcon: true,
 
     footer: {
-      message: 'One-Host Pilot (OH Pilot) · 一台主控统管多台 Linux 服务器的微内核运维面板',
+      message: 'One-Host Pilot (OH Pilot) · 轻量、自托管的 Linux 多机运维面板',
       copyright: '仅限个人学习与非商业自用 · 禁止商用 · ZhuAndiliba/one-host-pilot',
     },
   },

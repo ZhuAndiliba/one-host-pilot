@@ -8,9 +8,9 @@
 
 # OH Pilot · One-Host Pilot
 
-**一台主控统管多台 Linux 服务器的微内核运维面板。**
+**轻量、自托管的 Linux 多机运维面板——一台主控管好你所有的 VPS 与服务器。**
 
-4 容器物理隔离 · 非 root 零端口只读探针 · 浏览器交互式 Web SSH · 四层业务拓扑 · 多账号 Cloudflare/阿里云 DNS · 原生独立容器 Claude Code 运维中枢。
+在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、Nginx / systemd / UFW / 宝塔管理、多账号 Cloudflare 与阿里云 DNS 解析，以及支持审批确认的多模型 AI 运维助手。
 
 - **官方文档与官网**：[https://zhuandiliba.github.io/one-host-pilot/](https://zhuandiliba.github.io/one-host-pilot/)
 - **在线互动 Demo（免部署体验）**：[https://zhuandiliba.github.io/one-host-pilot/demo/](https://zhuandiliba.github.io/one-host-pilot/demo/)
@@ -19,41 +19,42 @@
 
 ---
 
-## 核心特性
+## 核心功能一览
 
-- **微内核 + 10 个内置可开关插件**
-  主机身份、探针鉴权、高危操作二次确认闸门、操作审计流水与原生 **Claude AI** 收敛于系统核心；`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`domains`、`looseleaf-theme` 均支持在线热开关——停用仅隐藏入口并返回 `403 plugin_disabled`，**绝不删数据、绝不停宿主机服务**。
-- **4 容器物理隔离 + 读写双链路分离**
-  - **只读采集**：被管机运行非 root `ohp-probe`（+ 可选只读 `ohp-docker-ro-proxy`），**零监听端口**、纯出站 15s 上报至主控 `:19114`（`:19114` 仅开放探针上报与安装分发，所有管理/AI/MCP 路由恒返回 `404`）。
-  - **受控写操作与 Web SSH**：所有主动操作与 `@xterm/xterm` 网页终端均经由 `ohp-api` 使用主控专用 Ed25519 SSH 密钥 + `known_hosts` TOFU 校验执行并写入只追加审计表。
-- **高密度巡检与全链路单机治理**
-  4 个一级导航（`服务器总览`、`服务总览`、`域名资产`、`插件与设置`）；首页异常胶囊点击直达目标挂载点/容器/服务并高亮；单机详情提供可折叠分组导航，覆盖去重真实磁盘、进程端口归属、Docker Compose 编辑回滚、systemd、Nginx、UFW、SSH 公钥、Web SSH 与按机宝塔桥接。
-- **四层业务拓扑与多账号域名资产**
-  按「项目 → 服务 → 部署实例 → 服务器」支持跨机、跨运行时混布，同名进程绝不盲目归并；支持同时托管多个 **Cloudflare** 与 **阿里云** DNS 账号、权威 NS 委托校验、在线解析记录编辑，以及「域名 ↔ 服务 ↔ Nginx」互跳闭环。
-- **原生 Claude AI 运维中枢（独立 `ohp-claude` 容器）**
-  - **双引擎 + 双协议**：官方 `@anthropic-ai/claude-code` 独立容器（支持原生 `--resume` 持久化与 `/compact` 上下文压缩，并内置零端口本地 Anthropic ↔ OpenAI 协议桥）+ Go 轻量直连 API（`direct-api`）；**原生同时支持 Anthropic（`/v1/messages`）与 OpenAI 兼容（`/v1/chat/completions`，GPT / DeepSeek / Gemini / Qwen / Ollama）**。
-  - **强隔离**：`ohp-claude` 零宿主机端口、非 root `uid=1000`、`CapDrop: ALL`，无 SSH 私钥/无 `docker.sock`/无 DB 与管理密钥，仅凭短生命周期 `X-OHP-Run-Token` 调用 `POST /api/v1/mcp`。
-  - **可控与透明**：Anthropic / OpenAI 兼容协议切换 + 自定义 Base URL + 实时拉取 `/v1/models`、5 档星光思考滑块（`off`/`low`/`medium`/`high`/`max`）、主机 4 档权限（`disabled`/`read_only`/`confirm_write`/`full_access`）+ 临时调试窗口 + 全局急停开关、实时悬浮终端直播（PiP）、Diff 审批流与标准外部 MCP 客户端接入。
-- **三条语义铁律**
-  1. **缺测 ≠ 0%**：采集缺失或无权限保持 `null`，界面显式显示「缺测」/ `—`。
-  2. **重复旧样本 ≠ 新采样**：`120s` 无实质变更标记 `stale`。
-  3. **断联 ≠ 故障恢复**：`180s` 失联转入 `disconnected`，冻结快照、保留历史异常并拦截全部写操作（`409`）+ 记入审计。
+- **多机实时监控与异常定位**
+  一屏查看所有 Linux 服务器的 CPU、内存、去重真实磁盘挂载、容器与服务状态。异常条目可直接点击跳转并高亮定位到对应磁盘、容器或服务；采集失败显式标为缺测，不会伪装成 `0%`。
+- **浏览器 Web SSH（`@xterm/xterm`）**
+  无需打开本地 SSH 工具，在任意主机详情页直接连接交互式网页终端。连接统一使用主控专用 Ed25519 SSH 密钥与 `known_hosts` 首次信任校验，会话记录可追溯。
+- **Docker Compose 在线编辑、Diff 预览与自动校验回滚**
+  按 Compose 项目归组展示容器，支持在线修改 `docker-compose.yml`：保存前可查看逐行 Diff，系统自动备份原文件并运行 `docker compose config` 语法校验，配置异常可一键回滚。
+- **单机日常治理工具箱**
+  覆盖进程与端口归属、`systemd` 服务启停与日志查看、Nginx 站点管理（重载前自动执行 `nginx -t` 校验）、UFW 防火墙规则、SSH 公钥基线，以及按主机独立配置的宝塔面板桥接。
+- **多账号 Cloudflare & 阿里云 DNS 管理**
+  同时绑定多个 Cloudflare 与阿里云账号，在线增删改 A/AAAA/CNAME/TXT 解析记录；自动识别 Cloudflare 小黄云 CDN 代理状态并提示源站 IP 暴露风险，支持一键切换代理、检查 SSL 证书到期时间，并从域名直接跳转到对应主机的 Nginx 站点。
+- **多模型 AI 运维助手（原生内置核心）**
+  - **多模型原生兼容**：同时支持 **Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、各类 API 中转站与本地 Ollama**，既可运行独立的官方 `@anthropic-ai/claude-code` 容器（支持 `--resume` 续聊、`/compact` 压缩上下文及内置协议桥），也可直接走轻量 API 直连模式。
+  - **19 个内置运维工具**：涵盖磁盘 Top 15 占用排查、悬空 Docker 镜像清理、日志查看、只读/受控 SSH 排查、Docker Compose Diff 审批、一键拉起 Web SSH 等高频动作。
+  - **透明且可控**：AI 执行命令实时投屏到右下角悬浮终端（PiP）；按主机独立设置 4 档权限（`disabled` / `read_only` / `confirm_write` / `full_access`），高危修改需你确认审批后才执行，并支持接入外部 MCP 客户端。
+- **10 个可开关内置插件 + 双外观主题**
+  除不可停用的原生内置核心 **Claude AI** 外，提供 **10 个可开关内置插件**（`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`domains`、`looseleaf-theme`），可在「插件与设置 → 插件中心」随时热开关；停用不用的模块仅隐藏入口，**不会删除历史数据，也不会影响服务器上的任何服务**。外观默认采用 **Vercel Geist** 风格（日间 + 柔炭灰夜间 `#111113`/`#18181b`），可按需开启 **Looseleaf** 纸墨手绘主题。
+- **被管机免开端口，安全边界清晰**
+  被管机只需运行非 root 的只读探针 `ohp-probe`，不开放任何入站监听端口，每 15 秒主动向主控 `:19114` 上报状态；所有主动变更统一经由主控 Ed25519 SSH 通道执行，并写入操作记录。
 
 ---
 
-## 快速安装（2 种方式）
+## 快速上手（含 `.env` 示例）
 
-### 方式一：Docker Compose 部署（推荐，免克隆源码）
+### 方式一：Docker Compose 部署（推荐，1–2 分钟启动）
 
 前提：主控 Linux 服务器（`amd64` / `arm64`）已安装 Docker Engine 与 Docker Compose v2。
 
-**一键引导脚本（最省心）：**
+**一键引导脚本：**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash
 ```
 
-脚本会自动下载 `deploy/docker/docker-compose.ghcr.yml`、以 `0600` 权限生成随机 `.env`（已有 `.env` 绝不覆盖），拉取 GHCR 预构建镜像并启动 4 容器；首次启动时 `ohp-api` 自动生成主控专用 Ed25519 SSH 密钥与 `known_hosts`（支持 `--dir`、`--port`、`--probe-url`、`--tag` 参数）。
+脚本会自动下载 `docker-compose.yml`、以 `0600` 权限生成随机 `.env`（已有 `.env` 不会覆盖），拉取 GHCR 预构建镜像并启动 4 个容器；首次启动时 `ohp-api` 会自动生成主控专用 Ed25519 SSH 密钥（支持 `--dir`、`--port`、`--probe-url`、`--tag` 参数）。
 
 **或手动 3 步使用 GHCR 镜像启动：**
 
@@ -61,25 +62,42 @@ curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/dep
 mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml -o docker-compose.yml
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env && chmod 600 .env
-# 编辑 .env 替换强随机 POSTGRES_PASSWORD / OHP_SECRET_KEY / OHP_ADMIN_KEY / OHP_CLAUDE_RUNNER_SECRET 后启动：
+# 编辑 .env 填入随机密钥与访问地址后启动：
 docker compose --env-file .env pull && docker compose --env-file .env up -d
 ```
 
-> 如需从仓库本地源码构建镜像，克隆后准备 `.env` 即可启动（同样兼容 `--env-file /etc/ohp/docker.env`）：
->
-> ```bash
-> git clone https://github.com/ZhuAndiliba/one-host-pilot.git && cd one-host-pilot
-> cp .env.docker.example .env && chmod 600 .env
-> # 编辑 .env 填入强随机密钥后：
-> docker compose --env-file .env up -d --build
-> ```
+**常用 `.env` 关键配置示例：**
+
+```dotenv
+# PostgreSQL 与数据库连接串（仅容器内网通信，不对外暴露 5432）
+POSTGRES_USER=ohp
+POSTGRES_DB=ohp
+POSTGRES_PASSWORD=replace_with_strong_random_db_password
+OHP_DATABASE_URL=postgres://ohp:replace_with_strong_random_db_password@ohp-postgres:5432/ohp?sslmode=disable
+
+# 静态加密密钥（openssl rand -hex 32）与面板登录密钥
+OHP_SECRET_KEY=replace_with_64_hex_chars_secret_key
+OHP_ADMIN_KEY=ohp_replace_with_strong_admin_key
+
+# 远端探针默认上报地址（改成你的主控公网 IP 或 HTTPS 域名）
+OHP_DEFAULT_PROBE_SERVER_URL=http://203.0.113.10:19114
+
+# 允许访问面板的浏览器来源（用公网 IP 或域名访问时务必加上！）
+OHP_CORS_ORIGINS=http://localhost:5173,http://203.0.113.10:5173,https://ops.example.com
+OHP_WEB_PORT=5173
+
+# ohp-api 与 ohp-claude 内部通信密钥（openssl rand -hex 32）
+OHP_CLAUDE_RUNNER_SECRET=replace_with_64_hex_chars_runner_secret
+```
+
+> 如需从仓库本地源码构建镜像：克隆仓库后复制 `.env.docker.example` 为 `.env`（`chmod 600 .env`）并修改密钥，执行 `docker compose --env-file .env up -d --build` 即可。
 
 ### 方式二：源码直接运行（本地开发 / 无容器）
 
 前置依赖：Go `1.24+`、Bun `1.1+`（或 Node.js `20+`）、PostgreSQL `16+`。
 
 ```bash
-# 1. 克隆仓库并准备 PostgreSQL 数据库与主控 SSH 密钥
+# 1. 克隆仓库并准备主控 SSH 密钥
 git clone https://github.com/ZhuAndiliba/one-host-pilot.git && cd one-host-pilot
 mkdir -p ~/.ohp/ssh && chmod 700 ~/.ohp/ssh
 ssh-keygen -t ed25519 -N "" -C "ohp-master" -f ~/.ohp/ssh/ohp_ed25519
@@ -91,6 +109,7 @@ export OHP_SECRET_KEY="$(openssl rand -hex 32)"
 export OHP_ADMIN_KEY="ohp_$(openssl rand -hex 16)"
 export OHP_LISTEN_ADDR="127.0.0.1:18090"
 export OHP_PROBE_LISTEN_ADDR="0.0.0.0:19114"
+export OHP_INSTALL_SCRIPT_PATH="$(pwd)/deploy/install-probe.sh"
 export OHP_MASTER_SSH_KEY_PATH="$HOME/.ohp/ssh/ohp_ed25519"
 export OHP_MASTER_SSH_PUBKEY_PATH="$HOME/.ohp/ssh/ohp_ed25519.pub"
 export OHP_MASTER_SSH_KNOWN_HOSTS="$HOME/.ohp/ssh/known_hosts"
@@ -100,18 +119,49 @@ cd backend && go run ./cmd/ohpd serve
 bun install && bun run dev
 ```
 
-启动后访问 `http://your-master-ip:5173`，输入 `OHP_ADMIN_KEY` 即可登录。详细配置（含可选本地 Claude Code CLI Runner、宿主机 `host.docker.internal` 接入与 HTTPS 反代）请查阅 [快速开始指南](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)。
+### 部署后第一步
+
+1. **登录面板**：浏览器打开 `http://你的主控IP:5173`（若通过公网 IP 或域名访问，先确认它已加入 `.env` 的 `OHP_CORS_ORIGINS`），输入 `OHP_ADMIN_KEY` 登录。
+2. **接入第一台服务器**：在 **「插件与设置」** 顶栏（或 **「添加主机」** 向导内）点击 **「复制主控 SSH 公钥」** 追加到目标机器的 `~/.ssh/authorized_keys`；接着在 **「服务器总览」** 添加主机，测通 SSH 后即可一键远程安装探针，或复制面板生成的一行探针安装命令在目标机器执行（宿主机本身可用 `host.docker.internal` 接入）。
+
+详细配置与 HTTPS 反代示例请查看 [快速开始指南](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)。
 
 ---
 
-## 4 容器架构一览
+## 实用场景示例
 
-| 容器 | 镜像 | 宿主机端口 | 持久化卷 | 职责与安全边界 |
+### 1. 接入新 VPS 并随时用浏览器 Web SSH 维护
+
+新增主机并跑完探针脚本后，主机卡片会在十几秒内亮起并展示 CPU、内存、真实磁盘和 Docker 状态。点进主机详情的 **Web SSH**，即可直接在浏览器里运行 `docker ps`、`df -h`、`nginx -t` 等日常命令，换电脑或用平板也能随时排查线上问题。
+
+### 2. 让 AI 排查磁盘爆满或容器异常退出
+
+在右侧打开 AI 助手，直接用自然语言提问即可：
+
+> 「帮我看看 `sg-app-01` 为什么 `/data` 占用超过 85%，列出最大的目录和可清理的悬空 Docker 镜像，确认后再清理。」
+
+> 「`billing-worker` 容器刚才退出了，帮我查一下退出原因和最近 50 行日志，没问题的话给个重启审批。」
+
+AI 调用工具执行的只读命令会实时显示在右下角悬浮终端（PiP）；当主机策略为 `confirm_write` 时，所有清理、重启或修改 Compose 的操作都会生成审批卡片，等你确认后才会执行。
+
+### 3. 配置 DeepSeek、API 中转站或本地 Ollama
+
+进入 **「插件与设置 → 系统设置」** 的 AI 配置区：
+
+- **使用 Claude 官方或 Anthropic 协议中转站**：协议选 `Anthropic`，填入 Base URL 与 API Key，点击拉取 `/v1/models` 选择模型。
+- **使用 DeepSeek / OpenAI / Qwen / OpenAI 兼容中转站**：协议选 `OpenAI 兼容`，例如 DeepSeek 填入 `https://api.deepseek.com/v1` 和 Key 即可直接调用。
+- **使用本地 Ollama**：协议选 `OpenAI 兼容`，Base URL 填 `http://host.docker.internal:11434/v1`（API Key 填任意占位字符如 `ollama`），即可拉取本机模型离线辅助排障。
+
+---
+
+## 4 容器部署结构
+
+| 容器 | 镜像 | 宿主机端口 | 持久化卷 | 职责 |
 | :--- | :--- | :--- | :--- | :--- |
-| `ohp-postgres` | `postgres:18-alpine` | **无**（仅 `ohp-net:5432`） | `ohp-pgdata` | 状态、加密凭据与只追加审计数据库 |
-| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`<br>`0.0.0.0:19114` | `ohp-ssh` | Go 控制面（`OHP_LOCAL_HOST_ID=none`），`:19114` 仅开放探针上报与 `amd64`/`arm64` 安装分发 |
-| `ohp-web` | `ghcr.io/zhuandiliba/one-host-pilot-web:latest` | `${OHP_WEB_PORT:-5173}:80` | 无（只读根文件系统） | Nginx 静态前端 + `/api` 反代（含 WebSocket 与 SSE 零缓冲代理） |
-| `ohp-claude` | `ghcr.io/zhuandiliba/one-host-pilot-claude:latest` | **无**（仅 `ohp-net:18095`） | `ohp-claude-data` | 官方 `@anthropic-ai/claude-code` 非 root 隔离容器，无 SSH 密钥/DB 密钥 |
+| `ohp-postgres` | `postgres:18-alpine` | **无**（仅 `ohp-net:5432`） | `ohp-pgdata` | 存储主机状态、AES-256-GCM 加密凭据与操作记录 |
+| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`<br>`0.0.0.0:19114` | `ohp-ssh` | Go 控制面服务；`:19114` 仅开放探针上报与安装脚本分发 |
+| `ohp-web` | `ghcr.io/zhuandiliba/one-host-pilot-web:latest` | `${OHP_WEB_PORT:-5173}:80` | 无（只读根文件系统） | Nginx 静态前端与 `/api` 反代（支持 WebSocket 与 SSE） |
+| `ohp-claude` | `ghcr.io/zhuandiliba/one-host-pilot-claude:latest` | **无**（仅 `ohp-net:18095`） | `ohp-claude-data` | 独立非 root `@anthropic-ai/claude-code` 运行容器，无 SSH/DB 密钥 |
 
 ---
 
@@ -130,7 +180,7 @@ cd site && bun install && bun run dev
 
 ---
 
-## 文档索引
+## 文档与贡献指南
 
 - [项目概览与架构](https://zhuandiliba.github.io/one-host-pilot/guide/introduction.html)
 - [快速开始](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)
@@ -138,8 +188,9 @@ cd site && bun install && bun run dev
 - [接入宿主机与远端节点](https://zhuandiliba.github.io/one-host-pilot/guide/onboarding-hosts.html)
 - [单机日常运维与插件](https://zhuandiliba.github.io/one-host-pilot/guide/host-operations.html)
 - [服务拓扑与域名资产](https://zhuandiliba.github.io/one-host-pilot/guide/services-and-domains.html)
-- [原生 Claude AI 运维中枢](https://zhuandiliba.github.io/one-host-pilot/guide/claude-ai.html)
+- [Claude 与多模型 AI 运维助手](https://zhuandiliba.github.io/one-host-pilot/guide/claude-ai.html)
 - [安全模型、备份与排错](https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html)
+- 参与贡献：[贡献指南 (CONTRIBUTING.md)](./CONTRIBUTING.md) · [插件开发指南 (CONTRIBUTING_PLUGIN.md)](./CONTRIBUTING_PLUGIN.md)
 
 ---
 

@@ -1,115 +1,162 @@
-# 原生 Claude AI 运维中枢
+# 内置 AI 运维助手（Claude & 多模型兼容）
 
-Claude AI 是 OH Pilot 的**原生系统核心能力**（位于 `插件与设置` 顶部独立卡片，不可通过插件开关关闭），让你可以在不牺牲最小权限与审计边界的前提下，用自然语言完成多主机巡检、根因定位、受控修复与配置变更。
+在 OH Pilot 的 **10 个可开关内置插件 + 1 个原生内置核心（Claude AI）** 中，内置 AI 运维助手属于平台原生核心能力，入口在 **`插件与设置 → 系统设置`**（以及任意页面右上角的全局 AI 抽屉），不可被插件开关误关闭。
+
+它不仅支持 Anthropic 官方 Claude，也完整兼容 OpenAI、DeepSeek、Gemini、通义千问 Qwen 以及宿主机本地 Ollama；所有巡检与修改都运行在按主机划分的权限边界内，改配置前先给红绿 Diff 等你拍板。
 
 ---
 
-## 架构与隔离原理
+## 隔离架构与双运行引擎
 
-OH Pilot 采用**双引擎**设计，默认推荐运行独立的官方 Claude Code 容器 **`ohp-claude`**：
+默认部署会拉起独立的 `ohp-claude` 容器运行官方 Claude Code CLI，与控制面关键凭据彻底隔离：
 
 ```text
-浏览器 (SSE + PiP 直播终端)
+浏览器（SSE 实时对话 + 右下角悬浮直播终端）
    │
    ▼
-ohp-api (持有 SSH 密钥 / DB / 主机权限策略 / 审计)
-   │  1. 通过 OHP_CLAUDE_RUNNER_SECRET 发起本轮运行
-   │  2. 签发一次性短生命周期 X-OHP-Run-Token（仅限 POST /api/v1/mcp）
+ohp-api（持有 SSH 密钥 / 数据库 / 主机权限策略 / 审计日志）
+   │  1. 通过内部共享密钥 OHP_CLAUDE_RUNNER_SECRET 发起本轮运行
+   │  2. 签发一次性短令牌 X-OHP-Run-Token（仅限回调 POST /api/v1/mcp，结束即吊销）
    ▼
-ohp-claude (node:22-slim + 官方 @anthropic-ai/claude-code)
-   │  · 0 宿主机端口（仅内部 ohp-net:18095）
-   │  · 非 root uid=1000 · CapDrop: ALL · 无 SSH 私钥 · 无 docker.sock · 无 DB/管理密钥
-   │  · 仅通过 X-OHP-Run-Token 回调 ohp-api MCP 工具，实时回传流式输出与 Diff 审批
+ohp-claude（node:22-slim + 官方 @anthropic-ai/claude-code）
+   │  · 零宿主机端口（仅内网 ohp-net:18095）
+   │  · 非 root 运行 · 无 SSH 私钥 · 无 docker.sock · 无数据库与管理密钥
    ▼
-ohp-api 经四档权限闸门 + 内核硬护栏执行并返回结果
+ohp-api 经过主机权限校验与底层安全检查后执行，并实时回传输出与审批卡片
 ```
 
-### 双引擎对比
+### 双运行引擎怎么选
 
-在 **插件与设置 → Claude AI 配置** 顶部的「运行引擎」卡片中可一键热切换：
+打开 **`插件与设置 → 系统设置`**，在 **系统核心组件** 中点击 Claude AI 卡片右侧的 **配置**，顶部可以随时热切换两种引擎：
 
-| 特性 | Claude Code 容器（`claude-code`，推荐） | 轻量直连 API（`direct-api`） |
+| 对比项 | Claude Code 容器（`claude-code`，推荐） | 轻量直连 API（`direct-api`） |
 | :--- | :--- | :--- |
-| **底层实现** | 独立 `ohp-claude` 容器内运行官方 `@anthropic-ai/claude-code` CLI（内置零端口本地 OpenAI 协议桥） | `ohp-api` 使用 Go 标准库直连 Anthropic `/v1/messages` 或 OpenAI 兼容 `/v1/chat/completions` 接口 |
-| **接口协议支持** | 同时支持 **Anthropic** 与 **OpenAI 兼容**（GPT / DeepSeek / Gemini / Qwen / Ollama），OpenAI 协议自动走容器内回环桥，全部 MCP 工具与审批流 100% 保留 | 同时支持 **Anthropic** 与 **OpenAI 兼容**（含流式 `tool_calls` 与 `reasoning_content` 思考过程透传） |
-| **原生 `--resume` 持久化** | 支持（会话状态持久存于 `ohp-claude-data` 卷，多轮追问无需重复拉上下文） | 按历史消息列表重放 |
-| **原生 `/compact` 上下文压缩** | 支持（聊天栏实时显示 `<N> ctx`，点击 **压缩** 一键瘦身并反馈压缩前后 Token 数） | — |
-| **实时直播终端 PiP & Diff 审批** | 完整支持（通过绑定活跃运行态的 `X-OHP-Run-Token` 实时推送） | 完整支持 |
-| **适用场景** | 日常主力排障、长会话深度运维 | 极低内存环境或仅需轻量 API 直连时 |
+| **工作方式** | 在 `ohp-claude` 容器内运行官方 Claude Code CLI，内置容器内零端口本地协议桥 | `ohp-api` 直接调用 Anthropic `/v1/messages` 或 OpenAI 兼容 `/v1/chat/completions` |
+| **多模型支持** | 同时支持 **Anthropic** 与 **OpenAI 兼容**；切 OpenAI 协议时自动走容器内回环桥，全部 19 项工具、实时终端与 Diff 审批完整保留 | 同时支持 **Anthropic** 与 **OpenAI 兼容**（含流式工具调用与推理过程展示） |
+| **长会话体验** | 支持原生会话续聊（`--resume`，数据持久化在 `ohp-claude-data` 卷）和一键上下文压缩（`/compact`） | 按历史消息列表重放 |
+| **内存占用** | 建议主控宿主机 2 GB+ 内存 | 极低，适合 1 GB 小内存主机（可停掉 `ohp-claude` 容器） |
 
 ---
 
-## 接口协议、模型与 5 档星光思考
+## 模型服务商配置速查表
 
-点击 **插件与设置 → 配置 Claude AI** 打开滑出设置面板：
+进入 **`插件与设置 → 系统设置 → Claude AI → 配置`**，按你使用的接口对照下表填写即可：
 
-1. **接口协议（Anthropic / OpenAI 兼容）、Base URL 与鉴权模式**
-   - **`Anthropic`（`/v1/messages`）**：默认支持官方 `https://api.anthropic.com` 以及各类 Anthropic 格式中转站（如 `https://relay.example.com`），默认鉴权头为 `x-api-key`（也可按需切为 `Bearer`）。
-   - **`OpenAI 兼容`（`/v1/chat/completions`）**：支持 OpenAI、DeepSeek、Gemini、Qwen、Ollama 及各类聚合中转网关（切换时自动将默认鉴权头调整为 `Bearer`，默认占位地址切换为 `https://api.openai.com/v1`）。
-     - 在 **Claude Code 容器** 模式下，`ohp-claude` 会自动激活容器内零宿主机端口的本地 Anthropic ↔ OpenAI 协议桥，让 OpenAI 兼容模型同样原生享受 MCP 工具调用、实时直播终端、Diff 写前审批、会话 `--resume` 与 `/compact` 压缩。
-     - 在 **轻量直连 API** 模式下，`ohp-api` 原生以 Go 标准库直连 `/v1/chat/completions` 并流式解析 `tool_calls` 与 `reasoning_content` 推理内容。
-   - API Key 使用 `OHP_SECRET_KEY` 经 AES-256-GCM 加密存储，界面永不回显明文。
-2. **实时拉取 `/v1/models` 与连通测试**
-   - 填写 Base URL 与 API Key 后，点击 **拉取模型列表** 即可实时请求上游 `/v1/models`，支持搜索过滤并一键加入常用模型快捷选项。
-   - 点击 **测试连通性** 可即刻验证鉴权、模型可用性与首包延迟（ms）。
-3. **5 档星光思考滑块（Thinking Effort）**
-   在全局配置或聊天抽屉中可随时调节推理深度，并控制是否在回复中折叠/展示思考过程：
+| 服务商 / 场景 | 接口协议 | Base URL | 鉴权请求头 | 推荐模型 ID 示例 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Anthropic 官方** | `Anthropic` | `https://api.anthropic.com` | `x-api-key` | 点击 **拉取模型** 选择最新 Claude Sonnet / Opus |
+| **Anthropic 中转站** | `Anthropic` | `https://relay.example.com`（按中转站说明，通常不含 `/v1/messages`） | `x-api-key` 或 `Bearer`（按中转站要求切换） | 点击 **拉取模型** 获取，或手动输入中转模型别名 |
+| **OpenAI 官方** | `OpenAI 兼容` | `https://api.openai.com/v1` | `Bearer` | `gpt-4.1`、`gpt-5`、`o4-mini` |
+| **DeepSeek** | `OpenAI 兼容` | `https://api.deepseek.com/v1` | `Bearer` | `deepseek-chat`、`deepseek-reasoner` |
+| **Google Gemini** | `OpenAI 兼容` | `https://generativelanguage.googleapis.com/v1beta/openai` | `Bearer` | `gemini-2.5-pro`、`gemini-2.5-flash` |
+| **通义千问 Qwen（百炼）** | `OpenAI 兼容` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `Bearer` | `qwen-max`、`qwen-plus`、`qwen3-coder-plus` |
+| **宿主机本地 Ollama** | `OpenAI 兼容` | `http://host.docker.internal:11434/v1` | `Bearer`（API Key 填 `ollama` 等任意非空值） | `qwen2.5:14b`、`llama3.3` 等支持工具调用的本地模型 |
 
-   | 档位 | 标识 | 思考预算 | 适用场景 |
-   | :--- | :--- | :--- | :--- |
-   | 关闭 | `off` | `0 tokens` | 极速直答与简单状态查询 |
-   | 轻量 | `low` | `2k tokens` | 常规容器/磁盘巡检 |
-   | 标准（推荐） | `medium` | `6k tokens` | 兼顾速度与分析深度的默认档位 |
-   | 深度 | `high` | `16k tokens` | 复杂根因排查与多步骤修复 |
-   | 极高 | `max` | `32k tokens` | 全链路疑难故障深度推理 |
+### 配置步骤
 
-4. **自定义系统提示词**
-   内置「保守巡检优先」「Docker & Nginx 专家」「简洁结论导向」3 套快捷模板，支持追加团队运维规范（内核安全红线提示词始终置顶且不可覆盖）。
+1. 选择 **接口协议**（切换为 `OpenAI 兼容` 时会自动把鉴权头设为 `Bearer`），填入 **Base URL** 与 **API Key**（保存后经 `OHP_SECRET_KEY` 加密存库，界面永不回显明文）。
+2. 点击 **拉取模型**（或模型列表右上角 **在线获取模型**）从上游 `/v1/models` 实时获取模型并勾选固定到对话快捷栏；若中转站关闭了 `/v1/models`，可直接在下方输入框手动填模型 ID 回车添加。
+3. 点击 **测试连通** 验证鉴权与响应延迟，确认通过后保存。
+4. 按需调整 **5 档思考深度（Thinking Effort）** 滑块（`关闭 0` / `轻量 2k` / `标准 6k` / `深度 16k` / `极高 32k`），以及选择或追加团队自定义系统提示词。
+
+::: tip Docker 部署连接宿主机 Ollama 的注意事项
+因为 `ohp-api` 和 `ohp-claude` 运行在容器内，Base URL 必须填 **`http://host.docker.internal:11434/v1`**，不能填 `127.0.0.1`。同时需确保宿主机 Ollama 允许来自 Docker 网桥的访问（例如配置环境变量 `OLLAMA_HOST=0.0.0.0:11434`，并用 UFW 仅放行 Docker 网桥子网访问 `11434/tcp`）。
+:::
 
 ---
 
-## 主机 4 档权限、临时调试窗口与全局急停
+## AI 实际能帮你做什么（19 项内置运维能力）
 
-每一台纳管主机都拥有独立的 AI 权限级别（可在 **Claude AI 配置页** 或单机 **主机设置** 中随时修改）：
+内置 AI 共接入 **19 项运维工具**，覆盖日常从只读排障到受控变更的大部分高频动作：
 
-| 权限级别 | 标识 | 允许的能力边界 |
+- **全局资产与状态查询**：查看所有主机在线状态与告警摘要、读取单机完整快照（指标/磁盘/容器/systemd/Nginx/端口）、列出跨机业务服务以及域名与 DNS 解析状态。
+- **磁盘空间与系统深度巡检**：在只读权限下即可一键盘点挂载点使用率、Docker 悬空镜像与构建缓存、`journalctl` 日志体积以及大于 `20 MB` 的大文件 Top 15；也支持在只读模式下执行严格白名单内的 Linux 诊断命令（如 `df`、`du`、`ss`、`ps`、`docker stats`、`grep`、`tail` 及安全管道）。
+- **容器、systemd 与 Nginx 日志/配置查看**：读取容器最新日志与配置详情（环境变量值自动脱敏）、读取 `docker-compose.yml` 与 systemd 启动文件原文、查看 `journalctl` 日志、执行只读 `nginx -t` 语法检测，以及实时拉取进程排行与 UFW 防火墙规则。
+- **带审批与回滚的受控运维修改**：执行白名单运维操作（容器和 Compose 栈的启停/重启/更新、systemd 启停重载、Nginx 重载、UFW 规则调整、向进程发信号），以及先读后写的 `docker-compose.yml` 和 systemd 启动文件在线修改（自动备份，校验失败立即回滚）。
+- **交互式终端联动与限时调试**：当你让 AI 打开某台机器运行 `htop`、`vim`、`tmux` 等交互工具时，AI 会返回一键跳转 **Web SSH** 的快捷按钮（附带推荐命令，需你手动确认运行）；遇到极复杂问题需要白名单外的命令时，可按主机临时开启有时限的自由调试窗口。
+
+---
+
+## 4 个真实运维对话示例
+
+### 示例 1：排查磁盘爆满（只读模式即可完成）
+
+- **你发给 AI**：「`sg-app-01` 根目录快满了，帮我查一下主要是谁占的空间，哪些可以安全清理？」
+- **AI 的排查过程**：自动触发单机磁盘空间深度巡检，页面右下角自动弹出 **悬浮直播终端（PiP）**，实时滚动展示 `df -hT`、`docker system df`、`journalctl --disk-usage`、常见目录汇总及超过 20 MB 的大文件 Top 15。
+- **返回结果**：AI 直接给出清晰清单（例如 Docker 构建缓存占 `9.4 GB`、`/var/log/nginx/access.log` 占 `6.1 GB` 未做轮转），并按风险从低到高给出建议命令。处于 **只读排查** 权限时，AI 不会擅自删任何文件。
+
+### 示例 2：排查容器反复退出并审批重启
+
+- **你发给 AI**：「`hk-edge-01` 上的 `api-gateway` 刚刚挂了，帮我查下退出原因，确认没大问题就重启一下。」
+- **AI 的排查过程**：依次读取 `api-gateway` 最近 100 行日志并查看容器配置摘要，PiP 浮窗实时显示命令输出，定位到退出码 `137`（`OOMKilled: true`），且 Compose 里内存上限只配了 `256m`。
+- **审批与结果**：如果 `hk-edge-01` 处于 **审批写入** 级别，对话流里会弹出审批卡片（写明目标主机、目标容器与动作「重启容器 `api-gateway`」）。你点 **批准执行** 后，AI 执行重启并回查容器已恢复 `Up`，同时建议你把内存限额调到 `512m` 以上。
+
+### 示例 3：修改 Docker Compose 限制日志大小（红绿 Diff 审批）
+
+- **你发给 AI**：「帮我给 `hk-edge-01` 的 `blog` Compose 项目加上 json-file 日志轮转，单文件上限 20m、最多留 3 个文件，先只改文件不要重启。」
+- **AI 的操作过程**：先读取该项目的 `docker-compose.yml` 原文，仅追加最小化的 `logging` 配置块，然后发起变更申请。
+- **审批与结果**：聊天窗口弹出 **红绿 Diff 审批卡片**，逐行标出新增的 `logging` 配置和 `applyUp: false`。你核对无误点击 **批准执行** 后，控制面自动将原文件备份到 `/var/lib/ohp/backups/compose/`、写入新文件并执行 `docker compose config` 语法校验通过；若语法报错会自动回滚原文件。
+
+### 示例 4：排查线上站点 `502` 并定位 Nginx 配置错误
+
+- **你发给 AI**：「`api.example.com` 访问报 502，帮我查一下哪儿出问题了。」
+- **AI 的排查过程**：先查询域名资产确认公网解析正常且归属 `hk-edge-01`，接着对该主机执行 `nginx -t` 并通过只读 SSH 检查对应 Nginx 站点配置和本机监听端口，发现配置里 `proxy_pass` 写成了 `http://127.0.0.1:8081`，而后端服务实际监听在 `127.0.0.1:8080`。
+- **结果与接管**：AI 直接指出具体配置文件路径、错误行与正确端口。你可以点 PiP 浮窗上的 **跳转 Web SSH** 直接进去改好配置，再让 AI 跑一遍 `nginx -t` 并重载生效。
+
+---
+
+## 主机权限控制、直播终端与安全限制
+
+### 1. 每台主机 4 档独立权限
+
+每台纳管主机可以单独设置 AI 权限（在 **Claude AI 配置页** 或单机 **主机设置** 里随时修改）：
+
+| 权限级别 | 标识 | 允许做什么 |
 | :--- | :--- | :--- |
-| **禁止接入** | `disabled` | 阻断 AI 对该主机的全部读、写与调试工具调用 |
-| **只读排查** | `read_only` | 默认安全级别。允许读取快照、容器/systemd 日志、Compose/Unit 原文、`nginx -t`、`inspect_host_disk_usage`（磁盘/Docker/日志大文件深度巡检）与严格白名单只读命令 `ssh_readonly_inspect`；**禁止任何写操作** |
-| **审批写入** | `confirm_write` | 具备只读排查能力；触发写操作（容器/服务启停、修改 Compose/Unit、UFW 变更等）时，强制弹出 **Diff / 变更预览审批卡**，需运维人员在 10 分钟内点击 **批准执行** 后才会下发 |
-| **全授权** | `full_access` | 免审批自动执行白名单运维工具并常开自由 SSH 调试通道；**仍无条件受全局急停开关、断联写保护（`409`）、自动备份回滚与内核硬护栏约束** |
+| **禁止接入** | `disabled` | 阻止 AI 对这台主机发起任何读、写或调试调用 |
+| **只读排查** | `read_only` | **默认级别**。允许读快照、日志、配置文件、磁盘深度巡检、只读 `nginx -t` 与白名单只读命令；禁止任何写操作 |
+| **审批写入** | `confirm_write` | 允许发起运维动作和配置编辑，但每次写操作都会弹出 **10 分钟有效的审批卡片（带 Diff 预览）**，你点击 **批准执行** 才真正下发 |
+| **全授权** | `full_access` | 免弹窗自动执行白名单运维动作并允许自由调试命令，适合测试机或熟练管理员 |
 
-### 临时自由调试通道（方案 2：`ssh_debug_exec`）
+### 2. 限时自由调试窗口与全局急停开关
 
-对于处于 `read_only` 或 `confirm_write` 级别的主机，排查疑难问题需要执行白名单之外的排查命令时，无需直接将其改为 `full_access`：
+- **限时自由调试窗口**：当主机处于 `只读排查` 或 `审批写入`、但排查疑难问题确实需要跑白名单以外的命令时，无需把主机永久改成 `全授权`。在单机 **主机设置 → Claude AI 权限策略** 中临时开启 **15 / 30 / 60 分钟** 的自由调试窗口即可，页面会显示实时倒计时，到期自动关闭，也能随时一键提前撤销。
+- **全局写操作急停开关（Kill Switch）**：在 **Claude AI 配置页** 与 **主机策略卡片** 顶部均有醒目开关。一旦按下，全站所有主机（包括 `全授权` 和倒计时中的调试窗口）的 AI 写操作与调试命令立即熔断，全部切回只读状态。
 
-- 在单机 **主机设置 → Claude AI 权限策略** 中点击开启 **临时自由调试通道**，选择有效期 **15 / 30 / 60 分钟**。
-- 开启后显示实时倒计时，AI 仅在窗口期内获得该主机的 `ssh_debug_exec` 工具，到期自动关闭，也可随时一键提前撤销。
+### 3. 悬浮直播终端（PiP）与会话防串台
 
-### 全局写操作急停开关（Kill Switch）
+- **右下角悬浮直播终端**：只要 AI 在目标机上通过 SSH 执行排查或修改，右下角就会自动弹出只读直播窗，逐行流式展示正在执行的命令和 `stdout`/`stderr` 输出。支持拖拽、调整大小、最小化、静音，也可一键跳到该主机的 **Web SSH** 亲自接管。
+- **会话作用域锁定**：新建对话时会锁定当前上下文（全局 / 某台主机 / 某个服务 / 某个域名），之后切去别的页面再回来续聊，不会把命令发错机器。使用 `claude-code` 引擎时，聊天栏会实时显示上下文长度，支持一键 **压缩（`/compact`）** 节省 Token。
 
-在 **Claude AI 配置页** 与 **主机策略卡片** 均提供醒目的 **全局写操作急停开关**：一旦开启，全平台所有主机（包括 `full_access` 与活跃临时调试窗口）的 AI 写操作与调试命令**瞬间熔断**，仅保留只读查询能力。
+### 4. 不可绕过的底层安全限制
 
----
+无论主机权限设到哪一档（哪怕是 `全授权` 或开了临时调试窗口），控制面后端始终强拦截以下高危操作：
 
-## 实时悬浮终端直播（PiP）与 Diff 审批流
-
-- **悬浮直播终端（PiP）**：每当 AI 调用 SSH 排查、运维或调试工具时，页面右下角会自动弹出基于 `@xterm/xterm` 的只读观察浮窗，逐行实时流式呈现正在执行的命令与 `stdout`/`stderr` 输出。浮窗支持拖拽、缩放、最小化、切换静音模式，并提供 **一键跳转 Web SSH 亲自接管**。
-- **Diff 审批与自动备份回滚**：AI 修改 Docker Compose 文件（`write_compose_file`）或 systemd 单元（`write_systemd_unit`）前，内核要求先读取原文；审批卡片会清晰展示变更前后 Diff；执行写入时自动在原路径生成带时间戳备份，语法校验或启动失败时自动回滚。
-- **一键唤起交互终端（`open_web_ssh`）**：当你让 AI “帮我打开 `hk-edge-01` 终端跑 `htop`”时，AI 会直接返回可点击的 Web SSH 快捷入口按钮（附带推荐命令），无缝衔接全屏交互式 TUI 工具。
-- **作用域防串台**：每个会话在创建时锁定作用域（全局 / 单机 / 服务 / 域名），切页浏览其他机器再回到历史会话时绝不会把命令误发到错误节点；支持一键 `/compact` 压缩与按时间/主机/勾选批量清理会话。
+- **禁止读取或泄露敏感文件**：`/etc/ohp/*`、主控/用户 SSH 私钥（`ohp_ed25519` / `id_ed25519` / `id_rsa`）、`authorized_keys`、`/etc/shadow`、宝塔 `api.json` 以及任意 `.env` / `.key` / `.pem` 文件。
+- **禁止破坏防失联与控制面组件**：严禁停止、重启、禁用或销毁 `sshd`/`ssh`、`ohp-api`、`ohp-web`、`ohp-postgres`、`ohp-probe`、`ohp-docker-ro-proxy` 与 `ohpd`。
+- **禁止高危破坏命令**：拦截 `rm -rf /`、`rm --no-preserve-root`、`mkfs`、`dd ... of=/dev/`、fork 炸弹、`shutdown`/`reboot`/`poweroff`/`halt`、`ufw disable` 和 `iptables -F`。
+- **断联主机自动禁写**：探针处于 `disconnected` 状态的主机，控制面自动拒绝所有写操作与 AI 写工具并返回 `409 Conflict`。
 
 ---
 
 ## 外部 MCP 客户端接入指南
 
-OH Pilot 在管理面原生暴露了标准 **MCP Streamable HTTP** 端点（JSON-RPC 2.0，协议版本 `2025-03-26`），你可以将本机或云端的 Claude Desktop、Claude Code CLI、Cursor 等 MCP 客户端直接接入你的多主机控制面：
+OH Pilot 在管理面提供了标准 **MCP Streamable HTTP** 端点（JSON-RPC 2.0，协议版本 `2025-03-26`），你可以把本机或云端的 Claude Code CLI、Cursor、Claude Desktop 直接连到 OH Pilot 来查服务器：
 
-- **端点地址**：`POST https://ops.example.com/api/v1/mcp`（或同机回环 `http://127.0.0.1:18090/api/v1/mcp`）
-- **鉴权方式**：在请求头携带 `X-OHP-Admin-Key: <你的 OHP_ADMIN_KEY>` 或 `Authorization: Bearer <你的 OHP_ADMIN_KEY>`
-- **端口隔离保障**：`:19114` 纯探针端口**永远不挂载 `/api/v1/mcp`**（访问恒返回 `404`）
+- **端点地址**：`POST https://ops.example.com/api/v1/mcp`（主控本机回环可用 `http://127.0.0.1:18090/api/v1/mcp`）
+- **鉴权方式**：请求头携带 `X-OHP-Admin-Key: <你的 OHP_ADMIN_KEY>` 或 `Authorization: Bearer <你的 OHP_ADMIN_KEY>`
+- **端口隔离**：`:19114` 纯探针端口永远不挂载 `/api/v1/mcp`（访问返回 `404`）
 
-### MCP 客户端配置示例
+### 方式一：Claude Code CLI 一行命令添加
+
+```bash
+claude mcp add --transport http one-host-pilot https://ops.example.com/api/v1/mcp \
+  --header "X-OHP-Admin-Key: ohp_replace_with_your_admin_key"
+```
+
+### 方式二：Cursor / Claude Desktop JSON 配置
+
+在 Cursor（`.cursor/mcp.json`）或 Claude Desktop 的 MCP 配置文件中加入：
 
 ```json
 {
@@ -125,6 +172,22 @@ OH Pilot 在管理面原生暴露了标准 **MCP Streamable HTTP** 端点（JSON
 }
 ```
 
-::: tip 外部 MCP 同样受全套安全护栏约束
-外部 MCP 客户端调用的 `tools/list` 与 `tools/call` 与面板内置 AI 共享同一套四档主机权限、全局急停开关、断联拦截、密钥路径黑名单与审计流水。注意外部无状态 MCP 调用不经过网页交互式审批弹窗，若目标主机为 `confirm_write`，写工具会被安全拦截并提示原因。
+### 方式三：使用 `curl` 快速测试连通性
+
+```bash
+# 1. 初始化握手（应返回 serverInfo.name = "one-host-pilot"）
+curl -fsS -X POST https://ops.example.com/api/v1/mcp \
+  -H "Content-Type: application/json" \
+  -H "X-OHP-Admin-Key: ohp_replace_with_your_admin_key" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+
+# 2. 获取当前可用工具列表
+curl -fsS -X POST https://ops.example.com/api/v1/mcp \
+  -H "Content-Type: application/json" \
+  -H "X-OHP-Admin-Key: ohp_replace_with_your_admin_key" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+```
+
+::: tip 外部 MCP 同样受主机权限与急停开关约束
+外部 MCP 客户端调用的工具与面板内置 AI 共用同一套四档主机权限、全局急停开关、断联保护、敏感路径拦截和审计流水。由于无状态 MCP 请求没有网页审批弹窗，如果目标主机权限是 `confirm_write`，写工具会被安全拦截并提示原因。
 :::

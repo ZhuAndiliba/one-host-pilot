@@ -1,7 +1,7 @@
 # OH Pilot (One-Host Pilot) 产品与系统架构设计文档
 
-> **文档范围**：面向多服务器运维面板原型阶段（Vue 3 前端交互验证）与后续生产演进（Go `ohpd` + PostgreSQL + 低权限只读探针 `ohp-probe` + 主控侧 Claude 只读集成）的统一技术基线。  
-> **目标环境**：个人与小团队管理的 Ubuntu 22.04/24.04、Debian 12 多节点服务器集群（典型规模 3–30 台）。
+> **文档范围**：记录 **OH Pilot（One-Host Pilot）** 当前生产版本的整体信息架构、领域模型、主题系统、插件机制、四容器部署拓扑（`ohp-web`、`ohp-api`、`ohp-postgres`、`ohp-claude`）、低权限只读探针（`ohp-probe`）以及 Claude AI 运维助手架构。  
+> **目标环境**：个人与小团队管理的 Ubuntu 22.04/24.04、Debian 12 等 Linux 多节点服务器集群（典型规模 3–30 台）；同时保留免后端构建的静态 Demo 模式（`bun run dev:demo` / `bun run build:demo`）用于快速体验界面交互。
 
 ---
 
@@ -9,40 +9,40 @@
 
 ### 1.1 产品定位与核心原则
 
-**OH Pilot**（全称 One-Host Pilot，包名 `one-host-pilot`）是一款面向个人与小团队、由一台主宿主机统管多台服务器的微内核运维面板，定位于 **“高频巡检 + 清晰拓扑 + 克制变更 + 只读辅助排查”**：
+**OH Pilot**（包名 `one-host-pilot`）是一款面向个人与小团队、由一台主控宿主机统管多台 Linux 服务器的轻量级多机运维控制台：
 
-- **参考哪吒，但不依赖哪吒**：吸收哪吒探针在「首页紧凑卡片一眼扫过多台机器」上的高信息密度优势与合理采集口径，但在通信协议、数据模型、权限边界与后端实现上完全独立，不绑定任何第三方探针服务端。
-- **高密度与低噪声并存**：科技感来自对齐的等宽读数、克制的纸墨层次和无歧义的状态语义，而非视觉装饰。
-- **只读默认安全**：采集链路纯只读、AI 排查纯只读；所有写入/变更动作必须经过微内核统一确认与审计。
-- **事实与推断分离**：严格区分“进程存活 vs 业务入口可用”、“DNS 匹配 vs 站点正常”、“单点观测 vs 全网生效”、“指标缺测 vs 数值为 0”、“探针断联 vs 故障恢复”。
+- **独立采集协议**：吸收紧凑主机卡片高密度巡检体验，但在上报协议、数据模型、凭据管理与后端实现上完全独立，不依赖第三方探针服务端。
+- **清晰克制的工程界面**：用等宽对齐读数和明确的状态色阶替代多余装饰，让多机状态在一屏内可快速扫视。
+- **只读默认、变更受控**：探针链路纯只读无入站端口；所有主动变更操作与 AI 写操作均经过鉴权、确认或 Diff 审批，并记录只追加审计日志。
+- **客观呈现状态边界**：在模型和界面上明确区分“进程存活 vs 业务入口可用”、“DNS 匹配 vs 站点正常”、“单点观测 vs 全网生效”、“指标缺测 vs 数值为 0”、“探针断联 vs 故障恢复”。
 
 ### 1.2 一级导航与路由拓扑
 
-系统以「服务器总览」为默认首页，所有核心资产形成可互跳的闭环路由：
+系统以 `/`（服务器总览）为默认首页，主要路由与界面入口如下（定义于 `src/router/index.ts`）：
 
 | 导航入口 | 路由路径 | 核心职责 | 归属 |
 | :--- | :--- | :--- | :--- |
-| **服务器总览**（默认首页） | `/servers` | 紧凑卡片栅格，一屏扫过多台主机的探针鲜度、CPU/内存/负载/磁盘/网络读数、托管项目标签与异常直达胶囊 | 内核（由插件注入摘要） |
-| **单机详情** | `/servers/:hostId?tab=<tab>&target=<id>` | 主机基础信息、探针鲜度与凭据状态、异常对象定位、以及按已启用插件挂载的专题标签（监控/systemd/Docker/网络/Nginx/SSH/审计） | 内核 + 6 个主机插件 |
-| **项目与服务总览** | `/services`、`/services/:serviceId` | 按 `项目 → 服务 → 部署实例 → 服务器` 呈现业务视角状态、跨机异构部署拓扑、实例状态与入口检查对照及未归并同名进程清单 | 内核业务拓扑层 |
-| **域名资产** | `/domains` | 分区管理「注册域台账（续费/到期）」与「主机名入口观测（DNS/TLS/HTTP）」，支持向服务与主机 Nginx 双向跳转 | `domains` 插件 |
-| **插件中心** | `/plugins` | 9 个内置插件（8 个运维功能插件 + 1 个外观主题插件）的开关、扩展点说明、停用影响预览与配置审计入口 | 内核 |
-| **Claude 快捷排查** | 全局右侧抽屉（不独占主路由） | 绑定当前上下文（全局/主机/服务/域名）发起只读排查，或跨页恢复历史会话（保留原作用域） | `claude` 插件 |
+| **服务器总览**（默认首页） | `/` | 紧凑卡片栅格，一屏扫过多台主机的探针鲜度、CPU/内存/负载/磁盘/网络读数、托管项目标签与异常直达胶囊 | 内核（由插件注入摘要） |
+| **单机详情** | `/hosts/:hostId?tab=<tab>&focus=<id>` | 主机基础信息、探针鲜度与凭据状态、4 个常驻栏目（项目/进程/审计/主机设置）以及按已启用插件动态挂载的专题页签（监控/systemd/Docker/网络/Nginx/SSH/Web SSH/宝塔面板） | 内核 + 已启用插件 |
+| **服务总览** | `/services` | 按 `项目 → 服务 → 部署实例 → 服务器` 呈现业务视角状态、跨机异构部署拓扑、实例状态与入口检查对照及未归并同名进程清单 | 内核业务拓扑层 |
+| **域名资产** | `/domains` | 分区管理「注册域台账（续费/到期）」与「主机名入口观测（DNS/TLS/HTTP）」，支持 Cloudflare / 阿里云多账号 DNS 同步、记录增删改与向服务/主机 Nginx 双向跳转 | `domains` 插件 |
+| **插件与设置** | `/plugins`（`?tab=plugins\|settings\|audit`） | 三个标签页：**插件中心**（管理 10 个可开关内置插件及社区插件）、**系统设置**（Claude AI 引擎/模型/主机授权配置与外观主题切换）、**操作记录**（全局只追加审计日志检索） | 内核 |
+| **复制主控 SSH 公钥** | `/plugins` 页面顶栏（及「系统设置」/「添加主机」/「主机设置」） | 一键复制主控专用 Ed25519 SSH 公钥授权命令，方便快速授权被管机 | 内核 |
+| **Claude AI 运维助手** | 全局右侧抽屉（不独占主路由） | 绑定当前上下文（全局/主机/服务/域名）发起排查或受控变更，支持历史会话恢复、Diff 审批卡片与画中画实时终端 | 原生内置核心（`claude`） |
 
-> **异常直达约定**：首页卡片上的每一条异常胶囊均携带 `{ pluginId, targetTab, targetObjectId }`，点击后直接导航至 `/servers/:hostId?tab=<targetTab>&target=<targetObjectId>`，并在目标列表（如 `/var/lib/docker` 挂载点、指定容器、systemd 单元或 Nginx 站点）自动高亮并展开详情。
+> **异常直达约定**：首页卡片上的异常胶囊携带 `{ pluginId, targetTab, targetObjectId }`，点击后直接导航至 `/hosts/:hostId?tab=<targetTab>&focus=<targetObjectId>`，在目标列表（如指定磁盘挂载点、Docker 容器、systemd 单元或 Nginx 站点）自动定位并高亮对象。
 
-### 1.3 响应式布局规范（三栏 / 双栏 / 移动端抽屉）
+### 1.3 响应式布局规范
 
 ```text
-宽屏 (≥1280px):  [ 左固定导航 216px ] [ 主工作区 1fr (粘性单行顶栏 + 高密度内容) ] [ 可折叠排查抽屉 380px ]
-中屏 (768–1279): [ 左紧凑导航 64px  ] [ 主工作区 1fr                            ] (排查/详情改为覆盖式 Sheet)
-窄屏 (<768px):   [ 顶部紧凑工具栏 (菜单触发左侧导航 Sheet + 排查按钮触发右侧 Sheet) ] + [ 单列堆叠紧凑卡片 ]
+宽屏 (≥1280px):  [ 左固定导航 216px ] [ 主工作区 1fr (粘性单行顶栏 + 高密度内容) ] [ 可折叠 Claude 抽屉 ]
+中屏 (768–1279): [ 左紧凑导航 64px  ] [ 主工作区 1fr                            ] (抽屉与对象详情改为覆盖式 Sheet)
+窄屏 (<768px):   [ 顶部紧凑工具栏 (菜单触发左侧导航 Sheet + Claude 唤起按钮) ] + [ 单列堆叠紧凑卡片 ]
 ```
 
-1. **宽屏三栏**：右侧 Claude 排查面板默认收起，保证首页默认可横向排布 2–3 列服务器紧凑卡片；展开后主区自适应收缩而不遮挡数据；用户可在「并排固定」与「收起」间切换。
-2. **中屏双栏**：侧栏与排查面板均避免挤压卡片宽度，防止等宽数字折行错位，因此排查面板和单机对象详情统一使用覆盖式 `Sheet` 抽屉。
-3. **窄屏/移动端**：左侧导航收进 `Sheet` 抽屉；卡片保持单列紧凑排布，核心指标采用 2×2 等宽网格保证可读性；操作确认使用居中模态 `Dialog`。
-4. **顶部栏约束**：主区顶部仅保留单行上下文栏（高度 `44px–48px`）：左侧为当前视图标题/面包屑，右侧为筛选条件、主题切换与 Claude 唤起按钮，禁止堆叠多层工具栏。
+- 宽屏下右侧 Claude 抽屉默认收起，保证首页默认展示多列服务器紧凑卡片；展开后支持并排固定与自由收起。
+- 中屏与窄屏下避免挤压卡片读数导致等宽数字折行，统一采用覆盖式 `Sheet` 与居中确认 `Dialog`。
+- 全局顶部栏保持单行上下文条：左侧为当前视图标题/面包屑，右侧集中放置异常计数徽章（非首页且存在异常时显示）、Geist / 纸墨皮肤切换与 Claude AI 唤起入口（含待审批计数）。
 
 ---
 
@@ -64,304 +64,186 @@ erDiagram
 
 ### 2.2 业务拓扑模型：`项目 → 服务 → 部署实例 → 服务器`
 
-四层结构解耦了“业务意图”与“机器运维”：
+四层结构解耦“业务归属”与“单机运行时”：
 
-- **`Project`（项目）**：团队业务归属单元（`id`、`name`、`code`、`owner`、`environment`）。
-- **`BusinessService`（业务服务）**：对外提供独立能力的逻辑服务（如 `prod-api`），同时持有聚合运行时状态 `runtimeRollupStatus`（`healthy | degraded | down | unknown`）与独立入口检查 `entryCheck`（`url`、`status`、`httpCode`、`latencyMs`、`checkedAt`）。
-- **`DeploymentInstance`（部署实例）**：服务在具体主机上的落地承载（`hostId`、`runtimeType: 'docker' | 'systemd'`、`targetObjectId`、`processName`、`status: 'running' | 'exited' | 'restarting' | 'failed' | 'unknown'`、`version`、`port`）。
-- **`ServerNode`（服务器节点）**：物理/虚拟宿主机（OS、内核、IP、探针状态、系统指标、宿主资源）。
+- **`Project`（项目）**：业务归属单元（`id`、`name`、`code`、`owner`、`environment`）。
+- **`BusinessService`（业务服务）**：对外提供独立能力的逻辑服务，同时维护聚合运行时状态 `runtimeRollupStatus`（`healthy | degraded | down | unknown`）与独立入口检查 `entryCheck`（`url`、`status`、`httpCode`、`latencyMs`、`checkedAt`）。
+- **`DeploymentInstance`（部署实例）**：服务在具体主机上的运行实例（`hostId`、`runtimeType` 如 `docker` / `systemd` / `bt-project` / `bt-site` 或插件扩展类型、`targetObjectId`、`processName`、`status`、`version`、`port`、`managedBy`）。
+- **`ServerNode`（服务器节点）**：宿主机档案、探针鲜度状态、系统指标与资源清单。
 
-#### 关键边界约束
+关键设计边界：
 
-1. **原生支持跨机混合部署**  
-   同一 `BusinessService` 允许跨地域、跨运行时混布。例如「生产 API (`prod-api`)」同时包含香港节点 `hk-prod-01` 上的 Docker 容器实例与东京节点 `tyo-prod-01` 上的 systemd 原生进程实例。模型通过 `DeploymentInstance.runtimeType` 与 `targetObjectId` 指向不同插件域内的具体对象，不要求集群同构。
-2. **实例运行状态与入口检查严格分离**  
-   - 实例层反映后端冗余度（如 2 个实例中香港容器 `exited`、东京 systemd `running`，则 `runtimeRollupStatus = 'degraded'`）。
-   - 入口层反映真实外部可用性（若上游已摘除异常节点，`entryCheck` 仍为 `HTTP 200 / ok`）。
-   - UI 必须将两列并排展示：**实例退出不等于整体服务不可用**，同时**入口 200 绝不能掩盖单实例故障**。
-3. **同名进程不自动归并**  
-   多台机器上出现同名进程（例如 `hk-prod-01` 与 `sg-app-01` 均存在 `node` 或 `worker` 进程）时，系统**严禁按进程名自动合并为同一服务**。未经人工显式绑定的进程独立列示于 `unmappedHostProcesses`（未归属进程列表），避免将毫无关联的脚本、临时任务或不同项目误判为高可用集群。
+1. **支持跨机异构部署**：同一 `BusinessService` 可同时挂载不同节点的 Docker 容器、systemd 单元或第三方 `RuntimeProvider` 实例，不要求集群同构。
+2. **实例状态与入口可用性分离展示**：单实例异常时 `runtimeRollupStatus` 标记为 `degraded`，但若负载均衡已摘除该节点，`entryCheck` 仍可为 `HTTP 200`；界面并排展示两项状态，避免互相掩盖。
+3. **同名进程不自动归并**：多台主机上出现同名进程（如 `node`、`worker`）时，系统不按进程名自动合并为同一服务，未绑定进程独立展示，避免把无关脚本误判为多副本集群。
 
 ### 2.3 域名资产模型：注册域与主机名入口分离
 
-域名问题分属“资产续费风险”与“线上访问链路”，模型强制拆分为两个实体：
-
 | 维度 | `RegisteredDomain`（注册域） | `HostnameEndpoint`（主机名入口） |
 | :--- | :--- | :--- |
-| **管理对象** | 根域名（如 `nebulaops.cn`、`edgecraft.dev`） | 具体访问 FQDN（如 `api.nebulaops.cn`、`admin.edgecraft.dev`） |
+| **管理对象** | 根域名（如 `example.com`） | 具体访问 FQDN（如 `api.example.com`） |
 | **核心字段** | `registrar`、`autoRenew`、`registeredAt`、`expiresAt`、`daysUntilExpiry`、`nameservers`、`dnssec` | `recordType (A/AAAA/CNAME)`、`expectedValue`、`observedValue`、`dnsMatch`、`observedFrom`、`observedAt`、`tlsStatus`、`tlsDaysLeft`、`httpStatus`、`httpLatencyMs` |
-| **告警关注点** | 域名过期导致解析全断、未开启自动续费的手动续费提醒 | 解析偏差、证书临期/不匹配、回源 502/504、延迟抖动 |
+| **关注重点** | 续费到期、NS 委托与多账号 DNS 记录管理 | 解析偏差、Cloudflare CDN 代理识别、证书临期、回源 5xx 与延迟 |
 
-#### 关键边界约束
+关键设计边界：
 
-1. **DNS 正确 ≠ 站点正常**  
-   `dnsMatch === true` 仅证明观测点解析到了预期 IP/CNAME，不代表业务可访问。例如 `api.nebulaops.cn` 的 A 记录完全匹配，但后端 Nginx 上游超时返回 `502`，界面必须明确呈现出「DNS 匹配」与「HTTP 502 异常」的分离状态，并给出诊断摘要。
-2. **单点观测 ≠ 全网生效**  
-   主服务器或单个探针发起的 DNS/HTTP 检查本质上是单点视图（受本地递归 DNS 缓存与地理位置影响）。所有观测结果必须展示 `observedFrom`、`observedAt` 与显式免责标识 `singlePointDisclaimer`（如“单点观测结果，不代表全网 TTL 缓存已同步生效”），绝不宣称“全球已生效”。
-3. **域名 ↔ 服务 ↔ 主机 Nginx 三方互跳**  
-   通过三组显式外键维系无歧义跳转闭环：
-   - `HostnameEndpoint` 持有 `linkedServiceId`、`linkedHostId`、`linkedNginxSiteId`；
-   - `BusinessService` 持有 `linkedEndpointIds`；
-   - `NginxSite` 持有 `linkedServiceId`、`linkedEndpointIds`。  
-   排障路径可在 1 次点击内完成：`域名入口 502` → `主机 Nginx 对应站点配置与证书状态` → `关联业务服务的跨机实例状态`。
+1. **DNS 匹配不等于站点可用**：解析记录正确仅说明观测点拿到了预期记录，站点仍可能返回 `502/504` 或证书错误，界面分别呈现 DNS、TLS 与 HTTP 状态。
+2. **明确单点观测边界**：主控侧发起的 DNS/TLS/HTTP 探测属于单点视角，结果始终展示 `observedFrom`、`observedAt` 与单点观测提示，不宣称全网 TTL 缓存已同步。
+3. **域名 ↔ 服务 ↔ 主机 Nginx 双向关联**：通过 `linkedServiceId`、`linkedHostId`、`linkedNginxSiteId` 与 `linkedEndpointIds` 维系三方跳转，排障时可一步从异常域名定位至目标主机的 Nginx 站点与后端服务实例。
 
 ---
 
-## 3. 主题架构：默认 Vercel Geist 内核基线与 Looseleaf 外观主题插件
+## 3. 主题架构：默认 Vercel Geist 与可选纸墨手绘插件
 
-OH Pilot 将视觉外观拆分为 **「不可移除的默认内核主题」** 与 **「可开关的内置外观主题插件」** 两层，既保证开箱即用的现代极简工程默认观感，也允许用户随时按需切换至手绘纸墨风格：
+OH Pilot 将外观拆分为**内置默认主题（Vercel Geist）**与**可选外观插件（`looseleaf-theme`）**两层：
 
-### 3.0 默认内核主题（Vercel Geist，`html[data-skin="geist"]`）与主题插件化机制
+### 3.1 默认内核主题（Vercel Geist，`html[data-skin="geist"]`）
 
-1. **默认内核主题（`html[data-skin="geist"]`）**：
-   - 遵循 [Vercel Geist Design System](https://vercel.com/geist/introduction) 极简高对比工程语言，作为内核内置默认主题常驻，**始终作为所有外观主题插件停用后的回退基线**。
-   - **Geist 自托管字体栈**：通过 `@fontsource-variable/geist` 与 `@fontsource-variable/geist-mono` 随 Vite 本地打包（零外部 CDN 依赖），正文采用 `'Geist Variable'` + 中文无衬线回退栈，所有读数与代码统一采用 `'Geist Mono Variable'` 并开启 `tabular-nums`。
-   - **10 阶中性色与语义色标**：定义完整的 `--ds-background-100/200`、`--ds-gray-100..1000`、`--ds-gray-alpha-100..1000` 及 `--ds-blue/green/amber/red/teal/purple/pink-*` 语义色阶。日间采用 `#ffffff` 卡片 / `#fafafa` 画布 / `#eaeaea`（`rgba(0,0,0,0.08)`）细线 / `#171717` 主前景 / `#666666` 次级前景；夜间采用 `#0a0a0a` 卡片 / `#000000` 纯黑画布 / `rgba(255,255,255,0.14)` 细线 / `#ededed` 主前景 / `#a1a1a1` 次级前景；所有语义色均满足 WCAG AA+ 对比度且零霓虹发光。
-   - **Materials 细线边框与克制圆角**：以 `1px` 半透明细线（`--ds-shadow-border` / `--ds-gray-alpha-400`）替代厚重阴影或高饱和描边，阶梯圆角收敛为控件 `6px`（`0.375rem`）、卡片 `8px`（`0.5rem`）、浮层/弹窗 `12px`（`0.75rem`），并配套 `--ds-shadow-small/medium/menu/modal/tooltip` 纯中性微阴影。
-   - **Double-Ring Focus（双环无障碍焦点）**：交互控件 `:focus-visible` 统一使用 `box-shadow: var(--ds-focus-ring)`（`0 0 0 2px var(--ds-background-100), 0 0 0 4px var(--ds-blue-700)`），兼顾高对比辨识度与零布局抖动。
-   - **同极性左侧导航栏（Same-Polarity Left Rail）**：左侧导航通过 `--sb-*` Token 与主工作区保持同一明暗极性（日间 `#ffffff`/`#fafafa` + 细线分割 + `#171717` 激活指示条；夜间 `#000000`/`#0a0a0a` + 细线分割 + `#ededed` 激活指示条），消除深浅拼接割裂感。不渲染手绘抖动 SVG 边框、点阵纸面或荧光笔装饰。
-2. **可选内置外观主题插件（`looseleaf-theme`，`html[data-skin="looseleaf"]`）**：
-   - 作为 `category: 'appearance'` 内置插件随主控一同发行，**默认关闭（`defaultEnabled: false`）**，确保首次访问直接呈现标准 Vercel Geist 主题。
-   - 在插件中心（或侧栏主题快捷入口）开启后即时切换为 Looseleaf 纸墨手绘外观层；停用后立即无刷新回退至内核默认 Vercel Geist 主题，且每次启停切换同样写入内核审计日志（不删任何数据、不影响宿主机服务）。
-3. **状态联动与首屏零闪烁**：
-   - `useThemeStore()` 单向读取 `usePluginStore().isEnabled('looseleaf-theme')`（避免 store 循环依赖），导出响应式 `activeSkin: ComputedRef<'geist' | 'looseleaf'>`、`activeThemeChoice: ComputedRef<ThemeSkin>`、`isLooseleaf: ComputedRef<boolean>` 及 `selectTheme(choice)` / `toggleLooseleafTheme()`。
-   - `activeSkin` 变更时实时同步 `document.documentElement.dataset.skin` 并写入轻量缓存 `localStorage('sc_theme_skin')`；`index.html` 默认声明 `<html lang="zh-CN" data-skin="geist">`，内联首屏脚本在页面挂载前同步依据 `sc_theme_mode`（暗色模式）与 `sc_plugins_v1['looseleaf-theme']`（外观皮肤）预设 `html.dark`、`html[data-theme]` 与 `html[data-skin]`，彻底杜绝刷新闪烁。
+定义于 [`src/styles/theme-geist.css`](../src/styles/theme-geist.css)，作为所有外观插件停用后的默认回退基线：
 
-### 3.1 Looseleaf (`kevintngo/looseleaf`) 纸墨主题插件三平面架构
+- **离线自托管字体栈**：通过 `@fontsource-variable/geist` 与 `@fontsource-variable/geist-mono` 本地随 Vite 打包（无外部 CDN 依赖），正文使用 `'Geist Variable'` + 中文系统无衬线字体，数值/IP/端口/日志/指纹统一使用 `'Geist Mono Variable'` 并开启 `tabular-nums`。
+- **日间与夜间柔炭灰色阶**：
+  - **日间模式**：`#ffffff` 卡片（`--ds-background-100`）/ `#fafafa` 画布（`--ds-background-200`）/ `rgba(0,0,0,0.08)` 细线 / `#171717` 主前景 / `#666666` 次级前景。
+  - **夜间模式（柔炭灰，避免刺眼纯黑）**：`#18181b` 卡片（`--ds-background-100`）/ `#111113` 画布（`--ds-background-200`）/ `#202024` 表面块（`--ds-surface-tile`）/ `rgba(255,255,255,0.1)` 细线 / `#e6e6e8` 主前景 / `#9e9ea7` 次级前景。
+- **10 阶语义色标与细节**：提供完整的 `--ds-gray-100..1000`、`--ds-gray-alpha-*` 及 `--ds-blue/green/amber/red/teal/purple/pink-*` 色阶，采用 `1px` 细线边框（`--ds-shadow-border`）、双环无障碍焦点（`--ds-focus-ring`）与同极性左侧导航栏（`--sb-*`），不使用霓虹发光装饰。
 
-`kevintngo/looseleaf` 原为基于 React 与 shadcn/ui 的手绘纸墨组件系统。本项目将其核心架构思想移植并封装为可插拔的 **`looseleaf-theme` 外观主题插件**，在 **Vue 3 + `reka-ui` + Tailwind CSS** 的高密度运维场景中按需启用：
+### 3.2 可选外观插件（`looseleaf-theme`，`html[data-skin="looseleaf"]`）
+
+定义于 [`src/styles/theme-looseleaf.css`](../src/styles/theme-looseleaf.css) 与 [`src/styles/looseleaf.css`](../src/styles/looseleaf.css)，作为 `category: 'appearance'` 内置插件默认关闭（`defaultEnabled: false`），用户可在 `/plugins?tab=settings`（系统设置）或主题切换入口随时开启：
+
+- **三层结构**：底层纸面背景 → 中层确定性种子 SVG 墨线（`src/lib/ink.ts`，仅在 `isLooseleaf === true` 时挂载，相同 `seed` 产出一致路径不抖动）→ 前景 `reka-ui` 语义交互控件。
+- **状态同步与防闪烁**：`useThemeStore()` 单向读取 `usePluginStore().isEnabled('looseleaf-theme')`，同时管理明暗模式（`light | dark | system`）与皮肤（`geist | looseleaf`），配合 `index.html` 内联首屏脚本预设 `html.dark` 与 `html[data-skin]`，刷新零闪烁；停用插件后立即回退为 Geist 主题。
+
+### 3.3 读数与界面约束
+
+- **缺测与旧样本显示**：`MetricReading.vue` 在指标为 `null | undefined` 时显示 `缺测` / `—`，不以 `0%` 冒充低负载；当样本处于 `stale` 状态时显式标记旧样本并展示最后实质变更时间。
+- **界面克制原则**：不堆砌欢迎大 Banner、巨型 KPI 数字块、无意义英文副标题或高饱和霓虹特效，将主要视口面积留给主机卡片与对象明细。
+
+---
+
+## 4. 内核边界与插件清单
+
+### 4.1 内核常驻能力（不可关闭）
+
+1. **主机身份与探针连接**：管理主机档案、每机独立探针凭据签发/轮换/吊销、心跳新鲜度状态机与异常记录。
+2. **管理员鉴权与端口隔离**：单密钥管理员登录会话（Cookie / `X-OHP-Admin-Key`）与 `:19114` 探针隔离监听。
+3. **统一确认弹窗与只追加审计日志**：主动变更操作经前端 `requestConfirm` 确认与后端 `viaConfirmation` 校验，结果写入 `audit_logs`。
+4. **默认 Geist 主题基线与原生 Claude AI 核心**：作为底层常驻能力始终可用。
+
+### 4.2 10 个可开关内置插件 + 1 个原生内置核心（Claude AI）
+
+所有插件状态持久化于 PostgreSQL `plugin_configs` 表（静态 Demo 模式下存 `localStorage('sc_plugins_v1')`），前端通过 `src/plugins/registry.ts` 自动发现：
+
+| `PluginId` | 中文名 | 类别 | 可开关 | 默认启用 | 主要扩展点与职责 |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| `monitoring` | 监控与磁盘 | `observability` | 是 | 启用 | 首页指标摘要 + 单机「监控与磁盘」页签（去重挂载点） |
+| `systemd` | systemd 服务 | `runtime` | 是 | 启用 | 异常 unit 胶囊 + 单机「systemd」页签 + unit 编辑与重载 |
+| `docker` | Docker 容器 | `runtime` | 是 | 启用 | 容器运行摘要 + 单机「Docker」页签 + 日志/Inspect/Compose 编排编辑 |
+| `network` | 网络与防火墙 | `edge` | 是 | 启用 | 公网暴露端口提示 + 单机「网络与防火墙」页签 + UFW 规则受控管理 |
+| `nginx` | Nginx 站点 | `edge` | 是 | 启用 | 5xx / 证书临期提示 + 单机「Nginx」页签 + 域名/服务双向关联 |
+| `domains` | 域名资产 | `edge` | 是 | 启用 | 一级导航 `/domains` + Cloudflare / 阿里云多账号 DNS 同步与记录管理 |
+| `ssh` | SSH 与公钥 | `security` | 是 | 启用 | 单机「SSH 与公钥」页签 + 授权公钥查看与管理 |
+| `web-ssh` | SSH 网页终端 | `security` | 是 | 启用 | 单机「SSH 终端」页签（xterm.js + WebSocket 中继，`RegisterPlugin` 试点） |
+| `bt-panel` | 宝塔面板 | `integration` | 是 | **关闭** | 单机「宝塔面板」页签 + 主机设置卡片 + `RuntimeProvider`（`RegisterPlugin` 试点） |
+| `looseleaf-theme` | 纸墨手绘主题 | `appearance` | 是 | **关闭** | 可选纸墨手绘外观层，在「系统设置」切换，停用回退默认 Geist |
+| `claude` | Claude 排查助手 | `assistant` | **否**（原生内置核心） | 启用 | 全局右侧抽屉 + 19 个工具 + MCP 端点 + 在「系统设置」统一配置 |
+
+### 4.3 停用插件时的降级行为
+
+1. **隐藏入口 / 回退主题**：停用功能插件立即隐藏对应导航、单机页签与卡片摘要；停用 `looseleaf-theme` 立即回退至 `geist`。
+2. **旧链接提示与后端 403**：通过书签或历史链接访问已停用模块时展示受控停用提示页；后端对应路由返回 `403 plugin_disabled`。
+3. **保留数据且不影响宿主机**：停用操作不删除 `plugin_settings` 或业务表中的任何历史记录，也不会停止宿主机上正在运行的容器、服务或面板；开关变更本身写入 `audit_logs`。
+
+---
+
+## 5. 生产容器拓扑、只读探针与 PostgreSQL 18 存储
+
+### 5.1 四容器生产部署拓扑（`docker-compose.yml`）
 
 ```text
-Layer 3 (前景)  Semantic DOM Controls     reka-ui 语义化交互控件（两种主题共用键盘导航、ARIA 与无障碍焦点环）
-Layer 2 (中层)  Deterministic SVG Ink     仅在 looseleaf-theme 启用时由 src/lib/ink.ts 渲染固定种子手绘墨线（pointer-events: none）
-Layer 1 (底层)  Theme CSS Surface         默认 Vercel Geist 10 阶中性表面与 Materials 细线，或启用插件后切换为温暖宣纸/深炭笔记纸面
+[被控节点 Linux]                               [主控宿主机 Docker Compose (ohp-net)]
+  ohp-probe (非 root 只读用户)                    ├─ ohp-web (Nginx 静态前端 + 反代, :5173 -> :80, read_only)
+   ├─ 读 /proc, /sys, statfs                      ├─ ohp-api (Go ohpd 控制面, cap_drop: ALL)
+   ├─ 只读采集 systemd / Docker / Nginx 状态      │    ├─ 127.0.0.1:18090  管理 API / WebSocket / MCP
+   ├─ 零入站监听端口 (Outbound-Only)  ──HTTPS──▶  │    ├─ 0.0.0.0:19114    纯探针上报 / health / install
+   └─ 不接收、不执行任何远程命令                   │    └─ 挂载 /etc/ohp/ssh（主控 Ed25519 密钥与 known_hosts）
+                                                  ├─ ohp-postgres (postgres:18-alpine, 仅内网, 卷 ohp-pgdata)
+  被控节点 sshd  ◀════ 主控受控 SSH ══════════════  └─ ohp-claude (Claude Code CLI Runner, 内网 :18095, 无宿主机端口)
+                                                       └─ 通过短时 X-OHP-Run-Token 回连 ohp-api /api/v1/mcp
 ```
 
-1. **Paper Surface（纸面层）**：在 `looseleaf-theme` 启用时使用低饱和度纸张底色层级区分画布、卡片与浮层，提供极克制的微纸纹（噪声不透明度控制在 `2%–4%`，不影响文字对比度）；停用后自动回退为干净锐利的 Vercel Geist 背景与 Materials 表面层。
-2. **Deterministic Seeded SVG Ink（确定性墨线层）**：
-   - `src/lib/ink.ts` 采用确定性伪随机算法（如基于 `seed` 字符串哈希驱动 Mulberry32），根据容器尺寸与 `seed` 生成圆角矩形边框、水平/垂直分割线与轻微标记路径。
-   - **确定性约束**：相同 `seed` 在重渲染、切路由、刷新页面后永远产出完全一致的 SVG 路径，避免画面“抖动闪烁”。
-   - **运维克制约束**：线条宽度控制在 `1px–1.25px`，路径微扰振幅 `≤ 0.8px`，仅在 `isLooseleaf === true` 时挂载；严格尊重 `@media (prefers-reduced-motion: reduce)`，关闭非必要的描边或状态过渡动画。
-3. **Semantic DOM Controls（语义化控件层）**：按钮、开关、输入框、标签页、确认弹框、抽屉均使用原生语义或 `reka-ui` 原语构建，确保两种主题下高密度表格与弹框均具备完整的 Tab 焦点顺序、`Esc` 关闭与无障碍属性。
+关键安全边界：
+- **探针出站只读**：`ohp-probe` 以非 root 系统用户运行（systemd 启用 `NoNewPrivileges=true`、`ProtectSystem=strict`），不监听任何端口，上报响应不包含命令下发字段。
+- **双端口隔离**：`:19114` 仅暴露 `GET /api/v1/health`、`POST /api/v1/probe/report`、`GET /install/probe.sh` 与 `GET /install/bin/{filename}`；管理接口、Web SSH 与 `/api/v1/mcp` 仅挂载在 `:18090` 管理端口。
+- **每机独立凭据**：每台节点拥有独立 `credential_id` 与高熵 Token（数据库仅存哈希），支持单机轮换与吊销。
+- **AI 容器凭据隔离**：`ohp-claude` 容器不暴露宿主机端口，不挂载 `/etc/ohp/ssh`，也不持有数据库密码或 `OHP_ADMIN_KEY`。
 
-### 3.2 设计 Token 与明暗切换（Light / Dark / System）
+### 5.2 上报口径与采样新鲜度状态机
 
-核心语义变量在默认主题（`html[data-skin="geist"]`，定义于 `src/styles/theme-geist.css`）与外观插件（`html[data-skin="looseleaf"]`，定义于 `src/styles/theme-looseleaf.css`）下共用统一 Token 契约，通过 `useThemeStore()` 同时管理明暗模式 `'light' | 'dark' | 'system'`（持久化于 `localStorage('sc_theme_mode')`，监听 `prefers-color-scheme` 并同步 `html.dark`）与外观皮肤 `'geist' | 'looseleaf'`（由插件开关驱动并同步 `html[data-skin]`）：
+- **指标采集口径**：CPU 取 `/proc/stat` 窗口差值（无法计算时上报 `null`）；内存按 `MemTotal - MemAvailable` 计算；网络速率过滤 `lo`、`docker*`、`veth*`、`br-*`、`virbr*` 等虚拟网卡；磁盘解析 `/proc/self/mountinfo` 过滤伪文件系统并对同块设备的 bind mount 去重。
+- **新鲜度判定（`online | stale | disconnected`）**：
+  - **缺测 ≠ 0%**：采集失败或受限时保持 `NULL`，前端显示 `缺测` / `—`。
+  - **重复旧样本 ≠ 新采样**：`payload_digest` 连续无变化且超过阈值时，推进 `last_sample_at` 但不推进 `last_sample_changed_at`，标记 `stale`。
+  - **断联 ≠ 故障恢复**：超时未上报时置为 `disconnected`，冻结最后快照并保留全部未解除异常，同时拦截该主机的主动写操作并返回 `409 Conflict`。
 
-| Token 类别 | 核心变量 | 默认内核主题（`geist` 日 / 夜） | Looseleaf 插件主题（温暖宣纸 / 深炭笔记） |
-| :--- | :--- | :--- | :--- |
-| **背景与表面** | `--ds-background-200` / `--ds-background-100`（映射 `--ll-paper` / `--ll-surface`） | `#fafafa` 画布 / `#ffffff` 卡片（夜 `#000000` 纯黑画布 / `#0a0a0a` 卡片） | 暖米白画布、浅宣纸卡片（夜深炭蓝黑画布、炭灰卡片，禁纯 `#000`） |
-| **前景文字** | `--ds-gray-1000` / `--ds-gray-900` / `--ds-gray-700`（映射 `--ll-ink` / `--ll-ink-muted`） | `#171717` / `#666666` 极简高对比（夜 `#ededed` / `#a1a1a1`） | 深炭墨黑、中墨灰、淡铅灰（夜柔和暖粉笔白、浅灰墨） |
-| **边框与 Materials** | `--ds-gray-alpha-400` / `--ds-shadow-border` / `--ll-border` | `1px` 透明叠加细线（日 `#eaeaea` / `rgba(0,0,0,0.08)`，夜 `rgba(255,255,255,0.14)`）与纯中性微阴影 | 细腻钢笔墨线与双笔 SVG 描边（夜柔和银灰粉笔线） |
-| **左侧导航（同极性）** | `--sb-bg` / `--sb-border` / `--sb-active-bg` / `--sb-active-bar` | 同极性浅灰/白侧栏 + `#171717` 激活条（夜 `#000000`/`#0a0a0a` + `#ededed` 激活条） | 纸张侧边活页装订栏与墨线分隔 |
-| **焦点环与状态语义** | `--ds-focus-ring` / `--ds-green/amber/red-*`（映射 `--ll-ok/warn/danger`） | Double-Ring Focus（`2px` 表面隔离 + `4px` `--ds-blue-700`）与 Geist 10 阶无发光语义色 | 钢笔轮廓焦点环与松墨绿 / 赭石琥珀 / 朱砂红 / 褪色茶褐 |
+### 5.3 PostgreSQL 18 生产表结构（`backend/migrations/001`–`019`）
 
-### 3.3 高密度对齐读数规范
-
-- **字体栈**：主界面采用自托管 `'Geist Variable'` 搭配中文系统无衬线字体栈（`PingFang SC` / `Hiragino Sans GB` / `Noto Sans SC` / `Microsoft YaHei`）；所有数值、百分比、IP、端口、时间戳、容器 ID、公钥指纹强制使用自托管 `'Geist Mono Variable'`（`@fontsource-variable/geist-mono`）并开启 `font-variant-numeric: tabular-nums`。
-- **标准化读数单元（`MetricReading.vue`）**：
-  - 统一“短中文标签 + 右对齐等宽读数 + 极细水平墨条（可选）”结构，确保跨卡片纵向扫视时小数点与单位对齐。
-  - **缺测渲染铁律**：当指标为 `null | undefined` 时必须显示 `缺测` 或 `—`（配合 muted 样式），**严禁渲染 `0%` 或空进度条冒充低负载**。
-  - **旧样本提示**：当 `isRepeatedSample` 或 `probeStatus === 'stale'` 时，读数旁叠加褪色/虚线状态标记，并支持悬浮查看 `lastSampleChangedAt`。
-
-### 3.4 UI 反模式清单（严格禁止）
-
-| 禁止项 | 反模式表现 | 正确做法 |
+| 领域 | 核心数据表 | 说明 |
 | :--- | :--- | :--- |
-| **无大 Banner** | 顶部铺设欢迎横幅、插画头图或营销口号 | 页面打开首屏即进入可扫视的「服务器总览」紧凑卡片 |
-| **无装饰性英文** | 为凑设计感堆砌无意义英文副标题（如 `SYSTEM TELEMETRY HUB`） | 全界面采用准确、简练的中文专业术语，仅保留必要技术专有名词（systemd、Docker、Nginx、TLS、HTTP、SSH） |
-| **无霓虹与发光** | 暗黑模式使用高饱和青/紫霓虹边框、玻璃拟态重模糊与彩色发光投影 | 默认 Geist 夜间采用 `#000000` / `#0a0a0a` 高对比与 `1px` 细线层次，Looseleaf 启用时延续深炭纸墨隐喻，均靠清晰色阶区分状态 |
-| **无大数字卡片** | 首屏摆放 4 个巨型 KPI 方块（如 64px 字号显示“在线 5 台”） | 统计计数压缩为顶部筛选条中的紧凑状态胶囊（≤28px 高），把 85% 面积留给主机卡片与对象明细 |
-| **无过度手绘噪点** | 使用大号卡通贴纸、倾斜印章或粗抖动线条破坏数据对齐 | 仅在启用 `looseleaf-theme` 时对容器边线、分割线与小号状态墨标施加克制的确定性微扰 |
+| **主机与探针** | `hosts`、`host_credentials`、`host_metric_snapshots`、`host_inventory_snapshots`、`host_anomalies`、`host_ssh_configs` | 节点主档、独立凭据哈希、指标与资产快照、活跃异常及主控 SSH 目标配置 |
+| **业务与域名** | `projects`、`business_services`、`deployment_instances`、`registered_domains`、`hostname_endpoints`、`endpoint_observations`、`domain_dns_records`、`dns_provider_accounts` | 四层业务拓扑、注册域与入口单点观测、DNS 记录缓存与加密的多账号提供商凭据 |
+| **插件与集成** | `plugin_configs`、`plugin_settings`、`host_bt_bindings` | 插件启停开关、按 `(plugin_id, scope_host_id)` 隔离的 AES-256-GCM 加密设置表、宝塔按主机加密绑定表 |
+| **审计与 AI** | `audit_logs`、`claude_config`、`claude_host_policies`、`claude_sessions`、`claude_messages`、`claude_approvals` | 只追加审计流水、Claude 双引擎全局配置、4 级主机权限策略、多轮会话/消息与交互式 Diff 审批记录 |
 
 ---
 
-## 4. 微内核 + 内置插件机制
+## 6. Claude AI 运维助手架构（原生内置核心）
 
-### 4.1 内核边界（Kernel Core）
+Claude AI 作为不可关闭的原生内置核心运行于控制面侧，由管理员在 `/plugins?tab=settings`（系统设置）中统一配置模型与权限，支持排查、受控变更与外部 MCP 接入。
 
-微内核负责所有无法拆分、且必须保持强一致性的底盘能力，**不可被关闭**：
+### 6.1 双执行引擎与多模型兼容
 
-1. **主机身份（Host Identity）**：管理 `ServerNode` 主档、主机唯一标识、区域/云商、OS/内核版本与归属项目索引。
-2. **连接与通道（Connectivity）**：维护探针上报接收、独立凭据校验、心跳超时判定与采样新鲜度状态机。
-3. **权限与护栏（Permission & Guardrails）**：控制用户身份/只读模式，统一强制执行 Claude 只读限制。
-4. **统一高危确认闸门（Confirmation Gate）**：任何可能影响运行状态的交互（重启容器、重载 systemd/Nginx、切换防火墙规则、添加/吊销 SSH 公钥）都必须调用内核 `requestConfirm(action)`，展示影响主机、目标对象、动作说明与风险提示，经用户显式确认后才可执行。
-5. **统一审计日志（Audit Trail）**：记录每笔已确认操作与插件配置变更（`timestamp`、`actor`、`hostId?`、`targetType`、`targetLabel`、`action`、`result`、`detail`、`viaConfirmation`），支持全局审计与单机审计双视角检索。
-6. **默认主题引擎（Default Vercel Geist Theme Baseline）**：内置标准 Vercel Geist（`html[data-skin="geist"]`）10 阶中性/语义色标、Materials 细线、Double-Ring Focus、同极性左侧栏与日/夜/跟随系统三态明暗切换，确保在未启用或停用任何外观主题插件时界面始终稳定回退。
+`claude_config.runtime_mode` 支持两种运行模式，均兼容 `api_format = 'anthropic'` 与 `api_format = 'openai'`：
 
-### 4.2 9 个内置可开关插件与扩展点清单（8 个功能插件 + 1 个外观主题插件）
-
-所有业务与外观扩展能力均作为内置插件注册到微内核，持久化开关状态（原型阶段存 `localStorage('sc_plugins_v1')`，旧缓存若缺失新增插件键则按 `defaultEnabled` 自动补齐且保留既有开关状态；生产阶段存 PostgreSQL `plugin_configs` 表）：
-
-| `PluginId` | 中文名 | 类别 | 默认状态 | `cardSummaries`（首页卡片注入） | `navItems`（一级导航） | `hostTabs`（单机详情标签） | 其他扩展点 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `monitoring` | 系统监控 | 观测 (`observability`) | 启用 | CPU / 内存 / 负载 / 磁盘最高占比 / 网络速率 | — | 监控与磁盘（去重挂载点） | 指标异常直达 |
-| `systemd` | systemd 服务 | 运行时 (`runtime`) | 启用 | 异常 unit 计数胶囊 | — | systemd | 关联服务实例定位 |
-| `docker` | Docker 容器 | 运行时 (`runtime`) | 启用 | 容器运行/异常摘要 | — | Docker | 关联服务实例定位 |
-| `network` | 网络与防火墙 | 网络安全 (`edge`) | 启用 | 公网暴露端口预警 | — | 网络与防火墙 | 防火墙规则受控切换 |
-| `nginx` | Nginx 站点 | 入口反代 (`edge`) | 启用 | 5xx / 证书临期胶囊 | — | Nginx | 域名/服务三方互跳 |
-| `domains` | 域名资产 | 外部入口 (`edge`) | 启用 | — | 域名资产 (`/domains`) | — | 注册域/入口互跳 |
-| `ssh` | SSH 与公钥 | 访问安全 (`security`) | 启用 | — | — | SSH 与公钥 | 公钥增删与策略审计 |
-| `claude` | Claude 快捷排查 | 辅助排障 (`assistant`) | 启用 | — | — | — | 全局侧栏抽屉 + 各页上下文唤起按钮 |
-| `looseleaf-theme` | Looseleaf 纸墨手绘主题 | 外观主题 (`appearance`) | **关闭** | — | — | — | 扩展外观主题层（双笔 SVG 墨线、活页点阵纸面、硬偏移阴影、装订边与手写标题）；停用回退内核默认 Vercel Geist |
-
-### 4.3 插件停用降级规则（四条硬约束）
-
-当管理员在「插件中心」停用任意插件（例如停用 `docker`、`domains` 或外观插件 `looseleaf-theme`）时，系统严格执行以下降级行为：
-
-1. **撤入口 / 回退默认外观**：功能插件立即隐藏其注册的所有 `navItems`、`hostTabs`、`cardSummaries` 区块及全局快捷唤起按钮，界面布局平滑重排不留空白残影；外观主题插件停用后立即将 `html[data-skin]` 切回 `geist`，无刷新回退至内核默认 Vercel Geist 外观。
-2. **旧链接提示已停用**：通过浏览器书签、历史引用、服务/域名互跳链接或审计记录点击进入已停用插件的路由或 Tab 时，路由守卫与 Tab 容器统一渲染「该内置插件已停用」受控降级页，标明插件名称、当前数据安全说明，并提供“前往插件中心重新启用”按钮（不白屏、不报 404）。
-3. **不删数据**：停用仅作用于控制面装配与可见性，**绝不清理或清空**数据库（或原型 `localStorage`）中的历史监控数据、域名台账、历史聊天会话与内核审计日志；重新启用后数据原样恢复。
-4. **不停服务**：停用面板插件仅停止控制台对该模块的展示与入口挂载，**绝不向受管服务器下发任何停止容器、停止 systemd 单元、关闭 Nginx 或改动 SSH 配置的操作**。同时，插件的启停切换本身作为一次配置变更写入内核审计日志。
-
----
-
-## 5. 后端 `ohpd` (Go + PostgreSQL) 与低权限只读探针 `ohp-probe` 架构
-
-### 5.1 总体架构与零入站安全模型
-
-```text
-[被控节点 Ubuntu/Debian]                       [主宿主机控制面]
-  ohp-probe (低权限只读用户)                       ohpd (Go 单二进制)
-   ├─ 读 /proc, /sys, statfs                       ├─ HTTPS 接收 /api/v1/probe/report
-   ├─ 只读查询 systemd / Docker / Nginx 状态        ├─ 凭据鉴权 + 鲜度状态机 + 异常引擎
-   ├─ 不监听任何端口 (No Inbound Port)  ──HTTPS──▶ ├─ 静态前端 + REST/SSE API
-   └─ 不接收/不执行任何远程命令          (单向推)    ├─ PostgreSQL 16 (元数据/快照/审计)
-                                                   └─ 主控侧 Claude 只读上下文桥接
-```
-
-#### 安全硬边界
-
-- **纯主动上报（Outbound-Only）**：`ohp-probe` 仅向 `ohpd` 发起出站 HTTPS POST 请求，进程内不绑定任何 TCP/UDP 监听端口，天然适配 NAT、内网机器与严格入站防火墙。
-- **不接收命令（Zero Remote Execution）**：上报接口的响应体仅包含协议级控制信息（`ok`、`next_interval_sec`、`server_time`），**不存在命令下发字段与执行器**。即使 `ohpd` 遭到入侵，也无法通过只读探针批量接管被控节点。
-- **每机独立凭据（Per-Host Credential）**：每台节点在内核注册时分配唯一 `credential_id` 与高熵密钥（`ohpd` 数据库仅保存哈希值，请求头携带 `X-Probe-Host-Id`、`X-Probe-Cred-Id` 与 `Authorization: Bearer <token>`）。支持单机吊销与平滑轮换，杜绝“全局共享密钥一泄全崩”。
-- **最小系统权限**：探针以专用非 root 系统用户运行（systemd 单元开启 `NoNewPrivileges=true`、`ProtectSystem=strict`、`ReadOnlyPaths=/`），仅对必要的只读状态源授权，无写入宿主机文件系统权限。
-
-### 5.2 上报协议与指标口径
-
-#### 推荐上报报文结构（`POST /api/v1/probe/report`）
-
-```json
-{
-  "host_id": "hk-prod-01",
-  "credential_id": "cred_hk01_9f2a",
-  "probe_version": "0.3.2",
-  "boot_id": "7e1c4a90-...",
-  "seq": 18422,
-  "collected_at": "2026-11-30T08:30:00Z",
-  "payload_digest": "sha256:4b91e0...",
-  "metrics": {
-    "cpu_pct": 42.6,
-    "mem_used_gb": 5.8,
-    "mem_total_gb": 8.0,
-    "load1": 1.34,
-    "disk_max_pct": 89.4,
-    "net_rx_mbps": 18.2,
-    "net_tx_mbps": null,
-    "uptime_days": 47.3
-  },
-  "disks": [
-    {
-      "mount_point": "/var/lib/docker",
-      "device": "/dev/vdb1",
-      "fs_type": "ext4",
-      "used_gb": 178.8,
-      "total_gb": 200.0,
-      "used_pct": 89.4,
-      "inode_pct": 31.2
-    }
-  ]
-}
-```
-
-#### 核心采集口径（参考哪吒合理实践并明确去重）
-
-1. **CPU / 内存 / 网络**：
-   - CPU 利用率取 `/proc/stat` 连续窗口差值；若因时钟回拨或采样不足无法计算，返回 `null`。
-   - 内存已用按 `MemTotal - MemAvailable` 计算（而非简单的 `MemTotal - MemFree`），贴近真实可用余量。
-   - 网络吞吐基于 `/proc/net/dev` 差值，默认过滤 `lo`、`docker*`、`veth*`、`br-*`、`virbr*` 等虚拟接口，避免容器内环回流量重复计入物理带宽。
-2. **磁盘挂载点去重（Real Mount Deduplication）**：
-   - 解析 `/proc/self/mountinfo`，先剔除伪文件系统（`tmpfs`、`devtmpfs`、`proc`、`sysfs`、`cgroup2`、`overlay`、`squashfs`、`nsfs`、`autofs`）。
-   - 对指向同一块设备（相同 `major:minor` 或规范化后的 `device`）的多个 bind mount，按挂载路径深度与优先级保留主挂载点（例如保留 `/` 或 `/var/lib/docker`，丢弃容器内部映射挂载），防止同一块磁盘被重复累加或触发重复告警。
-
-### 5.3 采样新鲜度与三大语义铁律
-
-`ohpd` 对每台主机分别维护 `last_sample_at`（最近收到合法上报时间）、`last_sample_changed_at`（最近一次原始采样摘要/计数器发生实质变化时间）与 `probe_status`（`online | stale | disconnected`）：
-
-| 语义铁律 | 触发条件 | 服务端处理 | 前端呈现要求 |
-| :--- | :--- | :--- | :--- |
-| **缺测 ≠ 0%** | 某指标因权限受限、采集失败或驱动不支持而上报 `null` | PostgreSQL 保持 `NULL`，不写默认 `0` | 显示 `缺测` / `—`，不渲染 0% 读数条 |
-| **重复旧样本 ≠ 新采样** | 连续上报的 `payload_digest` 或底层采集时间戳未变化且超过新鲜度阈值（如 `>120s`） | 更新 `last_sample_at`，**不推进** `last_sample_changed_at`，置 `is_repeated_sample = true`、`probe_status = 'stale'` | 卡片与详情标记「旧样本」，明确展示最后实质更新时间与采样年龄 |
-| **断联 ≠ 故障恢复** | 超过断联阈值（如 `>180s` 未收到上报） | 置 `probe_status = 'disconnected'`，**冻结最后快照且保留所有未确认异常**，绝不自动清空告警 | 卡片置为断联态，同时保留断联前未解除的磁盘/容器/服务异常胶囊 |
-
-### 5.4 PostgreSQL 核心表规划
-
-- **主机与探针**：`hosts`、`host_credentials`（存哈希与吊销状态）、`host_metric_snapshots`（按天分区或保留高频 7 天 + 降采样 90 天）、`host_inventory_snapshots`（systemd/docker/nginx/ports/disks 最新只读快照）、`host_anomalies`（含 `target_tab` 与 `target_object_id`）。
-- **业务与域名**：`projects`、`business_services`、`deployment_instances`（带 `host_id` + `runtime_type` + `target_object_id` 唯一约束）、`registered_domains`、`hostname_endpoints`（含三方关联外键）、`endpoint_observations`（单点观测记录）。
-- **内核与会话**：`plugin_configs`、`audit_logs`（只追加，按 `created_at` 与 `host_id` 建索引）、`claude_sessions`、`claude_messages`。
-
----
-
-## 6. Claude 主服务器侧只读集成与作用域隔离设计
-
-### 6.1 架构定位与只读护栏
-
-Claude 不以通用聊天机器人形式存在，而是作为 **嵌入主宿主机 `ohpd` 侧的上下文感知只读排查助手**：
-
-- **运行位置**：生产环境中 Claude 实例/API 客户端仅运行在主宿主机侧，严禁将模型凭证暴露给浏览器，也不在被控业务节点部署 AI Agent。
-- **上下文只读组装**：由 `ohpd` 的 `ContextAssembler` 根据会话绑定的 `scope`，从 PostgreSQL 读取脱敏后的只读快照（系统读数、异常列表、最近 N 行只读日志摘录、Nginx 配置摘录、域名观测结果），自动剔除凭据哈希、私钥、环境变量密钥等敏感字段。
-- **执行拦截护栏（Read-Only Guard）**：模型侧不注册任何写工具或 Shell 工具；后端与前端规则层同时检测执行类意图（如“帮我重启容器”“执行 rm/systemctl”“SSH 上去改配置”），触发 `readOnlyGuardTriggered = true`，明确告知只读边界，仅提供核查思路、人工操作指引或指向面板内的受控确认入口。
-
-### 6.2 作用域绑定与防串台规则
-
-每个会话 `ChatSession` 在创建时即绑定不可变的 `ChatScope`：
-
-```ts
-interface ChatScope {
-  type: 'global' | 'host' | 'service' | 'domain'
-  targetId?: string      // 如 'hk-prod-01' | 'svc-prod-api' | 'ep-api-nebula'
-  label: string          // 如 'hk-prod-01 (香港生产)'
-  sublabel?: string      // 如 'Ubuntu 24.04 · 2 项异常'
-  routePath?: string     // 作用域对应的原始视图路由
-}
-```
-
-**防串台铁律**：
-
-1. **会话作用域冻结**：从任意页面（例如当前正在查看「域名资产」）打开历史会话列表并选中一条早期创建的「`hk-prod-01` 主机排查」会话时，该会话**严格维持 `scope = host:hk-prod-01`**，其上下文摘要、引用对象与回答依据绝不漂移到当前页面的域名对象。
-2. **显式切换与新建**：当当前页面上下文与当前打开会话的 `scope` 不一致时，抽屉顶部明确标出「当前会话作用域」与「页面当前对象」，并提供一键按钮“基于当前页面新建排查会话”，杜绝隐式混用上下文。
-3. **可点击引用溯源**：每条助手回复均可附带 `citations: { label, route }[]`，点击即可跳转并高亮对应主机标签、服务实例或域名入口，同时保持右侧会话不断开。
-
-### 6.3 演进路径：原型本地模拟 → 主服务器实例实装
-
-前端通过 `useClaudeStore()` 隔离底层传输与存储实现，确保两阶段切换零 UI 改动：
-
-| 能力维度 | 阶段 A：当前前端原型 | 阶段 B：生产 `ohpd` 接入 |
+| 模式 | 执行路径 | 特点与适用场景 |
 | :--- | :--- | :--- |
-| **会话持久化** | 浏览器 `localStorage('sc_claude_sessions_v1')` | PostgreSQL `claude_sessions` / `claude_messages` |
-| **推理与上下文源** | 前端读取 `useOpsStore()` 实时内存状态，通过规则引擎生成精准排查结论与跳转引用 | `ohpd` 组装数据库只读快照，调用主宿主机侧 Claude 实例（API/本地受控进程） |
-| **传输协议** | 同步/微延迟模拟回复 | `POST /api/v1/claude/sessions/:id/messages` + SSE (`text/event-stream`) 流式输出 |
-| **只读安全校验** | 前端意图识别触发 `readOnlyGuardTriggered` | 后端零写工具权限 + 系统提示词强约束 + 响应策略审计 |
+| **`claude-code`（默认）** | `ohp-api` → 内部请求 `ohp-claude` 容器（`:18095`）运行 Claude Code CLI → 通过短时 `X-OHP-Run-Token` 回连 `POST /api/v1/mcp` | 具备完整多步推理、工具编排与 CLI 会话持久化（`cli_session_id`）。选择 `openai` 格式时，容器内 `deploy/claude-runner/openai-bridge.mjs` 启动本地协议桥接，将 Anthropic Messages 请求透明转换为 OpenAI Chat Completions，兼容 OpenAI、DeepSeek、Ollama 及各类 OpenAI 兼容网关。 |
+| **`direct-api`** | `ohp-api` 直接与上游模型 API 完成多轮工具调用循环 | 不依赖 `ohp-claude` 容器即可运行，部署更轻量，同样支持 Anthropic 与 OpenAI 兼容接口。 |
 
-#### 后续后端演进接口契约
+### 6.2 19 个内置工具清单（`backend/internal/ohpd/claude_tools.go`）
 
-```text
-GET    /api/v1/claude/sessions                 # 拉取历史会话列表（含冻结的 scope 元信息）
-POST   /api/v1/claude/sessions                 # 按指定 scope 创建新会话（校验目标对象存在性）
-GET    /api/v1/claude/sessions/:id             # 获取完整消息流与 citations
-POST   /api/v1/claude/sessions/:id/messages    # 发送追问，SSE 流式返回增量文本、citations 与 guard 标记
-DELETE /api/v1/claude/sessions/:id             # 删除会话记录（写内核审计）
-```
+| 类别 | 数量 | 工具名 | 安全与执行方式 |
+| :--- | :---: | :--- | :--- |
+| **只读观测与终端入口** | 15 | `list_hosts`、`get_host_detail`、`list_services`、`list_domains`、`read_docker_logs`、`inspect_docker`、`read_compose_file`、`read_systemd_unit`、`read_journalctl`、`list_host_processes`、`get_live_network`、`nginx_test`、`open_web_ssh`、`inspect_host_disk_usage`、`ssh_readonly_inspect` | 在 `read_only` 及以上权限可用；SSH 只读排查严格受白名单命令与安全管道限制，禁止重定向与写命令 |
+| **受控写操作与配置编辑** | 3 | `run_host_action`、`write_compose_file`、`write_systemd_unit` | 受主机授权等级与全局写急停开关约束；写文件前自动做语法校验与备份，失败自动回滚 |
+| **限时调试通道** | 1 | `ssh_debug_exec` | 仅在目标主机显式开启且未过期的临时调试窗口内暴露；内置高危黑名单，禁止破坏性命令、停止 `sshd`/`ohp-*` 及读取 `/etc/ohp/*` 密钥 |
+
+### 6.3 4 级按主机授权策略、Diff 审批与画中画终端
+
+1. **4 级主机权限策略（`claude_host_policies.permission_tier`）** + **全局写操作急停开关（`global_write_kill_switch`）**：
+   - `disabled`：禁止 AI 访问该主机（连只读工具也拦截）。
+   - `read_only`（默认）：仅允许执行 15 个只读工具，拦截所有写工具。
+   - `confirm_write`：允许提出受控写操作，但执行前自动创建挂起记录写入 `claude_approvals` 并在抽屉弹出 **Diff 审批卡片**，必须经管理员点击批准（`POST /api/v1/claude/approvals/{id}/decision`）后才真正执行。
+   - `full_access`：允许直接执行白名单内的受控运维动作与配置写入，但仍受危险命令黑名单、`global_write_kill_switch` 与完整审计日志约束。
+2. **画中画实时终端（PiP Live Terminal，`ClaudeLiveTerminalPip.vue`）**：
+   - AI 执行 SSH 工具或通过 `open_web_ssh` 建议打开终端时，可在不遮挡主界面与对话流的前提下通过悬浮画中画窗口实时观察执行输出，或一键切入交互式 Web SSH。
+3. **会话作用域冻结与防串台**：
+   - 每个 `claude_sessions` 记录在创建时绑定不可变的 `scope`（`global | host | service | domain`）。跨页面切换并恢复历史会话时，上下文严格维持原作用域；若当前页面对象与会话作用域不一致，抽屉顶部给出明确提示并支持一键新建对应作用域会话。
+
+### 6.4 生产后端接口与标准 MCP 端点
+
+- **配置与权限**：`GET/PUT /api/v1/claude/config`、`POST /api/v1/claude/config/test`、`POST /api/v1/claude/config/models`、`GET /api/v1/claude/policies`、`GET/PUT /api/v1/claude/hosts/{id}/policy`、`POST /api/v1/claude/hosts/{id}/debug-shell`
+- **会话与审批**：`GET/POST /api/v1/claude/sessions`、`GET/PATCH/DELETE /api/v1/claude/sessions/{id}`、`POST /api/v1/claude/sessions/{id}/messages`（SSE 流式输出思考过程、工具调用、审批请求与增量回复）、`POST /api/v1/claude/sessions/{id}/cancel`、`POST /api/v1/claude/sessions/{id}/compact`、`POST /api/v1/claude/approvals/{id}/decision`
+- **标准 MCP Streamable HTTP（`POST /api/v1/mcp`）**：实现 JSON-RPC 2.0（协议版本 `2025-03-26`，支持 `initialize`、`ping`、`tools/list`、`tools/call`），供 `ohp-claude` 容器通过临时 `X-OHP-Run-Token` 调用，也可供外部 MCP 客户端携带 `X-OHP-Admin-Key` 接入，且关闭了单请求 30s 写超时以支持交互式 Diff 审批等待。
 
 ---
 
-## 7. 原型验证清单与演进对齐基线
+## 7. 架构验收核对基线
 
-为保证原型不仅是静态界面，而是可直接验收上述所有架构边界的“活规格”，前端原型与后续 `ohpd` 实现共同遵循以下核验基线：
+以下基线同时适用于生产部署验收与静态 Demo 回归核对：
 
-1. **巡检效率**：默认进入「服务器总览」即可在一屏内扫过 6–7 台 Ubuntu/Debian 主机，点击异常胶囊直达具体挂载点、Docker 容器、systemd 单元或 Nginx 站点。
-2. **探针三铁律可视化**：数据集明确覆盖「部分指标缺测（显示缺测非 0%）」、「重复旧样本（`stale` + `lastSampleChangedAt` 滞后）」与「节点断联仍保留未确认异常（断联≠恢复）」。
-3. **跨机拓扑与边界**：覆盖「香港 Docker + 东京 systemd 跨机混布服务（单实例退出但入口 200）」与「同名 `node`/`worker` 进程不自动合并」。
-4. **域名双层与互跳**：覆盖「注册域手动续费临期」、「DNS 匹配但站点 502」、「单点观测免责提示」、「TLS 临期」及域名 ↔ 服务 ↔ 主机 Nginx 三方双向跳转。
-5. **微内核控制流与主题插件化**：9 个内置插件（8 个功能插件默认启用 + 1 个 `looseleaf-theme` 外观主题插件默认关闭，开箱呈现标准 Vercel Geist 默认主题）独立开关且持久化；功能插件停用后入口消失、旧链给出优雅停用提示、数据与审计留存，外观插件停用后秒回 Vercel Geist（`html[data-skin="geist"]`）；模拟写入操作（公钥增删、防火墙切换、服务重载等）与插件开关变更全部落盘审计日志。
-6. **Claude 作用域隔离**：支持从首页、单机、服务、域名带上下文一键唤起，切换页面恢复历史会话不串台，输入运维执行类指令时触发只读拦截。
+1. **多机巡检效率**：默认进入 `/`（服务器总览）一屏扫过多台主机，点击异常胶囊直达 `/hosts/:hostId?tab=<tab>&focus=<id>` 并高亮具体对象。
+2. **探针语义准确**：缺测指标显示 `缺测` / `—` 而非 `0%`，重复旧样本标记 `stale` 并保留 `lastSampleChangedAt`，断联节点保留未解除异常并拦截写操作（`409`）。
+3. **跨机拓扑与域名三方互跳**：支持同一服务跨机异构混布（实例异常与入口状态分离展示）、同名进程不自动归并，以及域名入口 ↔ 服务 ↔ 主机 Nginx 双向跳转与单点观测提示。
+4. **插件热开关与主题切换**：10 个可开关内置插件 + 1 个原生内置核心（Claude AI）职责清晰；停用插件后入口消失、旧链展示停用提示、后端返回 `403 plugin_disabled`、数据与宿主机服务不受影响；外观主题在默认 Geist（日间 / 夜间柔炭灰 `#111113`/`#18181b`）与可选 `looseleaf-theme` 间无刷新切换。
+5. **Claude AI 双引擎与权限控制**：支持 `claude-code`（含 Anthropic ↔ OpenAI 桥接）与 `direct-api` 双引擎、19 个工具、4 级按主机授权、交互式 Diff 审批、画中画实时终端与标准 `POST /api/v1/mcp` 端点，且绝不暴露在 `:19114` 探针端口。

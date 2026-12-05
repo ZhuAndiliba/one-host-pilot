@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        欢迎提出改进建议！OH Pilot 坚持「高密度与低噪声并存、只读默认安全、事实与推断分离（缺测 ≠ 0%、旧样本 ≠ 新采样、断联 ≠ 恢复）」原则，描述清楚真实运维场景有助于我们快速评估。
+        欢迎提出功能建议或体验优化，尽量说明你的真实使用场景。
 
   - type: dropdown
     id: category
@@ -16,7 +16,7 @@ body:
         - 核心运维与巡检体验
         - UI 视觉与交互（Geist / 纸墨主题）
         - 服务拓扑与域名资产
-        - Claude AI 运维中枢 / MCP
+        - Claude AI 运维助手 / MCP
         - 安全模型、审计与权限
         - Docker 部署与安装脚本
         - 官网与使用指南文档
@@ -35,8 +35,8 @@ body:
   - type: textarea
     id: proposal
     attributes:
-      label: 期望方案与行为边界
-      description: 描述你期望的交互、接口或配置方式，以及在异常/断联/停用状态下的表现
+      label: 期望方案与行为说明
+      description: 描述你期望的交互、接口或配置方式，以及在异常、断联或停用状态下的表现
     validations:
       required: true
 

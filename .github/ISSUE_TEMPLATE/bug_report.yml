@@ -17,7 +17,7 @@ body:
         - 前端控制台 (ohp-web / src)
         - Go 控制面后端 (ohp-api / backend)
         - 只读探针 (ohp-probe)
-        - Claude AI 运维中枢 (ohp-claude / MCP)
+        - Claude AI 运维助手 (ohp-claude / MCP)
         - Web SSH 终端
         - 域名与 DNS 资产 (domains)
         - 插件系统与配置
