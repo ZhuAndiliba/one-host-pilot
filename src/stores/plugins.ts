@@ -11,6 +11,8 @@ const DEFAULT_ACTOR = 'admin'
 
 const VALID_PLUGIN_IDS = new Set<string>(ALL_REGISTERED_PLUGINS.map((p) => p.id))
 const TOGGLEABLE_PLUGINS = ALL_REGISTERED_PLUGINS.filter((p) => p.toggleable !== false)
+// Appearance skins are switched from the theme toggle, not the plugin center, so they are not counted.
+const COUNTED_PLUGINS = TOGGLEABLE_PLUGINS.filter((p) => p.category !== 'appearance')
 
 function createDefaultMap(): Record<PluginId, boolean> {
   const map = {} as Record<PluginId, boolean>
@@ -45,10 +47,10 @@ const functionalPlugins = computed<PluginWithState[]>(() =>
 )
 
 const enabledCount = computed<number>(
-  () => TOGGLEABLE_PLUGINS.filter((meta) => enabledMap.value[meta.id] === true).length,
+  () => COUNTED_PLUGINS.filter((meta) => enabledMap.value[meta.id] === true).length,
 )
 
-const totalCount = computed<number>(() => TOGGLEABLE_PLUGINS.length)
+const totalCount = computed<number>(() => COUNTED_PLUGINS.length)
 
 function getPlugin(id: PluginId): PluginWithState | undefined {
   const meta = getRegisteredPlugin(id)
