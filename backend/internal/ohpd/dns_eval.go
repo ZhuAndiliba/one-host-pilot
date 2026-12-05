@@ -233,10 +233,10 @@ func reconcileEndpointDNS(ep *protocol.HostnameEndpoint, storedStatus string) {
 			ep.DNSMatch = true
 			return
 		}
-		// Pre-probe observations from Nginx discovery store resolved A/AAAA IPs while
-		// provider sync later aligned record_type to CNAME; treat as unverified until
-		// an explicit CNAME probe runs.
-		if stored == "" && allValuesAreIPs(obsVals) {
+		// Discovery observations store resolved A/AAAA IPs (with empty or "unverified"
+		// status) while provider sync aligns record_type to CNAME; treat as unverified
+		// until an explicit CNAME probe runs (never flag a resolved IP as a CNAME mismatch).
+		if (stored == "" || stored == DNSStatusUnverified) && allValuesAreIPs(obsVals) {
 			ep.DNSStatus = DNSStatusUnverified
 			ep.DNSMatch = true
 			return

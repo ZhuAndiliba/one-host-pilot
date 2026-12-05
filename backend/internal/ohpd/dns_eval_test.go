@@ -148,16 +148,18 @@ func TestEvaluateAndReconcileEndpointDNS(t *testing.T) {
 	})
 
 	t.Run("CNAME with discovery IP observation stays unverified before CNAME probe", func(t *testing.T) {
-		ep := protocol.HostnameEndpoint{
-			FQDN:          "edge.example.net",
-			RecordType:    "CNAME",
-			ExpectedValue: "edge.example.net.cdn.example-dns.net",
-			ObservedValue: strPtr("124.232.159.166"),
-			ObservedAt:    "2026-12-02T05:35:57Z",
-		}
-		reconcileEndpointDNS(&ep, "")
-		if ep.DNSStatus != DNSStatusUnverified || !ep.DNSMatch {
-			t.Fatalf("expected unverified + dnsMatch=true for pre-probe CNAME IP obs, got status=%q match=%v", ep.DNSStatus, ep.DNSMatch)
+		for _, stored := range []string{"", DNSStatusUnverified} {
+			ep := protocol.HostnameEndpoint{
+				FQDN:          "edge.example.net",
+				RecordType:    "CNAME",
+				ExpectedValue: "edge.example.net.cdn.example-dns.net",
+				ObservedValue: strPtr("124.232.159.166"),
+				ObservedAt:    "2026-12-02T05:35:57Z",
+			}
+			reconcileEndpointDNS(&ep, stored)
+			if ep.DNSStatus != DNSStatusUnverified || !ep.DNSMatch {
+				t.Fatalf("expected unverified + dnsMatch=true for pre-probe CNAME IP obs (stored=%q), got status=%q match=%v", stored, ep.DNSStatus, ep.DNSMatch)
+			}
 		}
 	})
 }

@@ -1924,6 +1924,43 @@ func (s *PGStore) ApplyDiscoveryPlan(ctx context.Context, hostID string, plan Di
 		if health == "" {
 			health = "unknown"
 		}
+		obsVal := obs.ObservedValue
+		obsMatch := obs.DNSMatch
+		obsStatus := obs.DNSStatus
+		obsFrom := obs.ObservedFrom
+
+		// Discovery only performs A/AAAA IP lookups; do not downgrade a verified CNAME
+		// observation (from an explicit CNAME probe) back to an unverified IP-only row.
+		if obsVal != nil && (obsStatus == "" || obsStatus == DNSStatusUnverified) && allValuesAreIPs(splitObservedValues(*obsVal)) {
+			var (
+				epRecType     string
+				prevObsVal    *string
+				prevDNSMatch  bool
+				prevDNSStatus string
+				prevObsFrom   string
+			)
+			if qerr := tx.QueryRow(ctx, `
+				SELECT e.record_type, o.observed_value, o.dns_match, o.dns_status, o.observed_from
+				FROM hostname_endpoints e
+				JOIN endpoint_observations o ON o.endpoint_id = e.id
+				WHERE e.id = $1
+				ORDER BY o.observed_at DESC, o.id DESC
+				LIMIT 1
+			`, epID).Scan(&epRecType, &prevObsVal, &prevDNSMatch, &prevDNSStatus, &prevObsFrom); qerr == nil {
+				if strings.EqualFold(strings.TrimSpace(epRecType), "CNAME") &&
+					normalizeDNSStatus(prevDNSStatus) == DNSStatusMatched &&
+					prevObsVal != nil && strings.TrimSpace(*prevObsVal) != "" {
+					v := *prevObsVal
+					obsVal = &v
+					obsMatch = prevDNSMatch
+					obsStatus = prevDNSStatus
+					if strings.TrimSpace(prevObsFrom) != "" {
+						obsFrom = prevObsFrom
+					}
+				}
+			}
+		}
+
 		_, err := tx.Exec(ctx, `
 			INSERT INTO endpoint_observations (
 				endpoint_id, observed_value, dns_match, dns_status, observed_from, observed_at,
@@ -1931,7 +1968,7 @@ func (s *PGStore) ApplyDiscoveryPlan(ctx context.Context, hostID string, plan Di
 				http_status, http_latency_ms, endpoint_health
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10, NULL, $11)
 		`,
-			epID, obs.ObservedValue, obs.DNSMatch, obs.DNSStatus, obs.ObservedFrom, obs.ObservedAt.UTC(),
+			epID, obsVal, obsMatch, obsStatus, obsFrom, obs.ObservedAt.UTC(),
 			tlsStatus, obs.TLSIssuer, obs.TLSDaysLeft, obs.HTTPStatus, health,
 		)
 		if err != nil {
