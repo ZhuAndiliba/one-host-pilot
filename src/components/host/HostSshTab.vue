@@ -118,7 +118,7 @@ const isPolicyUnavailable = computed(
                       : 'muted'
               "
               size="xs"
-              class="max-w-full whitespace-normal text-left leading-tight"
+              class="max-w-full h-auto min-h-5 py-0.5 whitespace-normal text-left leading-tight"
             >
               {{ rootLoginLabel(sshPolicy.permitRootLogin) }}
             </Badge>

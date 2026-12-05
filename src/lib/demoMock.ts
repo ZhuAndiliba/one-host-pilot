@@ -2031,6 +2031,13 @@ export function resetDemoState(): void {
   }
   activeApprovalWaiters.clear()
   state = createInitialDemoState()
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.removeItem(DEMO_STATE_KEY)
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function clone<T>(val: T): T {
@@ -3131,14 +3138,20 @@ export async function handleDemoApiRequest<T>(
           break
         }
         case 'bt_project_start':
+        case 'bt_project_restart':
         case 'bt_project_stop': {
           const proj = ov.projects.find((p) => p.name === params.name)
-          if (proj) proj.runStatus = body.action === 'bt_project_start' ? 'running' : 'stopped'
+          if (proj) proj.runStatus = body.action === 'bt_project_stop' ? 'stopped' : 'running'
           break
         }
         case 'bt_crontab_toggle': {
           const cron = ov.crontabs.find((c) => c.id === targetId)
           if (cron) cron.status = String(cron.status) === '1' ? '0' : '1'
+          break
+        }
+        case 'bt_database_backup': {
+          const db = ov.databases.find((d) => d.id === targetId || d.name === params.name)
+          if (db) db.backupCount += 1
           break
         }
       }
