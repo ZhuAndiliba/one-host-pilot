@@ -39,7 +39,7 @@ OH Pilot 不会把“进程活着”和“公网能打开”混为一谈：
 
 - **到期与临期提醒**：汇总所属云商账号、注册商、到期日期，到期前 30 天内自动标出临期提醒。若当前服务商 API 暂未返回到期时间，界面会明确标注「到期日未同步」，绝不会误报成 `0 天` 到期。
 - **权威 NS 归属校验**：控制面会查询公网权威 NS 记录，并与已绑定的云商账号比对：
-  - **已托管（Cloudflare DNS / 阿里云 DNS）**：表示域名当前生效的权威解析确实在该账号下，点开右侧抽屉即可直接**查看、新增、修改、删除** `A / AAAA / CNAME / TXT / MX` 等记录，每次变更自动写入操作记录。
+  - **已托管（Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod）**：表示域名当前生效的权威解析确实在该账号下，点开右侧抽屉即可直接**查看、新增、修改、删除** `A / AAAA / CNAME / TXT / MX` 等记录，每次变更自动写入操作记录。
   - **外部托管 NS（如「DNS 不在阿里云」）**：例如域名在阿里云买，但 NS 已经切去了 Cloudflare。面板会明确提示当前真正托管 NS 的服务商，避免在旧后台改半天记录却始终不生效。
 - **在线开关 Cloudflare 小黄云**：对于托管在 Cloudflare 的 `A / AAAA / CNAME` 记录，新增或编辑记录时可直接切换 **Cloudflare 代理** 开关（`已代理` / `仅 DNS`），并支持把 TTL 设为 `1`（自动）。
 
@@ -73,7 +73,7 @@ OH Pilot 不会把“进程活着”和“公网能打开”混为一谈：
 
 配置入口：**`插件与设置 → 插件中心 → 域名资产 → 配置`**，或者直接在 **域名资产** 页右上角点击 **配置域名商**。
 
-支持同时绑定多个 Cloudflare 和阿里云账号（适合个人域名与团队域名分开管理）。所有 API Token 和 AccessKey 均由控制面使用 `OHP_SECRET_KEY` 经 **AES-256-GCM 加密**存入数据库，界面只展示脱敏掩码。
+支持同时绑定多个 Cloudflare、阿里云、腾讯云 DNS（API 3.0）与旧版 DNSPod（Token）账号（适合个人域名与团队域名分开管理）。所有 API Token、AccessKey 与 SecretKey 均由控制面使用 `OHP_SECRET_KEY` 经 **AES-256-GCM 加密**存入数据库，界面只展示脱敏掩码。
 
 ### 方式一：Cloudflare Custom API Token（推荐）
 
@@ -96,6 +96,24 @@ OH Pilot 不会把“进程活着”和“公网能打开”混为一谈：
 2. 填写登录名称（例如 `oh-pilot-dns`），访问方式勾选 **使用永久 AccessKey 访问**（不要勾选控制台访问），点击确定后保存好页面显示的 **AccessKey ID** 与 **AccessKey Secret**。
 3. 回到用户列表，点击刚创建用户右侧的 **添加权限**，搜索并勾选 **`AliyunDNSFullAccess`**（云解析 DNS 管理权限）；如果希望同时同步万网注册域名的到期日，可额外勾选 **`AliyunDomainReadOnlyAccess`**，点确定保存。
 4. 回到 OH Pilot 的 **配置域名商** 弹窗，新增阿里云账号并填入 **AccessKey ID** 与 **AccessKey Secret**，测试连通后保存并同步。
+
+### 方式三：腾讯云 DNS（API 3.0，推荐）
+
+推荐在腾讯云访问管理（CAM）中创建最小权限子账号（仅授权 DNSPod 解析权限）：
+
+1. 登录腾讯云控制台，进入 **访问管理（CAM）→ 用户 → 用户列表 → 新建用户**，选择「自定义创建」并勾选 **编程访问**。
+2. 为该子账号关联策略 **`QcloudDNSPodFullAccess`**（如仅需只读同步可改选 **`QcloudDNSPodReadOnlyAccess`**）。
+3. 创建完成后保存生成的 **SecretId** 与 **SecretKey**。
+4. 回到 OH Pilot 的 **配置域名商** 弹窗，选择 **腾讯云 API 3.0**，填入 **SecretId** 与 **SecretKey**，测试连通后保存并同步。
+
+### 方式四：旧版 DNSPod（Token）
+
+适用于仍在使用旧版 `dnsapi.cn` DNSPod Token 的存量账号：
+
+1. 登录 DNSPod 控制台 → **密钥管理 → DNSPod Token → 创建密钥**，记录生成的 **ID** 与 **Token**。
+2. 回到 OH Pilot 的 **配置域名商** 弹窗，选择 **DNSPod (Token)**，填入 **Token ID** 与 **Token**，测试连通后保存并同步。
+
+> 腾讯云 DNS 与旧版 DNSPod 的 DNS API 不返回域名注册商到期日与 DNSSEC 状态，界面会按「缺测不伪造」原则保持留空，不会误报到期告警。
 
 ---
 

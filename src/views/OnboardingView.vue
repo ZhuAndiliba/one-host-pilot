@@ -527,9 +527,31 @@ const dnsAccountName = ref('')
 const dnsCfToken = ref('')
 const dnsAliyunId = ref('')
 const dnsAliyunSecret = ref('')
+const dnsTencentSecretId = ref('')
+const dnsTencentSecretKey = ref('')
+const dnsDnspodTokenId = ref('')
+const dnsDnspodToken = ref('')
 const dnsSaving = ref(false)
 const dnsTesting = ref(false)
 const dnsFeedback = ref<{ ok: boolean; message: string } | null>(null)
+
+const defaultDnsAccountName = computed(() => {
+  switch (dnsProvider.value) {
+    case 'cloudflare':
+      return 'Cloudflare 主账号'
+    case 'aliyun':
+      return '阿里云 DNS 主账号'
+    case 'tencentcloud':
+      return '腾讯云 DNS 主账号'
+    case 'dnspod':
+      return 'DNSPod 主账号'
+  }
+})
+
+function selectDnsProvider(next: DNSProviderKind) {
+  dnsProvider.value = next
+  dnsFeedback.value = null
+}
 
 // Expandable Claude quick-config form
 const claudeFormOpen = ref(false)
@@ -579,26 +601,57 @@ function handleClaudeFormatChange(fmt: ClaudeAPIFormat) {
   }
 }
 
+function buildDnsCredsPayload(): {
+  error?: string
+  creds?: {
+    cloudflareApiToken?: string
+    aliyunAccessKeyId?: string
+    aliyunAccessKeySecret?: string
+    tencentCloudSecretId?: string
+    tencentCloudSecretKey?: string
+    dnspodTokenId?: string
+    dnspodToken?: string
+  }
+} {
+  switch (dnsProvider.value) {
+    case 'cloudflare': {
+      const token = dnsCfToken.value.trim()
+      if (!token) return { error: '请填写 Cloudflare API Token。' }
+      return { creds: { cloudflareApiToken: token } }
+    }
+    case 'aliyun': {
+      const akId = dnsAliyunId.value.trim()
+      const akSecret = dnsAliyunSecret.value.trim()
+      if (!akId || !akSecret) return { error: '请填写阿里云 AccessKey ID 与 AccessKey Secret。' }
+      return { creds: { aliyunAccessKeyId: akId, aliyunAccessKeySecret: akSecret } }
+    }
+    case 'tencentcloud': {
+      const sid = dnsTencentSecretId.value.trim()
+      const skey = dnsTencentSecretKey.value.trim()
+      if (!sid || !skey) return { error: '请填写腾讯云 SecretId 与 SecretKey。' }
+      return { creds: { tencentCloudSecretId: sid, tencentCloudSecretKey: skey } }
+    }
+    case 'dnspod': {
+      const tid = dnsDnspodTokenId.value.trim()
+      const tok = dnsDnspodToken.value.trim()
+      if (!tid || !tok) return { error: '请填写 DNSPod Token ID 与 Token。' }
+      return { creds: { dnspodTokenId: tid, dnspodToken: tok } }
+    }
+  }
+}
+
 async function handleTestDnsDraft() {
   dnsFeedback.value = null
-  if (dnsProvider.value === 'cloudflare' && !dnsCfToken.value.trim()) {
-    dnsFeedback.value = { ok: false, message: '请先填写 Cloudflare API Token。' }
-    return
-  }
-  if (dnsProvider.value === 'aliyun' && (!dnsAliyunId.value.trim() || !dnsAliyunSecret.value.trim())) {
-    dnsFeedback.value = { ok: false, message: '请先填写阿里云 AccessKey ID 与 AccessKey Secret。' }
+  const { error, creds } = buildDnsCredsPayload()
+  if (error || !creds) {
+    dnsFeedback.value = { ok: false, message: error || '请先完整填写凭证。' }
     return
   }
   dnsTesting.value = true
   try {
     const res = await ohpApi.testDnsProviders({
       provider: dnsProvider.value,
-      ...(dnsProvider.value === 'cloudflare'
-        ? { cloudflareApiToken: dnsCfToken.value.trim() }
-        : {
-            aliyunAccessKeyId: dnsAliyunId.value.trim(),
-            aliyunAccessKeySecret: dnsAliyunSecret.value.trim(),
-          }),
+      ...creds,
     })
     const item = res.results[0]
     dnsFeedback.value = {
@@ -617,15 +670,10 @@ async function handleTestDnsDraft() {
 
 async function handleSaveDnsAccount() {
   dnsFeedback.value = null
-  const name =
-    dnsAccountName.value.trim() ||
-    (dnsProvider.value === 'cloudflare' ? 'Cloudflare 主账号' : '阿里云 DNS 主账号')
-  if (dnsProvider.value === 'cloudflare' && !dnsCfToken.value.trim()) {
-    dnsFeedback.value = { ok: false, message: '请填写 Cloudflare API Token。' }
-    return
-  }
-  if (dnsProvider.value === 'aliyun' && (!dnsAliyunId.value.trim() || !dnsAliyunSecret.value.trim())) {
-    dnsFeedback.value = { ok: false, message: '请填写阿里云 AccessKey ID 与 AccessKey Secret。' }
+  const name = dnsAccountName.value.trim() || defaultDnsAccountName.value
+  const { error, creds } = buildDnsCredsPayload()
+  if (error || !creds) {
+    dnsFeedback.value = { ok: false, message: error || '请完整填写凭证。' }
     return
   }
   dnsSaving.value = true
@@ -634,12 +682,7 @@ async function handleSaveDnsAccount() {
       provider: dnsProvider.value,
       name,
       enabled: true,
-      ...(dnsProvider.value === 'cloudflare'
-        ? { cloudflareApiToken: dnsCfToken.value.trim() }
-        : {
-            aliyunAccessKeyId: dnsAliyunId.value.trim(),
-            aliyunAccessKeySecret: dnsAliyunSecret.value.trim(),
-          }),
+      ...creds,
     })
     if (res.ok) {
       dnsFeedback.value = { ok: true, message: res.message || `已保存账号「${name}」。` }
@@ -647,6 +690,10 @@ async function handleSaveDnsAccount() {
       dnsCfToken.value = ''
       dnsAliyunId.value = ''
       dnsAliyunSecret.value = ''
+      dnsTencentSecretId.value = ''
+      dnsTencentSecretKey.value = ''
+      dnsDnspodTokenId.value = ''
+      dnsDnspodToken.value = ''
       await opsStore.refreshDnsAccounts()
     } else {
       dnsFeedback.value = { ok: false, message: res.message || '保存 DNS 账号失败。' }
@@ -1607,7 +1654,7 @@ onBeforeUnmount(() => {
                       </Badge>
                     </div>
                     <p class="text-xs text-ink-muted">
-                      接入 Cloudflare 或阿里云 DNS，自动巡检站点 TLS 证书、HTTP 存活与解析一致性。
+                      接入 Cloudflare、阿里云、腾讯云 DNS 或 DNSPod，自动巡检站点 TLS 证书、HTTP 存活与解析一致性。
                     </p>
                   </div>
                 </div>
@@ -1643,7 +1690,7 @@ onBeforeUnmount(() => {
                         ? 'border-primary bg-primary text-primary-foreground'
                         : 'border-border bg-card text-muted-foreground hover:text-foreground'
                     "
-                    @click="dnsProvider = 'cloudflare'"
+                    @click="selectDnsProvider('cloudflare')"
                   >
                     Cloudflare
                   </button>
@@ -1655,9 +1702,33 @@ onBeforeUnmount(() => {
                         ? 'border-primary bg-primary text-primary-foreground'
                         : 'border-border bg-card text-muted-foreground hover:text-foreground'
                     "
-                    @click="dnsProvider = 'aliyun'"
+                    @click="selectDnsProvider('aliyun')"
                   >
                     阿里云 DNS
+                  </button>
+                  <button
+                    type="button"
+                    class="h-7 cursor-pointer rounded-md border px-2.5 text-xs font-medium transition-colors"
+                    :class="
+                      dnsProvider === 'tencentcloud'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                    "
+                    @click="selectDnsProvider('tencentcloud')"
+                  >
+                    腾讯云 API 3.0
+                  </button>
+                  <button
+                    type="button"
+                    class="h-7 cursor-pointer rounded-md border px-2.5 text-xs font-medium transition-colors"
+                    :class="
+                      dnsProvider === 'dnspod'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                    "
+                    @click="selectDnsProvider('dnspod')"
+                  >
+                    DNSPod (Token)
                   </button>
                 </div>
 
@@ -1667,7 +1738,7 @@ onBeforeUnmount(() => {
                     <Input
                       v-model="dnsAccountName"
                       size="sm"
-                      :placeholder="dnsProvider === 'cloudflare' ? 'Cloudflare 主账号' : '阿里云 DNS 主账号'"
+                      :placeholder="defaultDnsAccountName"
                     />
                   </div>
 
@@ -1682,7 +1753,7 @@ onBeforeUnmount(() => {
                     />
                   </div>
 
-                  <template v-else>
+                  <template v-else-if="dnsProvider === 'aliyun'">
                     <div class="space-y-1">
                       <label class="block text-[11px] font-medium text-ink">AccessKey ID</label>
                       <Input
@@ -1700,6 +1771,52 @@ onBeforeUnmount(() => {
                         type="password"
                         class="font-mono-num"
                         placeholder="输入阿里云 AccessKey Secret"
+                      />
+                    </div>
+                  </template>
+
+                  <template v-else-if="dnsProvider === 'tencentcloud'">
+                    <div class="space-y-1">
+                      <label class="block text-[11px] font-medium text-ink">SecretId</label>
+                      <Input
+                        v-model="dnsTencentSecretId"
+                        size="sm"
+                        type="password"
+                        class="font-mono-num"
+                        placeholder="输入腾讯云 API 3.0 SecretId"
+                      />
+                    </div>
+                    <div class="space-y-1 sm:col-span-2">
+                      <label class="block text-[11px] font-medium text-ink">SecretKey</label>
+                      <Input
+                        v-model="dnsTencentSecretKey"
+                        size="sm"
+                        type="password"
+                        class="font-mono-num"
+                        placeholder="输入腾讯云 API 3.0 SecretKey"
+                      />
+                    </div>
+                  </template>
+
+                  <template v-else>
+                    <div class="space-y-1">
+                      <label class="block text-[11px] font-medium text-ink">Token ID</label>
+                      <Input
+                        v-model="dnsDnspodTokenId"
+                        size="sm"
+                        type="password"
+                        class="font-mono-num"
+                        placeholder="输入旧版 DNSPod Token ID"
+                      />
+                    </div>
+                    <div class="space-y-1 sm:col-span-2">
+                      <label class="block text-[11px] font-medium text-ink">Token</label>
+                      <Input
+                        v-model="dnsDnspodToken"
+                        size="sm"
+                        type="password"
+                        class="font-mono-num"
+                        placeholder="输入旧版 DNSPod Token"
                       />
                     </div>
                   </template>

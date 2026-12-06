@@ -290,4 +290,4 @@ sudo userdel ohp-probe 2>/dev/null || true
 ## 下一步
 
 - 节点上线后，查看 [单机日常运维与插件](./host-operations.md) 了解 Docker Compose 在线编辑与回滚、Web SSH、UFW 与宝塔桥接。
-- 想梳理跨机服务拓扑或接入 Cloudflare / 阿里云多账号 DNS？前往 [服务拓扑与域名资产](./services-and-domains.md)。
+- 想梳理跨机服务拓扑或接入 Cloudflare / 阿里云 / 腾讯云 / DNSPod 多账号 DNS？前往 [服务拓扑与域名资产](./services-and-domains.md)。

@@ -10,7 +10,7 @@
 
 **轻量、自托管的 Linux 多机运维面板——一台主控管好你所有的 VPS 与服务器。**
 
-在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、Nginx / systemd / UFW / 宝塔管理、多账号 Cloudflare 与阿里云 DNS 解析，以及支持审批确认的多模型 AI 运维助手。
+在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、Nginx / systemd / UFW / 宝塔管理、多账号 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 解析，以及支持审批确认的多模型 AI 运维助手。
 
 - **官方文档与官网**：[https://zhuandiliba.github.io/one-host-pilot/](https://zhuandiliba.github.io/one-host-pilot/)
 - **在线互动 Demo（免部署体验）**：[https://zhuandiliba.github.io/one-host-pilot/demo/](https://zhuandiliba.github.io/one-host-pilot/demo/)
@@ -29,8 +29,8 @@
   按 Compose 项目归组展示容器，支持在线修改 `docker-compose.yml`：保存前可查看逐行 Diff，系统自动备份原文件并运行 `docker compose config` 语法校验，配置异常可一键回滚。
 - **单机日常治理工具箱**
   覆盖进程与端口归属、`systemd` 服务启停与日志查看、Nginx 站点管理（重载前自动执行 `nginx -t` 校验）、UFW 防火墙规则、SSH 公钥基线，以及按主机独立配置的宝塔面板桥接。
-- **多账号 Cloudflare & 阿里云 DNS 管理**
-  同时绑定多个 Cloudflare 与阿里云账号，在线增删改 A/AAAA/CNAME/TXT 解析记录；自动识别 Cloudflare 小黄云 CDN 代理状态并提示源站 IP 暴露风险，支持一键切换代理、检查 SSL 证书到期时间，并从域名直接跳转到对应主机的 Nginx 站点。
+- **多账号 DNS 管理（Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod）**
+  同时绑定多个 Cloudflare、阿里云、腾讯云（API 3.0）与旧版 DNSPod（Token）账号，在线增删改 A/AAAA/CNAME/TXT/MX 解析记录；自动识别 Cloudflare 小黄云 CDN 代理状态并提示源站 IP 暴露风险，支持一键切换代理、检查 SSL 证书到期时间，并从域名直接跳转到对应主机的 Nginx 站点。
 - **多模型 AI 运维助手（原生内置核心）**
   - **多模型原生兼容**：同时支持 **Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、各类 API 中转站与本地 Ollama**，既可运行独立的官方 `@anthropic-ai/claude-code` 容器（支持 `--resume` 续聊、`/compact` 压缩上下文及内置协议桥），也可直接走轻量 API 直连模式。
   - **19 个内置运维工具**：涵盖磁盘 Top 15 占用排查、悬空 Docker 镜像清理、日志查看、只读/受控 SSH 排查、Docker Compose Diff 审批、一键拉起 Web SSH 等高频动作。
