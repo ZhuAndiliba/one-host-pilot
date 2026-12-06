@@ -8,6 +8,9 @@ import BentoCapabilities from './landing/BentoCapabilities.vue'
 import ThemeCompareSection from './landing/ThemeCompareSection.vue'
 import PhilosophySection from './landing/PhilosophySection.vue'
 import { useScrollReveal } from './landing/useReveal'
+import sitePkg from '../../../package.json'
+
+const appVersionLabel = `v${sitePkg.version}`
 
 type ScenarioId = 'onboard' | 'ai-disk' | 'compose' | 'dns'
 type InstallTab = 'docker' | 'source'
@@ -424,7 +427,7 @@ onUnmounted(() => {
             rel="noopener noreferrer"
           >
             <span class="lp-meta-dot" aria-hidden="true" />
-            <span>v0.1.0</span>
+            <span>{{ appVersionLabel }}</span>
           </a>
 
           <span class="lp-meta-sep" aria-hidden="true">/</span>
