@@ -347,6 +347,9 @@ type Store interface {
 	GetPluginSetting(ctx context.Context, pluginID, scopeHostID string) (*PluginSettingsRecord, error)
 	UpsertPluginSetting(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error)
 	DeletePluginSetting(ctx context.Context, pluginID, scopeHostID string) error
+	// 以下两项与审计记录同事务提交，审计写入失败时设置保持不变。
+	UpsertPluginSettingAudited(ctx context.Context, rec PluginSettingsRecord, now time.Time, audit AuditLogInput) (*PluginSettingsRecord, error)
+	DeletePluginSettingAudited(ctx context.Context, pluginID, scopeHostID string, audit AuditLogInput) error
 	ListPluginSettings(ctx context.Context, pluginID string) ([]PluginSettingsRecord, error)
 	GetPluginSettings(ctx context.Context, pluginID string) (*PluginSettingsRecord, error)
 	UpsertPluginSettings(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error)

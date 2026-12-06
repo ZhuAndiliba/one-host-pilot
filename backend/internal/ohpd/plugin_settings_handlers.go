@@ -251,27 +251,6 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 	}
 	now := s.now().UTC()
 
-	saved, err := s.store.UpsertPluginSetting(r.Context(), PluginSettingsRecord{
-		PluginID:        pluginID,
-		ScopeHostID:     scopeHostID,
-		EncryptedConfig: nextEncryptedConfig,
-		Config:          nextConfig,
-		SecretsEnc:      nextSecretsEnc,
-		SecretsMasked:   nextSecretsMasked,
-		UpdatedBy:       actor,
-	}, now)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("save plugin settings failed: %v", err))
-		return
-	}
-
-	if returnedSettings == nil && strings.TrimSpace(saved.EncryptedConfig) != "" {
-		dec, decErr := s.decryptPluginSettingsJSON(saved.EncryptedConfig)
-		if decErr == nil {
-			returnedSettings = dec
-		}
-	}
-
 	sort.Strings(updatedSecretKeys)
 	sort.Strings(clearedKeys)
 	configKeys := make([]string, 0, len(nextConfig))
@@ -300,7 +279,16 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 		detailParts = append(detailParts, fmt.Sprintf("已清除密钥=[%s]", strings.Join(clearedKeys, ",")))
 	}
 
-	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
+	// 设置与审计同事务提交：审计写不进去时不保留本次变更。
+	saved, err := s.store.UpsertPluginSettingAudited(r.Context(), PluginSettingsRecord{
+		PluginID:        pluginID,
+		ScopeHostID:     scopeHostID,
+		EncryptedConfig: nextEncryptedConfig,
+		Config:          nextConfig,
+		SecretsEnc:      nextSecretsEnc,
+		SecretsMasked:   nextSecretsMasked,
+		UpdatedBy:       actor,
+	}, now, AuditLogInput{
 		ID:              NewID("aud"),
 		CreatedAt:       now,
 		Actor:           actor,
@@ -312,6 +300,17 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 		Detail:          strings.Join(detailParts, "；") + "。",
 		ViaConfirmation: false,
 	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("save plugin settings failed: %v", err))
+		return
+	}
+
+	if returnedSettings == nil && strings.TrimSpace(saved.EncryptedConfig) != "" {
+		dec, decErr := s.decryptPluginSettingsJSON(saved.EncryptedConfig)
+		if decErr == nil {
+			returnedSettings = dec
+		}
+	}
 
 	writeJSON(w, http.StatusOK, saved.ToScopedDTO(pluginID, scopeHostID, returnedSettings))
 }
@@ -347,12 +346,6 @@ func (s *Server) handleDeletePluginSettings(w http.ResponseWriter, r *http.Reque
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	}
 
-	err = s.store.DeletePluginSetting(r.Context(), pluginID, scopeHostID)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("delete plugin settings failed: %v", err))
-		return
-	}
-
 	actor := strings.TrimSpace(body.Actor)
 	if actor == "" {
 		actor = "admin"
@@ -363,7 +356,8 @@ func (s *Server) handleDeletePluginSettings(w http.ResponseWriter, r *http.Reque
 	if scopeHostID != PluginSettingsScopeGlobal {
 		scopeLabel = fmt.Sprintf("主机 %s ", scopeHostID)
 	}
-	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
+	// 清除与审计同事务提交：审计写不进去时保留原设置。
+	if err := s.store.DeletePluginSettingAudited(r.Context(), pluginID, scopeHostID, AuditLogInput{
 		ID:              NewID("aud"),
 		CreatedAt:       now,
 		Actor:           actor,
@@ -374,7 +368,10 @@ func (s *Server) handleDeletePluginSettings(w http.ResponseWriter, r *http.Reque
 		Result:          protocol.AuditResultSuccess,
 		Detail:          fmt.Sprintf("已清除插件 %s 的%s加密设置。", pluginID, scopeLabel),
 		ViaConfirmation: false,
-	})
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("delete plugin settings failed: %v", err))
+		return
+	}
 
 	writeJSON(w, http.StatusOK, protocol.DeletePluginSettingsResponse{
 		Deleted:     true,
