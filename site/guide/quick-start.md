@@ -294,5 +294,5 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:19114/api/v1/hosts
 3. **接入第一台服务器**：回到 **服务器总览** 点击右上角 **添加主机**，按照 [接入宿主机与远端节点](./onboarding-hosts.md) 接入宿主机自身或远端 VPS。
 
 ::: tip 生产环境建议尽快配好 HTTPS
-如果你通过公网访问面板，建议参考 [Docker 架构与反向代理](./docker-architecture.md) 用 Nginx 或 Caddy 套一层 HTTPS，并把 `5173` 锁定到 `127.0.0.1`。
+如果你通过公网访问面板，建议用自己习惯的反代工具套一层 HTTPS，并把 `5173` 锁定到 `127.0.0.1`；接入要点见 [Docker 架构与反向代理](./docker-architecture.md)。
 :::

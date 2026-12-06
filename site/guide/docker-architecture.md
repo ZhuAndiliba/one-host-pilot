@@ -65,201 +65,80 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 
 ---
 
-## 生产 HTTPS 反向代理配置
+## 反向代理接入要点
 
-如果面板需要从公网访问，强烈建议配好 HTTPS 反向代理（如 `https://ops.example.com`），并把 `5173` 锁定在本机回环地址，防止有人绕过 HTTPS 直接连明文端口。
+无论你用 Nginx、Caddy、Traefik、宝塔、1Panel、NPM 还是 Tailscale Serve，按自己习惯配好 HTTPS 后，满足下面 4 点即可：
 
-### 第 1 步：把 `5173` 锁到 `127.0.0.1` 并更新 CORS
+1. **上游端口与 `.env` 同步**
+   - **Web 面板**：反代到 `127.0.0.1:5173`，并在 `.env` 中将 `OHP_WEB_PORT` 改为 `127.0.0.1:5173`（禁止公网直连明文端口），把访问域名加入 `OHP_CORS_ORIGINS=https://ops.example.com` 后执行 `docker compose --env-file .env up -d`。
+   - **探针上报（可选套 HTTPS）**：只反代到 `127.0.0.1:19114`（切勿指向 `18090`），并同步更新 `.env` 的 `OHP_DEFAULT_PROBE_SERVER_URL`；全部节点均走 HTTPS 后可在防火墙关闭公网 `19114`。
+2. **两条长连接路由关闭缓冲并拉长超时**
 
-编辑 `/opt/one-host-pilot/.env`：
+| 路由 | 协议 / 用途 | 反代必需配置 |
+| :--- | :--- | :--- |
+| `GET /api/v1/hosts/{id}/terminal/ws` | Web SSH（WebSocket） | 透传 `Upgrade` / `Connection` 升级头、关闭缓冲、读写超时建议 ≥ `3600s` |
+| `POST /api/v1/claude/sessions/{id}/messages` | AI 流式响应（SSE） | **禁用响应缓冲**（如 Nginx `proxy_buffering off` / Caddy `flush_interval -1`）、读写超时建议 ≥ `3600s` |
 
-```dotenv
-# 仅绑定本机回环，禁止公网直接访问 5173（强制走 443 HTTPS 反代）
-OHP_WEB_PORT=127.0.0.1:5173
+3. **Cloudflare 小黄云（Proxy）100s 超时坑**：Cloudflare Free/Pro 代理会掐断超过 100 秒的空闲或长耗时 HTTP 连接，容易导致 Web SSH 空闲断线或 AI 耗时排查/等待审批时 `524` 断流。面板域名建议改为 **仅 DNS（灰云）**，或走 Tailscale / WireGuard 内网访问。
+4. **验证**：打开 HTTPS 面板能正常登录、Web SSH 可交互、AI 回复能逐字流式输出即可。
 
-# 加入你的正式 HTTPS 域名
-OHP_CORS_ORIGINS=https://ops.example.com
+<details>
+<summary>参考片段（Nginx / Caddy 核心要点，按需展开）</summary>
 
-# 如同步给探针配置了 HTTPS 反代域名，可一并改为：
-# OHP_DEFAULT_PROBE_SERVER_URL=https://probe.example.com
-```
-
-> 如果你的 `docker-compose.yml` 是自行改写的固定端口写法，直接把 `ohp-web` 的端口行改为 `- "127.0.0.1:5173:80"` 即可。
-
-重新应用配置并核验监听地址：
-
-```bash
-cd /opt/one-host-pilot
-docker compose --env-file .env up -d
-
-# 确认 5173 仅监听 127.0.0.1，不再监听 0.0.0.0 或 [::]
-sudo ss -tlnp | grep 5173
-# 预期输出类似：LISTEN 0 4096 127.0.0.1:5173 0.0.0.0:*
-```
-
-::: warning 两条长连接必须关闭反向代理缓冲
-OH Pilot 有两条关键长连接，配置反向代理时必须显式透传并关闭缓冲，否则终端会连不上、AI 回复会卡到整段结束才一次性弹出：
-1. **Web SSH 交互终端**：`GET /api/v1/hosts/{id}/terminal/ws`（WebSocket 升级 + 长超时）
-2. **AI 流式响应（SSE）**：`POST /api/v1/claude/sessions/{id}/messages`（禁用 `proxy_buffering` + 长超时）
-:::
-
-### 第 2 步：配置 Nginx 或 Caddy
-
-#### 方案 A：Nginx 完整配置（含可选探针 HTTPS 反代）
-
-将以下配置保存为 `/etc/nginx/sites-available/oh-pilot.conf`（按需替换域名与证书路径），软链到 `sites-enabled` 后执行 `sudo nginx -t && sudo systemctl reload nginx`：
+**Nginx（仅列关键 `location`，TLS 证书与 80 跳 443 按你现有站点模板配置）：**
 
 ```nginx
-map $http_upgrade $connection_upgrade {
-    default upgrade;
-    ''      close;
+# Web SSH（WebSocket）
+location ~ ^/api/v1/hosts/[^/]+/terminal/ws$ {
+    proxy_pass http://127.0.0.1:5173;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $http_host;
+    proxy_buffering off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
 }
 
-# HTTP 自动跳转 HTTPS
-server {
-    listen 80;
-    server_name ops.example.com;
-    return 301 https://$host$request_uri;
+# AI 流式响应（SSE，严禁缓冲）
+location ~ ^/api/v1/claude/sessions/[^/]+/messages$ {
+    proxy_pass http://127.0.0.1:5173;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
 }
 
-# 主控 Web 面板（HTTPS）
-server {
-    listen 443 ssl http2;
-    server_name ops.example.com;
-
-    ssl_certificate     /etc/letsencrypt/live/ops.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/ops.example.com/privkey.pem;
-
-    client_max_body_size 16m;
-
-    # 1. Web SSH 交互终端（WebSocket 长连接）
-    location ~ ^/api/v1/hosts/[^/]+/terminal/ws$ {
-        proxy_pass http://127.0.0.1:5173;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_buffering off;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-    }
-
-    # 2. AI 实时流式输出（SSE 严禁缓冲，支持长时间等待 Diff 审批）
-    location ~ ^/api/v1/claude/sessions/[^/]+/messages$ {
-        proxy_pass http://127.0.0.1:5173;
-        proxy_http_version 1.1;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Connection "";
-        proxy_buffering off;
-        proxy_cache off;
-        chunked_transfer_encoding on;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-        add_header X-Accel-Buffering no;
-    }
-
-    # 3. 常规前端资源与管理 API
-    location / {
-        proxy_pass http://127.0.0.1:5173;
-        proxy_http_version 1.1;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Connection "";
-        proxy_read_timeout 120s;
-    }
-}
-
-# 可选：为远端探针上报提供独立 HTTPS 入口（只反代到纯探针端口 19114，切勿反代到 18090！）
-server {
-    listen 443 ssl http2;
-    server_name probe.example.com;
-
-    ssl_certificate     /etc/letsencrypt/live/probe.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/probe.example.com/privkey.pem;
-
-    client_max_body_size 8m;
-
-    location / {
-        proxy_pass http://127.0.0.1:19114;
-        proxy_http_version 1.1;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 60s;
-    }
+# 其余页面与管理 API
+location / {
+    proxy_pass http://127.0.0.1:5173;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
 }
 ```
 
-#### 方案 B：Caddy 完整配置（自动签发 TLS 证书）
-
-Caddy 会自动申请并续期 Let's Encrypt 证书，且原生透传 WebSocket；加上 `flush_interval -1` 即可确保 AI SSE 逐块实时输出：
+**Caddy：**
 
 ```text
-# 主控 Web 面板
 ops.example.com {
     reverse_proxy 127.0.0.1:5173 {
         flush_interval -1
     }
 }
 
-# 可选：纯探针 HTTPS 上报入口（仅反代到 19114）
+# 可选：探针独立 HTTPS 上报入口（仅反代 19114）
 probe.example.com {
     reverse_proxy 127.0.0.1:19114
 }
 ```
 
-如果启用了 `probe.example.com`，别忘了把 `.env` 里的 `OHP_DEFAULT_PROBE_SERVER_URL` 改成 `https://probe.example.com` 并重启 `ohp-api`，如果全部节点都改走 HTTPS 上报，防火墙里甚至可以关闭公网 `19114` 端口。
-
----
-
-### 注意：Cloudflare 小黄云（Proxy）的 100 秒超时坑
-
-如果你把 `ops.example.com` 托管在 Cloudflare 并开启了橙色代理（小黄云），要注意 Cloudflare Free/Pro 套餐对空闲或长耗时 HTTP 连接强制执行 **100 秒超时限制**：
-
-- **典型症状**：打开 Web SSH 空闲一分多钟后突然断线，或者 AI 在执行耗时排查工具 / 等待你审批 Diff 时直接断流并报 `524 A Timeout Occurred`。
-- **推荐做法**：在 Cloudflare DNS 里把 `ops.example.com`（以及 `probe.example.com`）切换为 **仅 DNS（灰云）**，直连你的 Nginx / Caddy HTTPS 证书；或者只通过 Tailscale / WireGuard 内网访问面板。
-
----
-
-### 第 3 步：反向代理配置完成后自检
-
-套好反代后，用下面几条命令核对常规接口、长连接透传与探针隔离是否全部正常：
-
-```bash
-# 1. 验证 HTTPS 健康检查（预期返回 200 且 dbStatus 为 ok）
-curl -fsS https://ops.example.com/api/v1/health
-
-# 2. 验证 WebSocket 升级请求能顺利到达 ohp-api
-# 未登录状态下返回 401 Unauthorized 是正常的（说明反代已透传升级头给后端，没有被反代拦成 400/502）
-curl -i -N --max-time 5 \
-  -H "Connection: Upgrade" \
-  -H "Upgrade: websocket" \
-  -H "Sec-WebSocket-Version: 13" \
-  -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-  https://ops.example.com/api/v1/hosts/test-check/terminal/ws
-
-# 3. 验证 AI SSE 路由关闭了代理缓冲（检查响应头与及时返回，不要挂起缓冲）
-# 未登录状态会立即返回 401，确认 nginx/caddy 未出现 502/504；
-# 如已带登录 Cookie 测试，可观察响应头中包含 X-Accel-Buffering: no 且数据逐行即时输出
-curl -i -N --max-time 5 -X POST \
-  -H "Content-Type: application/json" \
-  -d '{"content":"ping"}' \
-  https://ops.example.com/api/v1/claude/sessions/test-check/messages
-
-# 4. 如配置了探针域名 probe.example.com，核对管理接口严格返回 404、健康检查返回 200
-curl -sS -o /dev/null -w "health=%{http_code}\n" https://probe.example.com/api/v1/health
-curl -sS -o /dev/null -w "hosts=%{http_code}\n"  https://probe.example.com/api/v1/hosts
-# 预期输出：health=200 且 hosts=404
-```
+</details>
 
 ---
 

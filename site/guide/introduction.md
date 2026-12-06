@@ -117,5 +117,5 @@ OH Pilot 内置 **10 个可开关内置插件 + 1 个原生内置核心（Claude
 ## 下一步
 
 - 准备在自己的服务器部署？前往 [快速开始](./quick-start.md)。
-- 想了解容器安全边界与 Nginx / Caddy HTTPS 反代配置？查看 [Docker 架构与反向代理](./docker-architecture.md)。
+- 想了解容器安全边界与反向代理接入要点？查看 [Docker 架构与反向代理](./docker-architecture.md)。
 - 已经部署好主控，准备接入第一台服务器？前往 [接入宿主机与远端节点](./onboarding-hosts.md)。

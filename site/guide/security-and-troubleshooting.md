@@ -272,13 +272,12 @@ sudo ssh-keygen -f /etc/ohp/ssh/known_hosts -R 198.51.100.20
 
 **排查重点**：
 
-1. **检查 Nginx / Caddy 反向代理配置**：
-   - Web SSH 路由 `/api/v1/hosts/{id}/terminal/ws` 必须透传 `Upgrade` / `Connection` 且设置 `proxy_read_timeout 3600s;`。
-   - Claude 流式路由 `/api/v1/claude/sessions/{id}/messages` 必须关闭代理缓冲（`proxy_buffering off;`、`proxy_cache off;`、`add_header X-Accel-Buffering no;`、`proxy_read_timeout 600s;`；Caddy 需配 `flush_interval -1`）。
-   - 完整反代模板见 [Docker 架构与反向代理](./docker-architecture.md)。
-2. **检查是否给面板域名开了 Cloudflare 小黄云**：
-   - Cloudflare 免费/Pro 版代理对单次 HTTP 请求有 **100 秒超时限制**，AI 深度推理或等待你点 Diff 审批一旦超过 100 秒就会被 Cloudflare 直接掐断。
-   - **建议**：把 OH Pilot 面板专属子域名（如 `ops.example.com`）在 Cloudflare 中切为 **仅 DNS（灰云）**，直连你的源站 Nginx/Caddy HTTPS 反代。
+1. **检查反向代理的长连接与缓冲设置**：
+   - Web SSH（`/api/v1/hosts/{id}/terminal/ws`）需透传 `Upgrade` / `Connection` 升级头并拉长超时（建议 ≥ `3600s`）。
+   - AI 流式响应（`/api/v1/claude/sessions/{id}/messages`）需关闭代理缓冲（如 Nginx `proxy_buffering off` / Caddy `flush_interval -1`）并拉长超时（建议 ≥ `3600s`）。
+   - 接入要点与参考片段见 [Docker 架构与反向代理](./docker-architecture.md)。
+2. **检查是否开启了 Cloudflare 小黄云**：
+   - Cloudflare Free/Pro 代理强制限制单次请求 **100 秒超时**，建议把面板域名切为 **仅 DNS（灰云）** 或改走内网隧道。
 
 ---
 
