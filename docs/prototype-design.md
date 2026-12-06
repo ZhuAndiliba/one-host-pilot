@@ -140,7 +140,7 @@ OH Pilot 将外观拆分为**内置默认主题（Vercel Geist）**与**可选�
 | `systemd` | systemd 服务 | `runtime` | 是 | 启用 | 异常 unit 胶囊 + 单机「systemd」页签 + unit 编辑与重载 |
 | `docker` | Docker 容器 | `runtime` | 是 | 启用 | 容器运行摘要 + 单机「Docker」页签 + 日志/Inspect/Compose 编排编辑 |
 | `network` | 网络与防火墙 | `edge` | 是 | 启用 | 公网暴露端口提示 + 单机「网络与防火墙」页签 + UFW 规则受控管理 |
-| `nginx` | Nginx 站点 | `edge` | 是 | 启用 | 5xx / 证书临期提示 + 单机「Nginx」页签 + 域名/服务双向关联 |
+| `nginx` | Nginx 站点 | `edge` | 是 | 启用 | 5xx / 证书临期提示 + 单机「站点」中的本机 Nginx 来源 + 域名/服务双向关联 |
 | `domains` | 域名资产 | `edge` | 是 | 启用 | 一级导航 `/domains` + Cloudflare / 阿里云多账号 DNS 同步与记录管理 |
 | `ssh` | SSH 与公钥 | `security` | 是 | 启用 | 单机「SSH 与公钥」页签 + 授权公钥查看与管理 |
 | `web-ssh` | SSH 网页终端 | `security` | 是 | 启用 | 单机「SSH 终端」页签（xterm.js + WebSocket 中继，`RegisterPlugin` 试点） |

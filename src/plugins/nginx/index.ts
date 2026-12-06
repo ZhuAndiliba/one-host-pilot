@@ -1,5 +1,4 @@
-import { defineAsyncComponent } from 'vue'
-import { Globe, Waypoints } from 'lucide-vue-next'
+import { Waypoints } from 'lucide-vue-next'
 import { definePlugin } from '../types'
 
 export default definePlugin({
@@ -22,35 +21,8 @@ export default definePlugin({
   tags: ['Nginx', '反代', 'TLS', '证书'],
   contributes: {
     cardSummaries: ['Nginx 站点异常直达'],
-    hostTabs: ['Nginx'],
+    hostTabs: ['站点'],
   },
   defaultEnabled: true,
-  disableImpactNote: '停用后仅隐藏 Nginx 页签，不影响站点运行。',
-  hostTab: {
-    id: 'nginx',
-    label: 'Nginx 站点',
-    shortLabel: 'Nginx',
-    description: '反代站点、TLS 证书与域名/服务互跳',
-    group: 'runtime',
-    order: 30,
-    icon: Globe,
-    component: defineAsyncComponent(() => import('@/components/host/HostNginxTab.vue')),
-    getProps: ({ host, detail, focusId }) => ({
-      host,
-      sites: detail.nginxSites,
-      collectorState: detail.collectorStatus?.nginx,
-      focusId,
-    }),
-    countFromDetail: (detail) => {
-      const badSites = detail.nginxSites.filter(
-        (s) => s.status === 'error' || s.status === 'warn',
-      ).length
-      const cs = detail.collectorStatus?.nginx
-      return {
-        count: detail.nginxSites.length,
-        alert: badSites > 0,
-        missing: Boolean(cs && cs.status !== 'ok'),
-      }
-    },
-  },
+  disableImpactNote: '停用后隐藏「站点」里的本机 Nginx 记录及重载入口，不影响站点运行。',
 })

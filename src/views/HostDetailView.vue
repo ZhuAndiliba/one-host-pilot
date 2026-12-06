@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
   Cpu,
   Crosshair,
+  Globe,
   Layers,
   RefreshCw,
   ScrollText,
@@ -32,7 +33,10 @@ import {
   getTabDefinition,
   normalizeHostTab,
   type HostDetailTabId,
+  type HostTabDefinition,
 } from '@/components/host/hostFormat'
+
+const HostSitesTab = defineAsyncComponent(() => import('@/components/host/HostSitesTab.vue'))
 
 const route = useRoute()
 const router = useRouter()
@@ -45,6 +49,7 @@ const REGISTERED_PLUGIN_TABS = getRegisteredHostTabs()
 const TAB_ICONS: Record<string, Component> = {
   projects: Layers,
   processes: Cpu,
+  sites: Globe,
   audit: ScrollText,
   settings: Settings2,
   ...Object.fromEntries(REGISTERED_PLUGIN_TABS.map((tab) => [tab.id, tab.icon])),
@@ -115,19 +120,15 @@ const activePluginTabProps = computed<Record<string, unknown>>(() => {
   }
 })
 
-/** 当前所访问栏目对应的插件是否已被停用（用于旧链接/异常直达降级） */
-const disabledPluginId = computed(() => {
-  const pid = activeTabDef.value.pluginId
-  if (!pid) return null
-  return pluginStore.isEnabled(pid) ? null : pid
-})
+function isTabAvailable(tab: HostTabDefinition): boolean {
+  return tab.pluginIds.length === 0 || tab.pluginIds.some(pluginStore.isEnabled)
+}
 
-/** 标签栏中可见的栏目：微内核栏目常驻，插件栏目停用即从标签栏撤掉 */
-const visibleTabs = computed(() =>
-  HOST_TAB_DEFINITIONS.filter(
-    (tab) => tab.pluginId === null || pluginStore.isEnabled(tab.pluginId),
-  ),
+const activeTabPluginIds = computed(() => activeTabDef.value.pluginIds)
+const isActiveTabDisabled = computed(() =>
+  activeTabPluginIds.value.length > 0 && !activeTabPluginIds.value.some(pluginStore.isEnabled),
 )
+const visibleTabs = computed(() => HOST_TAB_DEFINITIONS.filter(isTabAvailable))
 
 const focusId = computed<string | null>(() => {
   const raw = route.query.focus
@@ -219,6 +220,15 @@ const tabCounters = computed<
     alert: false,
   }
 
+  if (pluginStore.isEnabled('nginx')) {
+    const state = d.collectorStatus?.nginx
+    base.sites = {
+      count: d.nginxSites.length,
+      alert: d.nginxSites.some((site) => site.status === 'error' || site.status === 'warn'),
+      missing: Boolean(state && state.status !== 'ok'),
+    }
+  }
+
   for (const tab of REGISTERED_PLUGIN_TABS) {
     const res = tab.countFromDetail?.(d, h)
     if (res) {
@@ -236,7 +246,7 @@ const tabCounters = computed<
 let scrollTimer: ReturnType<typeof setTimeout> | null = null
 
 function scrollToFocusedObject() {
-  if (!focusId.value || disabledPluginId.value) return
+  if (!focusId.value || isActiveTabDisabled.value) return
   if (scrollTimer) {
     clearTimeout(scrollTimer)
     scrollTimer = null
@@ -259,7 +269,7 @@ function scrollToFocusedObject() {
 }
 
 watch(
-  [hostId, activeTab, focusId, disabledPluginId, detail],
+  [hostId, activeTab, focusId, isActiveTabDisabled, detail],
   () => {
     scrollToFocusedObject()
   },
@@ -407,7 +417,7 @@ function clearFocus() {
       <div class="flex flex-col gap-4 lg:flex-row lg:items-start">
         <HostDetailNav
           :tabs="visibleTabs"
-          :active-tab="disabledPluginId ? '' : activeTab"
+          :active-tab="isActiveTabDisabled ? '' : activeTab"
           :icons="TAB_ICONS"
           :counters="tabCounters"
           @select="selectTab"
@@ -416,7 +426,7 @@ function clearFocus() {
         <section class="min-w-0 flex-1 space-y-3">
           <!-- 异常直达聚焦提示条（纸墨荧光笔 / Geist 蓝色 Note） -->
         <div
-          v-if="focusId && !disabledPluginId"
+          v-if="focusId && !isActiveTabDisabled"
           class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-xs"
           :class="
             isLooseleaf
@@ -454,8 +464,8 @@ function clearFocus() {
 
         <!-- 若通过旧链接/异常直达访问已停用插件栏目，展示清晰的纸墨降级提示卡 -->
         <HostTabDisabledCard
-          v-if="disabledPluginId"
-          :plugin-id="disabledPluginId"
+          v-if="isActiveTabDisabled"
+          :plugin-ids="activeTabPluginIds"
           :tab-label="activeTabDef.label"
           @back-to-kernel="selectTab('projects')"
         />
@@ -467,6 +477,15 @@ function clearFocus() {
             :host="host"
             :focus-id="focusId"
             @focus-object="handleFocusObject"
+          />
+
+          <HostSitesTab
+            v-else-if="activeTab === 'sites'"
+            :key="host.id"
+            :host="host"
+            :nginx-sites="detail.nginxSites"
+            :collector-state="detail.collectorStatus?.nginx"
+            :focus-id="focusId"
           />
 
           <HostProcessesTab
