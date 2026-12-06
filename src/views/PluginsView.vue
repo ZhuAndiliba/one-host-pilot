@@ -49,7 +49,14 @@ import { useOpsStore } from '@/stores/ops'
 import { usePluginStore, type PluginWithState } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
 import { useUpdateStore } from '@/stores/update'
-import { formatAuditAction, formatFullLocalTime, formatTimeShort } from '@/components/host/hostFormat'
+import {
+  AUDIT_RESULT_FILTERS,
+  AUDIT_RESULT_META,
+  formatAuditAction,
+  formatFullLocalTime,
+  formatTimeShort,
+  summarizeAuditResults,
+} from '@/components/host/hostFormat'
 import type {
   AuditResult,
   AuditTargetType,
@@ -628,9 +635,10 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   system: '系统',
 }
 
+const audit = computed(() => summarizeAuditResults(opsStore.auditLogs.value))
 const filteredAuditLogs = computed(() => {
-  if (auditFilter.value === 'all') return opsStore.auditLogs.value
-  return opsStore.auditLogs.value.filter((entry) => entry.result === auditFilter.value)
+  if (auditFilter.value === 'all') return audit.value.entries
+  return audit.value.entries.filter((entry) => entry.result === auditFilter.value)
 })
 
 const hasMoreAuditLogs = computed(() => filteredAuditLogs.value.length > DEFAULT_AUDIT_ROWS)
@@ -648,10 +656,6 @@ const hiddenAuditCount = computed(() =>
 watch(auditFilter, () => {
   auditExpanded.value = false
 })
-
-const blockedCount = computed(
-  () => opsStore.auditLogs.value.filter((entry) => entry.result === 'blocked').length,
-)
 
 function goHostAudit(hostId: string) {
   if (!hostId || hostId === 'global') return
@@ -741,10 +745,10 @@ function goHostAudit(hostId: string) {
           <ScrollText class="h-3.5 w-3.5" />
           <span>操作记录</span>
           <Badge variant="secondary" size="xs" mono class="ml-0.5">
-            {{ opsStore.auditLogs.value.length }}
+            {{ audit.entries.length }}
           </Badge>
-          <Badge v-if="blockedCount > 0" variant="danger" size="xs" mono>
-            {{ blockedCount }} 拦截
+          <Badge v-if="audit.counts.blocked > 0" variant="danger" size="xs" mono>
+            {{ audit.counts.blocked }} 拦截
           </Badge>
         </TabsTrigger>
       </TabsList>
@@ -1829,47 +1833,31 @@ function goHostAudit(hostId: string) {
                 操作记录
               </h2>
               <Badge variant="secondary" size="xs" mono>
-                {{ opsStore.auditLogs.value.length }}
+                {{ audit.entries.length }}
               </Badge>
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5">
-              <button
+              <Button
                 type="button"
-                class="h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors"
-                :class="
-                  auditFilter === 'all'
-                    ? 'border-primary bg-primary text-primary-foreground'
-                    : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
-                "
+                size="xs"
+                :variant="auditFilter === 'all' ? 'default' : 'outline'"
+                :aria-pressed="auditFilter === 'all'"
                 @click="auditFilter = 'all'"
               >
-                全部 ({{ opsStore.auditLogs.value.length }})
-              </button>
-              <button
+                全部 ({{ audit.entries.length }})
+              </Button>
+              <Button
+                v-for="result in AUDIT_RESULT_FILTERS"
+                :key="result"
                 type="button"
-                class="h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors"
-                :class="
-                  auditFilter === 'success'
-                    ? 'border-[var(--ll-ok-border)] bg-status-ok-bg font-semibold text-status-ok'
-                    : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
-                "
-                @click="auditFilter = 'success'"
+                size="xs"
+                :variant="auditFilter === result ? 'default' : 'outline'"
+                :aria-pressed="auditFilter === result"
+                @click="auditFilter = result"
               >
-                成功
-              </button>
-              <button
-                type="button"
-                class="h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors"
-                :class="
-                  auditFilter === 'blocked'
-                    ? 'border-[var(--ll-danger-border)] bg-status-danger-bg font-semibold text-status-danger'
-                    : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground'
-                "
-                @click="auditFilter = 'blocked'"
-              >
-                已拦截 ({{ blockedCount }})
-              </button>
+                {{ AUDIT_RESULT_META[result].label }} ({{ audit.counts[result] }})
+              </Button>
               <Button
                 v-if="hasMoreAuditLogs"
                 type="button"
@@ -1957,20 +1945,8 @@ function goHostAudit(hostId: string) {
                       </td>
                       <td class="whitespace-nowrap px-3 py-2">
                         <InkBadge
-                          :status="
-                            entry.result === 'success'
-                              ? 'ok'
-                              : entry.result === 'blocked'
-                                ? 'danger'
-                                : 'warn'
-                          "
-                          :label="
-                            entry.result === 'success'
-                              ? '成功'
-                              : entry.result === 'blocked'
-                                ? '已拦截'
-                                : '失败'
-                          "
+                          :status="AUDIT_RESULT_META[entry.result]?.status ?? 'muted'"
+                          :label="AUDIT_RESULT_META[entry.result]?.label ?? '未知'"
                           size="xs"
                         />
                       </td>

@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { CheckCircle2, ShieldCheck, XCircle } from 'lucide-vue-next'
-import type { AuditLogEntry, AuditResult, ServerNode } from '@/types/domain'
+import type { AuditResult, ServerNode } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
 import {
+  AUDIT_RESULT_FILTERS,
+  AUDIT_RESULT_META,
   formatAuditAction,
   formatAuditTargetType,
   formatFullLocalTime,
   formatTimeShort,
+  summarizeAuditResults,
 } from './hostFormat'
 
 const props = defineProps<{
@@ -21,36 +24,11 @@ const opsStore = useOpsStore()
 type ResultFilter = 'all' | AuditResult
 const resultFilter = ref<ResultFilter>('all')
 
-const hostLogs = computed<AuditLogEntry[]>(() =>
-  opsStore.getHostAuditLogs(props.host.id),
-)
-
-const successCount = computed(
-  () => hostLogs.value.filter((l) => l.result === 'success').length,
-)
-const blockedCount = computed(
-  () => hostLogs.value.filter((l) => l.result === 'blocked').length,
-)
-const failedCount = computed(
-  () => hostLogs.value.filter((l) => l.result === 'failed').length,
-)
-
+const audit = computed(() => summarizeAuditResults(opsStore.getHostAuditLogs(props.host.id)))
 const filteredLogs = computed(() => {
-  if (resultFilter.value === 'all') return hostLogs.value
-  return hostLogs.value.filter((l) => l.result === resultFilter.value)
+  if (resultFilter.value === 'all') return audit.value.entries
+  return audit.value.entries.filter((entry) => entry.result === resultFilter.value)
 })
-
-function resultBadgeStatus(result: AuditResult) {
-  if (result === 'success') return 'ok'
-  if (result === 'blocked') return 'warn'
-  return 'danger'
-}
-
-function resultLabel(result: AuditResult): string {
-  if (result === 'success') return '成功'
-  if (result === 'blocked') return '已拦截'
-  return '失败'
-}
 </script>
 
 <template>
@@ -61,31 +39,20 @@ function resultLabel(result: AuditResult): string {
         <Button
           size="xs"
           :variant="resultFilter === 'all' ? 'default' : 'outline'"
+          :aria-pressed="resultFilter === 'all'"
           @click="resultFilter = 'all'"
         >
-          全部 ({{ hostLogs.length }})
+          全部 ({{ audit.entries.length }})
         </Button>
         <Button
+          v-for="result in AUDIT_RESULT_FILTERS"
+          :key="result"
           size="xs"
-          :variant="resultFilter === 'success' ? 'default' : 'outline'"
-          @click="resultFilter = 'success'"
+          :variant="resultFilter === result ? 'default' : 'outline'"
+          :aria-pressed="resultFilter === result"
+          @click="resultFilter = result"
         >
-          成功 ({{ successCount }})
-        </Button>
-        <Button
-          size="xs"
-          :variant="resultFilter === 'blocked' ? 'default' : 'outline'"
-          @click="resultFilter = 'blocked'"
-        >
-          已拦截 ({{ blockedCount }})
-        </Button>
-        <Button
-          v-if="failedCount > 0"
-          size="xs"
-          :variant="resultFilter === 'failed' ? 'default' : 'outline'"
-          @click="resultFilter = 'failed'"
-        >
-          失败 ({{ failedCount }})
+          {{ AUDIT_RESULT_META[result].label }} ({{ audit.counts[result] }})
         </Button>
       </div>
     </div>
@@ -150,8 +117,8 @@ function resultLabel(result: AuditResult): string {
               </td>
               <td class="whitespace-nowrap py-2 px-2">
                 <InkBadge
-                  :status="resultBadgeStatus(entry.result)"
-                  :label="resultLabel(entry.result)"
+                  :status="AUDIT_RESULT_META[entry.result]?.status ?? 'muted'"
+                  :label="AUDIT_RESULT_META[entry.result]?.label ?? '未知'"
                   size="xs"
                 />
               </td>
@@ -162,7 +129,7 @@ function resultLabel(result: AuditResult): string {
                     class="mt-0.5 h-3 w-3 shrink-0 text-status-ok"
                   />
                   <XCircle
-                    v-else
+                    v-else-if="entry.result === 'blocked' || entry.result === 'failed'"
                     class="mt-0.5 h-3 w-3 shrink-0 text-status-warn"
                   />
                   <span>{{ entry.detail }}</span>

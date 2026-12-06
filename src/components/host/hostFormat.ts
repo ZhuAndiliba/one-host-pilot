@@ -1,4 +1,4 @@
-import type { AuditTargetType, HostTabId, PluginId } from '@/types/domain'
+import type { AuditLogEntry, AuditResult, AuditTargetType, HostTabId, PluginId } from '@/types/domain'
 import { getRegisteredHostTabByIdOrAlias, getRegisteredHostTabs } from '@/plugins/registry'
 import type { PluginHostTabGroup } from '@/plugins/types'
 import { useThemeStore } from '@/stores/theme'
@@ -360,6 +360,26 @@ export function formatAuditAction(action: string | null | undefined): string {
   if (!action) return '—'
   const trimmed = action.trim()
   return lookupAuditActionLabel(trimmed) ?? trimmed
+}
+
+export const AUDIT_RESULT_META = {
+  success: { label: '成功', status: 'ok' },
+  blocked: { label: '已拦截', status: 'warn' },
+  failed: { label: '失败', status: 'danger' },
+  confirmed: { label: '已确认', status: 'muted' },
+  accepted: { label: '已受理', status: 'accent' },
+  unconfirmed: { label: '未确认', status: 'warn' },
+} as const satisfies Record<AuditResult, { label: string; status: string }>
+
+export const AUDIT_RESULT_FILTERS = Object.keys(AUDIT_RESULT_META) as AuditResult[]
+
+/** 按审计结果计数；未知结果（例如更新版本写入的新状态）不计入任何分类。 */
+export function summarizeAuditResults(logs: readonly AuditLogEntry[]) {
+  const counts: Record<AuditResult, number> = { success: 0, blocked: 0, failed: 0, confirmed: 0, accepted: 0, unconfirmed: 0 }
+  for (const entry of logs) {
+    if (typeof counts[entry.result] === 'number') counts[entry.result]++
+  }
+  return { entries: logs, counts }
 }
 
 export const AUDIT_TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
