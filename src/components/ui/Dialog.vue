@@ -302,7 +302,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
         data-overlay-layer="true"
         :class="
           cn(
-            'll-animate-dialog-in fixed left-1/2 top-1/2 z-[var(--z-modal)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 focus:outline-none',
+            'll-animate-dialog-in fixed left-1/2 top-1/2 z-[var(--z-modal)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 focus:outline-none focus-visible:outline-none focus-visible:shadow-none',
             isLooseleaf
               ? 'll-surface-paper rounded-[var(--ll-radius)] text-ink shadow-[var(--ll-shadow-sheet)]'
               : 'overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-[var(--ds-shadow-modal)]',

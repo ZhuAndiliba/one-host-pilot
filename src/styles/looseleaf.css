@@ -185,13 +185,37 @@
     min-height: 100dvh;
   }
 
-  /* Accessible focus ring — Geist double-ring by default, crisp ink outline in Looseleaf */
-  :focus-visible {
+  /* Accessible focus ring — Geist double-ring by default, crisp ink outline in Looseleaf.
+     Exclude menu/select options & overlay/panel containers whose active state uses surface highlight. */
+  :focus-visible:where(
+    :not(
+      [role='option'],
+      [role='menuitem'],
+      [role='menuitemcheckbox'],
+      [role='menuitemradio'],
+      [role='listbox'],
+      [role='dialog'],
+      [role='alertdialog'],
+      [role='tabpanel']
+    )
+  ) {
     box-shadow: var(--ds-focus-ring);
     outline: none;
   }
 
-  html[data-skin='looseleaf'] :focus-visible {
+  html[data-skin='looseleaf']
+    :focus-visible:where(
+      :not(
+        [role='option'],
+        [role='menuitem'],
+        [role='menuitemcheckbox'],
+        [role='menuitemradio'],
+        [role='listbox'],
+        [role='dialog'],
+        [role='alertdialog'],
+        [role='tabpanel']
+      )
+    ) {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
     box-shadow: none;

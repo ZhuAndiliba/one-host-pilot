@@ -16,7 +16,7 @@ const props = defineProps<TabsContentProps>()
   <TabsContent
     :value="value"
     :force-mount="forceMount"
-    :class="cn('focus-visible:outline-none', props.class)"
+    :class="cn('focus-visible:outline-none focus-visible:shadow-none', props.class)"
   >
     <slot />
   </TabsContent>

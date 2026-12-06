@@ -125,10 +125,10 @@ function handleUpdate(next: unknown) {
             :disabled="opt.disabled"
             :class="
               cn(
-                'relative flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[5px] px-2 py-1.5 text-xs leading-snug outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
+                'relative flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[5px] px-2 py-1.5 text-xs leading-snug outline-none select-none focus:outline-none focus-visible:outline-none focus-visible:shadow-none data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
                 isLooseleaf
                   ? 'text-ink-2 data-[highlighted]:bg-surface-hover data-[highlighted]:text-ink data-[state=checked]:font-semibold data-[state=checked]:text-ink'
-                  : 'text-foreground data-[highlighted]:bg-[var(--ds-gray-100)] data-[highlighted]:text-foreground data-[state=checked]:font-medium'
+                  : 'text-foreground data-[highlighted]:bg-[var(--ds-gray-alpha-200)] data-[highlighted]:text-foreground data-[state=checked]:font-medium'
               )
             "
           >

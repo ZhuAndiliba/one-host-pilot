@@ -375,7 +375,7 @@ function onEscapeKeyDown(e: KeyboardEvent) {
         :data-overlay-layer="elevated ? 'true' : undefined"
         :class="
           cn(
-            'fixed flex flex-col focus:outline-none',
+            'fixed flex flex-col focus:outline-none focus-visible:outline-none focus-visible:shadow-none',
             sheetZClass,
             isLooseleaf ? 'll-surface-paper text-ink' : 'bg-card text-card-foreground',
             sideClasses,
