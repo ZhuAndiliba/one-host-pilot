@@ -1,4 +1,24 @@
 import { ALL_REGISTERED_PLUGINS } from '@/plugins/registry'
+import {
+  ONE_PANEL_BINDING_CHANGED,
+  ONE_PANEL_BINDING_CHANGED_MESSAGE,
+  ONE_PANEL_ID,
+  ONE_PANEL_LOG_MAX_PAGES,
+  ONE_PANEL_PAGE_SIZE,
+  normalizePanelUrl,
+  savedOnePanelAPIVersion,
+  type OnePanelApp,
+  type OnePanelBackupRecord,
+  type OnePanelCronjob,
+  type OnePanelCronjobRun,
+  type OnePanelDomain,
+  type OnePanelWebsite,
+} from '@/plugins/one-panel/api'
+import {
+  DEMO_ONE_PANEL_DATABASES, DEMO_ONE_PANEL_FIREWALL, DEMO_ONE_PANEL_INSTANCES,
+  canDeleteDemoFirewallRule, demoFirewallProtectedPorts, isDemoDatabaseEngine, simulateOnePanelOperation,
+  type OnePanelDemoCatalog, type OnePanelDemoResult,
+} from '@/plugins/one-panel/demoOperations'
 import { ApiError, type RequestJsonOptions } from './http'
 import type { ApiHostDetailBundle, ApiPluginConfig, HostActionRequest } from './api'
 import type {
@@ -81,6 +101,8 @@ interface DemoState {
   dnsRecordsByDomain: Record<string, DNSRecord[]>
   plugins: ApiPluginConfig[]
   pluginSettings: Record<string, PluginSettingsDTO>
+  onePanelBindingRevisions: Record<string, string>
+  onePanelCatalogs: Record<string, OnePanelDemoCatalog>
   auditLogs: AuditLogEntry[]
   claudeConfig: ClaudeConfigDTO
   claudePolicies: Record<string, ClaudeHostPolicyDTO>
@@ -2057,6 +2079,16 @@ function createInitialDemoState(): DemoState {
     dnsRecordsByDomain,
     plugins,
     pluginSettings: {
+      [`${ONE_PANEL_ID}:host-sg-app-01`]: {
+        pluginId: ONE_PANEL_ID,
+        scopeHostId: 'host-sg-app-01',
+        configured: true,
+        settings: {},
+        config: { panelUrl: 'https://panel.example.test', apiVersion: 'v2' },
+        secretsMasked: { apiKey: '••••（仅演示）' },
+        updatedBy: DEMO_ACTOR,
+        updatedAt: tsRecent,
+      },
       'domains:global': {
         pluginId: 'domains',
         scopeHostId: 'global',
@@ -2068,6 +2100,8 @@ function createInitialDemoState(): DemoState {
         updatedAt: tsRecent,
       },
     },
+    onePanelBindingRevisions: {},
+    onePanelCatalogs: {},
     auditLogs,
     claudeConfig,
     claudePolicies,
@@ -2124,6 +2158,36 @@ WantedBy=multi-user.target
   }
 }
 
+const ONE_PANEL_DEMO_APPS: OnePanelApp[] = [
+  { id: 1, name: 'edge-openresty', appKey: 'openresty', openRestyResponsive: true },
+  { id: 2, name: 'cache-redis', appKey: 'redis' },
+]
+const ONE_PANEL_DEMO_SITES: OnePanelWebsite[] = [
+  { id: 1, primaryDomain: 'docs.example.test', alias: '文档站', type: 'static', status: 'Running', protocol: 'HTTPS' },
+  { id: 2, primaryDomain: 'preview.example.test', alias: '预览站', type: 'proxy', status: 'Stopped', protocol: 'HTTP' },
+  { id: 3, primaryDomain: 'tcp.example.test', alias: '四层代理示例', type: 'stream', status: 'Running', protocol: 'TCP' },
+]
+const ONE_PANEL_DEMO_JOBS: OnePanelCronjob[] = [
+  { id: 1, name: '站点每日备份', type: 'website', spec: '0 2 * * *', status: 'Enable', lastRecordTime: '2026-12-06 02:00:00', lastRecordStatus: 'Success' },
+  { id: 2, name: '每周检查', type: 'shell', spec: '0 9 * * 1', status: 'Disable', lastRecordTime: '2026-12-01 09:00:00', lastRecordStatus: 'Failed' },
+]
+const ONE_PANEL_DEMO_RUNS: Record<number, OnePanelCronjobRun[]> = {
+  1: [{ id: 1, startTime: '2026-12-06 02:00:00', status: 'Success' }, { id: 2, startTime: '2026-12-05 02:00:00', status: 'Failed' }],
+  2: [{ id: 3, startTime: '2026-12-01 09:00:00', status: 'Failed' }],
+}
+const ONE_PANEL_DEMO_BACKUPS: OnePanelBackupRecord[] = [
+  { id: 1, createdAt: '2026-12-06T02:00:00Z', fileName: 'docs-2026-12-06.tar.gz', source: 'LOCAL', status: 'Success' },
+]
+const ONE_PANEL_DEMO_DOMAINS: Record<number, OnePanelDomain[]> = {
+  1: [
+    { id: 1, domain: 'docs.example.test', port: 443, ssl: true },
+    { id: 2, domain: 'docs.example.test', port: 8443, ssl: true },
+    { id: 3, domain: 'www.docs.example.test', port: 80, ssl: false },
+  ],
+  2: [],
+  3: [],
+}
+
 // Demo edits survive a refresh within the same tab; a new tab/visit starts from the seed data.
 const DEMO_STATE_KEY = 'ohp-demo-state-v1'
 
@@ -2134,9 +2198,24 @@ function loadDemoState(): DemoState {
       seq?: number
       state?: DemoState
     } | null
+    // 兼容已有演示会话，不覆盖曾经保存或删除过的主机绑定。
+    if (saved?.state) {
+      saved.state.onePanelCatalogs ??= {}
+      saved.state.onePanelBindingRevisions ??= {}
+    }
     // shortcut: only top-level keys are checked, bump DEMO_STATE_KEY when the seed shape changes deeper.
     if (saved?.state && Object.keys(initial).every((k) => k in saved.state!)) {
       seqCounter = Math.max(seqCounter, saved.seq ?? 0)
+      const savedPluginIds = new Set(saved.state.plugins.map((plugin) => plugin.id))
+      saved.state.plugins.push(...initial.plugins.filter((plugin) => !savedPluginIds.has(plugin.id)))
+      for (const [key, dto] of Object.entries(saved.state.pluginSettings)) {
+        if (!key.startsWith(`${ONE_PANEL_ID}:`)) continue
+        const url = dto.config.panelUrl
+        if (url !== undefined && !validDemoPanelUrl(url)) {
+          delete dto.config.panelUrl
+          delete saved.state.onePanelBindingRevisions[key]
+        }
+      }
       return saved.state
     }
   } catch {
@@ -2187,6 +2266,18 @@ export function resetDemoState(): void {
 
 function clone<T>(val: T): T {
   return JSON.parse(JSON.stringify(val)) as T
+}
+
+function validDemoPanelUrl(value: unknown): value is string {
+  return typeof value === 'string' && (!value.trim() || normalizePanelUrl(value) !== null)
+}
+
+function getDemoOnePanelCatalog(hostId: string): OnePanelDemoCatalog {
+  return state.onePanelCatalogs[hostId] ??= {
+    apps: clone(ONE_PANEL_DEMO_APPS), websites: clone(ONE_PANEL_DEMO_SITES),
+    tasks: clone(ONE_PANEL_DEMO_JOBS), runs: clone(ONE_PANEL_DEMO_RUNS),
+    firewall: clone(DEMO_ONE_PANEL_FIREWALL), databaseBackups: {},
+  }
 }
 
 function isPluginEnabled(pluginId: PluginId): boolean {
@@ -2544,7 +2635,12 @@ export async function handleDemoApiRequest<T>(
     if (!plugin) {
       return makeResponse(404, { error: '插件不存在' }, rawUrl, accept)
     }
-    const scopeHostId = (qs.get('hostId') || '').trim() || 'global'
+    const explicitHostId = qs.get('hostId')?.trim()
+    if (pid === ONE_PANEL_ID && (qs.getAll('hostId').length !== 1 || !explicitHostId ||
+        new TextEncoder().encode(explicitHostId).byteLength > 128 || explicitHostId.includes('..') || /[/\\ \t\r\n]/.test(explicitHostId))) {
+      return makeResponse(400, { error: '1Panel 配置需要显式指定有效的 hostId。' }, rawUrl, accept)
+    }
+    const scopeHostId = explicitHostId || 'global'
     const storeKey = `${pid}:${scopeHostId}`
 
     if (method === 'GET') {
@@ -2597,10 +2693,31 @@ export async function handleDemoApiRequest<T>(
         scopeHostId,
         configured: true,
         settings: incomingSettings ? { ...incomingSettings } : { ...prev.settings },
-        config: incomingConfig ? { ...prev.config, ...incomingConfig } : { ...prev.config },
+        config: { ...(incomingConfig ?? prev.config) },
         secretsMasked: nextSecretsMasked,
         updatedBy: String(body.actor || DEMO_ACTOR),
         updatedAt: nowIso(),
+      }
+      if (pid === ONE_PANEL_ID) {
+        // 与后端一致：明文配置只收连接字段，密钥只收 apiKey，不收额外加密设置。
+        const configKeys = ['panelUrl', 'apiVersion', 'keyId', 'panelVersion']
+        if (Object.keys(next.config).some((key) => !configKeys.includes(key))) {
+          return makeResponse(400, { error: '1Panel 连接配置只接受面板地址、API 代际和 Key ID；API 密钥请填写在密钥字段。' }, rawUrl, accept)
+        }
+        if (Object.keys(nextSecretsMasked).some((key) => key !== 'apiKey')) {
+          return makeResponse(400, { error: '1Panel 只保存一项 API 密钥。' }, rawUrl, accept)
+        }
+        if (incomingSettings && Object.keys(incomingSettings).length > 0) {
+          return makeResponse(400, { error: '1Panel 不接受额外的加密设置，请使用连接配置保存。' }, rawUrl, accept)
+        }
+        const url = next.config.panelUrl
+        if (url !== undefined) {
+          if (!validDemoPanelUrl(url)) {
+            return makeResponse(400, { error: '请输入不含路径或账户信息的 1Panel HTTP 或 HTTPS 地址。' }, rawUrl, accept)
+          }
+          next.config.panelUrl = url.trim()
+        }
+        state.onePanelBindingRevisions[storeKey] = nextId('one-panel-binding')
       }
       state.pluginSettings[storeKey] = next
       const keys = Object.keys(incomingSettings ?? incomingConfig ?? {})
@@ -2618,6 +2735,7 @@ export async function handleDemoApiRequest<T>(
     }
     if (method === 'DELETE') {
       delete state.pluginSettings[storeKey]
+      if (pid === ONE_PANEL_ID) delete state.onePanelBindingRevisions[storeKey]
       recordAudit({
         actor: String(body.actor || DEMO_ACTOR),
         hostId: scopeHostId,
@@ -3246,6 +3364,136 @@ export async function handleDemoApiRequest<T>(
       rawUrl,
       accept,
     )
+  }
+
+  // 1Panel 演示读写均只使用当前标签页的模拟数据，不访问配置的面板地址。
+  const onePanelMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/one-panel\/(test|actions|apps|firewall|website-backups|websites(?:\/([^/]+)\/(?:domains|logs))?|cronjobs(?:\/([^/]+)\/(?:runs|backups))?|database-instances|databases(?:\/([^/]+)\/backups)?)$/)
+  if (onePanelMatch) {
+    const hostId = decodeURIComponent(onePanelMatch[1]!)
+    const resource = onePanelMatch[2]!
+    if (!state.plugins.some((plugin) => plugin.id === ONE_PANEL_ID && plugin.enabled)) {
+      return makeResponse(403, { error: 'plugin_disabled', pluginId: ONE_PANEL_ID }, rawUrl, accept)
+    }
+    const host = findHost(hostId)
+    if (!host) return makeResponse(404, { error: '主机不存在' }, rawUrl, accept)
+
+    const settingsKey = `${ONE_PANEL_ID}:${hostId}`
+    const binding = state.pluginSettings[settingsKey]
+    const version = savedOnePanelAPIVersion(binding?.config)
+    const panelUrl = binding?.configured && binding.secretsMasked.apiKey
+      ? normalizePanelUrl(binding.config.panelUrl ?? '') : null
+    const bindingRevision = version && panelUrl
+      ? (state.onePanelBindingRevisions[settingsKey] ??= nextId('one-panel-binding')) : null
+    const staleBinding = { error: ONE_PANEL_BINDING_CHANGED, message: ONE_PANEL_BINDING_CHANGED_MESSAGE }
+    if (method === 'GET' && resource !== 'test' && resource !== 'actions') {
+      const revisions = qs.getAll('bindingRevision')
+      if (revisions.length && (revisions.length !== 1 || revisions[0] !== bindingRevision)) {
+        return makeResponse(409, staleBinding, rawUrl, accept)
+      }
+    }
+    if (resource === 'actions' && method === 'POST') {
+      const actionName = typeof body.action === 'string' && /^(?:app_(start|stop|restart)|site_(enable|disable)|task_(enable|disable|run)|firewall_(allow|delete)|database_backup)$/.test(body.action) ? body.action : null
+      if (!actionName) return makeResponse(400, { error: '不支持此 1Panel 操作。' }, rawUrl, accept)
+      const result: OnePanelDemoResult = host.probeStatus === 'disconnected'
+        ? { status: 409, result: 'blocked', message: '主机已断联，未提交操作。', target: '1Panel' }
+        : body.viaConfirmation !== true
+          ? { status: 400, result: 'blocked', message: '执行 1Panel 操作前需二次确认。', target: '1Panel' }
+          : !panelUrl || !version || !bindingRevision || body.bindingRevision !== bindingRevision
+            ? { status: 409, result: 'blocked', ...staleBinding, target: '1Panel' }
+            : simulateOnePanelOperation(getDemoOnePanelCatalog(hostId), version, body, nowIso(), () => ++seqCounter,
+                demoFirewallProtectedPorts(panelUrl, state.sshConfigs[hostId]?.sshPort))
+      const ok = result.status === 200
+      const auditTarget = {
+        actor: DEMO_ACTOR, hostId, targetType: result.targetType ?? 'host', targetLabel: result.target,
+        viaConfirmation: body.viaConfirmation === true,
+      } as const
+      const action = `one_panel_${actionName}`
+      if (ok) {
+        recordAudit({ ...auditTarget, action: `${action}_confirmed`, result: 'confirmed', detail: '已确认提交演示操作。' })
+      }
+      const auditLog = recordAudit({ ...auditTarget, action, result: result.result, detail: result.message })
+      return makeResponse(result.status, { ok, result: result.result, error: result.error, message: result.message, auditLog }, rawUrl, accept)
+    }
+    if (!panelUrl || !version || !bindingRevision) {
+      return makeResponse(400, { error: '请先保存 1Panel 连接配置' }, rawUrl, accept)
+    }
+    if (resource === 'test' && method === 'POST' && options.body == null) {
+      return makeResponse(200, { ok: true, os: 'linux', platform: 'ubuntu' }, rawUrl, accept)
+    }
+    if (method === 'GET' && resource !== 'test' && resource !== 'actions') {
+      const panel = getDemoOnePanelCatalog(hostId)
+      const rawPage = qs.get('page') || '1'
+      const page = Number(rawPage)
+      if (!/^\d+$/.test(rawPage) || !Number.isSafeInteger(page) || page < 1 || page > 10000) {
+        return makeResponse(400, { error: '页码无效' }, rawUrl, accept)
+      }
+      const listPage = (items: readonly unknown[]) => {
+        const offset = (page - 1) * ONE_PANEL_PAGE_SIZE
+        return makeResponse<T>(200, { total: items.length, items: items.slice(offset, offset + ONE_PANEL_PAGE_SIZE), bindingRevision }, rawUrl, accept)
+      }
+      if (resource === 'apps') return listPage(panel.apps)
+      if (resource === 'websites') return listPage(panel.websites)
+      if (resource === 'firewall') {
+        const protectedPorts = demoFirewallProtectedPorts(panelUrl, state.sshConfigs[hostId]?.sshPort)
+        return listPage(panel.firewall.map((row) => ({ ...row, canDelete: canDeleteDemoFirewallRule(row, version, protectedPorts) })))
+      }
+      if (resource === 'cronjobs') {
+        return listPage(version === 'v2' ? panel.tasks : panel.tasks.map((job) => ({ ...job, lastRecordStatus: undefined })))
+      }
+      if (resource === 'database-instances' || resource.startsWith('databases')) {
+        const engine = qs.get('engine')
+        if (!isDemoDatabaseEngine(engine)) return makeResponse(400, { error: '不支持的数据库引擎。' }, rawUrl, accept)
+        const instances = DEMO_ONE_PANEL_INSTANCES.filter((row) => row.engine === engine)
+        if (resource === 'database-instances') return listPage(instances)
+        const instance = qs.get('instance')
+        if (!instances.some((row) => row.name === instance)) return makeResponse(409, { error: '数据库实例不存在。' }, rawUrl, accept)
+        const databases = DEMO_ONE_PANEL_DATABASES.filter((row) => row.engine === engine && row.instance === instance)
+        if (resource === 'databases') return listPage(databases)
+        const id = Number(onePanelMatch[5])
+        if (!Number.isSafeInteger(id) || id < 1 || !databases.some((row) => row.id === id)) return makeResponse(409, { error: '数据库不存在。' }, rawUrl, accept)
+        const records = panel.databaseBackups[id] ?? []
+        return listPage(version === 'v2' ? records : records.map((record) => ({ ...record, status: undefined })))
+      }
+      const backupRows = version === 'v2'
+        ? ONE_PANEL_DEMO_BACKUPS
+        : ONE_PANEL_DEMO_BACKUPS.map((record) => ({ ...record, status: undefined }))
+      if (resource === 'website-backups') {
+        const name = qs.get(version === 'v1' ? 'primaryDomain' : 'alias') ?? ''
+        if (!name.trim() || new TextEncoder().encode(name).byteLength > 255 || /[\x00-\x1f\x7f-\x9f/\\]/.test(name)) {
+          return makeResponse(400, { error: 'one_panel_query', message: '1Panel 查询参数无效。' }, rawUrl, accept)
+        }
+        const site = panel.websites.find((item) => (version === 'v1' ? item.primaryDomain : item.alias) === name)
+        return listPage(site?.id === 1 ? backupRows : [])
+      }
+      const task = onePanelMatch[4] !== undefined
+      let rawId: string
+      try {
+        rawId = decodeURIComponent((task ? onePanelMatch[4] : onePanelMatch[3]) ?? '')
+      } catch {
+        rawId = ''
+      }
+      const id = /^\d+$/.test(rawId) ? BigInt(rawId) : 0n
+      if (id === 0n || id > (task ? 9223372036854775807n : 18446744073709551615n)) {
+        return makeResponse(400, { error: task ? '任务 ID 无效。' : '站点 ID 无效。' }, rawUrl, accept)
+      }
+      if (task) return listPage(resource.endsWith('/runs') ? (panel.runs[Number(id)] ?? []) : id === 1n ? backupRows : [])
+      const domains = ONE_PANEL_DEMO_DOMAINS[Number(id)]
+      if (!domains) return makeResponse(404, { error: '网站不存在' }, rawUrl, accept)
+      if (resource.endsWith('/logs')) {
+        const kind = qs.get('kind')
+        if ((kind !== 'access' && kind !== 'error') || page > ONE_PANEL_LOG_MAX_PAGES) {
+          return makeResponse(400, { error: 'one_panel_query', message: '1Panel 查询参数无效。' }, rawUrl, accept)
+        }
+        const enabled = id === 1n || (id === 2n && kind === 'access')
+        const example = kind === 'access'
+          ? '192.0.2.10 - - [06/Dec/2026:02:01:03 +0000] "GET /docs HTTP/1.1" 200 512'
+          : '2026/12/06 02:01:04 [error] *7 resource not found, request: "GET /missing HTTP/1.1"'
+        return makeResponse(200, { enabled, content: enabled && page === 1 ? example : '', end: true, truncated: false }, rawUrl, accept)
+      }
+      const items = version === 'v2' ? domains : domains.map(({ id, domain, port }) => ({ id, domain, port }))
+      return makeResponse(200, { items }, rawUrl, accept)
+    }
+    return makeResponse(404, { error: '1Panel 演示接口不存在' }, rawUrl, accept)
   }
 
   // 4. Baota Panel Bridge

@@ -22,6 +22,7 @@ export type BuiltinPluginId =
   | 'web-ssh'
   | 'claude'
   | 'bt-panel'
+  | 'one-panel'
   | 'looseleaf-theme'
 
 export type PluginId = BuiltinPluginId | (string & {})

@@ -1,6 +1,7 @@
 # OH Pilot 插件开发与社区贡献指南
 
-> 本文面向希望为 **OH Pilot（One-Host Pilot）** 贡献新集成插件（例如 1Panel、PM2、Caddy、飞书告警、第三方 DNS 提供商等）的开发者。  
+> 本文面向希望为 **OH Pilot（One-Host Pilot）** 贡献新集成插件（例如 PM2、Caddy、飞书告警、第三方 DNS 提供商等）的开发者。
+>
 > 借助**仓库内自注册（In-tree Self-Registering）插件架构**，新增一个完整插件通常只需添加 **1 个前端目录 + 1 个后端 Go 文件**，无需修改核心路由或框架代码。
 
 如需深入了解插件加载生命周期、数据库结构与 `bt-panel` / `web-ssh` 试点源码拆解，请同时参阅 [插件系统架构设计文档](./docs/plugin-architecture.md)。

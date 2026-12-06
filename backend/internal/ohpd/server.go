@@ -69,6 +69,8 @@ type Server struct {
 	handler            http.Handler
 	probeHandler       http.Handler
 	logger             *log.Logger
+
+	onePanelDispatch onePanelDispatchGate
 }
 
 // NewServer constructs an ohpd Server wired with all microkernel REST routes,
@@ -1145,6 +1147,14 @@ func (s *Server) handlePatchPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if pluginID == onePanelPluginID {
+		release, ok := s.onePanelDispatch.beginToggle()
+		if !ok {
+			writeError(w, http.StatusConflict, "1Panel 正在提交操作或更改开关，请核对状态后重试。")
+			return
+		}
+		defer release()
+	}
 	updated, err := s.store.SetPluginEnabled(r.Context(), pluginID, *req.Enabled, req.Actor, s.now().UTC())
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {

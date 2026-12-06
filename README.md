@@ -35,8 +35,8 @@
   - **多模型原生兼容**：同时支持 **Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、各类 API 中转站与本地 Ollama**，既可运行独立的官方 `@anthropic-ai/claude-code` 容器（支持 `--resume` 续聊、`/compact` 压缩上下文及内置协议桥），也可直接走轻量 API 直连模式。
   - **19 个内置运维工具**：涵盖磁盘 Top 15 占用排查、悬空 Docker 镜像清理、日志查看、只读/受控 SSH 排查、Docker Compose Diff 审批、一键拉起 Web SSH 等高频动作。
   - **透明且可控**：AI 执行命令实时投屏到右下角悬浮终端（PiP）；按主机独立设置 4 档权限（`disabled` / `read_only` / `confirm_write` / `full_access`），高危修改需你确认审批后才执行，并支持接入外部 MCP 客户端。
-- **10 个可开关内置插件 + 双外观主题**
-  除不可停用的原生内置核心 **Claude AI** 外，提供 **10 个可开关内置插件**（`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`domains`、`looseleaf-theme`），可在「插件与设置 → 插件中心」随时热开关；停用不用的模块仅隐藏入口，**不会删除历史数据，也不会影响服务器上的任何服务**。外观默认采用 **Vercel Geist** 风格（日间 + 柔炭灰夜间 `#111113`/`#18181b`），可按需开启 **Looseleaf** 纸墨手绘主题。
+- **11 个可开关内置插件 + 双外观主题**
+  除不可停用的原生内置核心 **Claude AI** 外，提供 **11 个可开关内置插件**（`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`one-panel`、`domains`、`looseleaf-theme`），可在「插件与设置 → 插件中心」随时热开关；停用不用的模块仅隐藏入口，**不会删除历史数据，也不会影响服务器上的任何服务**。外观默认采用 **Vercel Geist** 风格（日间 + 柔炭灰夜间 `#111113`/`#18181b`），可按需开启 **Looseleaf** 纸墨手绘主题。
 - **被管机免开端口，安全边界清晰**
   被管机只需运行非 root 的只读探针 `ohp-probe`，不开放任何入站监听端口，每 15 秒主动向主控 `:19114` 上报状态；所有主动变更统一经由主控 Ed25519 SSH 通道执行，并写入操作记录。
 
