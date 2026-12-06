@@ -1,6 +1,7 @@
 # Version control & editor metadata
 .git
 .gitignore
+.agents/
 .vscode
 .idea
 .DS_Store

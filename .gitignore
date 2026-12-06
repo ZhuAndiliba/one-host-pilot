@@ -46,6 +46,7 @@ bun-debug.log*
 Thumbs.db
 
 # Editors & IDEs
+.agents/
 .vscode/*
 !.vscode/extensions.json
 .idea/
