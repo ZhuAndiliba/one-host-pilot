@@ -27,6 +27,7 @@ const (
 	DefaultDistDir             = "/var/lib/ohp/dist"
 	DefaultInstallScriptPath   = "/programs/one-host-pilot/deploy/install-probe.sh"
 	DefaultInternalMCPURL      = "http://ohp-api:18090/api/v1/mcp"
+	DefaultUpdateCheckURL      = "https://api.github.com/repos/ZhuAndiliba/one-host-pilot/releases/latest"
 )
 
 // Config holds runtime settings for ohpd.
@@ -53,6 +54,8 @@ type Config struct {
 	ClaudeRunnerURL       string
 	ClaudeRunnerSecret    string
 	InternalMCPURL        string
+	UpdateCheckURL        string
+	UpdateCheckDisabled   bool
 }
 
 // IsLocalHostDisabled reports whether an OHP_LOCAL_HOST_ID value explicitly
@@ -88,6 +91,7 @@ func DefaultConfig() Config {
 		DistDir:             DefaultDistDir,
 		InstallScriptPath:   DefaultInstallScriptPath,
 		InternalMCPURL:      DefaultInternalMCPURL,
+		UpdateCheckURL:      DefaultUpdateCheckURL,
 	}
 }
 
@@ -151,6 +155,15 @@ func LoadConfigFromEnv() (Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("OHP_INTERNAL_MCP_URL")); v != "" {
 		cfg.InternalMCPURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_UPDATE_CHECK_URL")); v != "" {
+		cfg.UpdateCheckURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OHP_UPDATE_CHECK_DISABLED")); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			cfg.UpdateCheckDisabled = true
+		}
 	}
 	if v := strings.TrimSpace(os.Getenv("OHP_LISTEN_ADDR")); v != "" {
 		cfg.ListenAddr = v

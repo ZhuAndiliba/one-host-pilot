@@ -1031,6 +1031,75 @@ type RemoteInstallProbeResponse struct {
 	AuditLog     AuditLogEntry `json:"auditLog"`
 }
 
+type RemoteUpgradeProbeRequest struct {
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type RemoteUpgradeProbeResponse struct {
+	OK            bool          `json:"ok"`
+	HostID        string        `json:"hostId"`
+	HostName      string        `json:"hostName"`
+	FromVersion   string        `json:"fromVersion,omitempty"`
+	TargetVersion string        `json:"targetVersion"`
+	Message       string        `json:"message"`
+	Output        string        `json:"output,omitempty"`
+	AuditLog      AuditLogEntry `json:"auditLog"`
+}
+
+type OutdatedProbeHostDTO struct {
+	HostID         string `json:"hostId"`
+	HostName       string `json:"hostName"`
+	CurrentVersion string `json:"currentVersion"`
+	TargetVersion  string `json:"targetVersion"`
+	ProbeStatus    string `json:"probeStatus"`
+	SSHConfigured  bool   `json:"sshConfigured"`
+	ManualCommand  string `json:"manualCommand"`
+}
+
+type SystemUpdateCheckResponse struct {
+	CurrentVersion       string                 `json:"currentVersion"`
+	LatestVersion        string                 `json:"latestVersion,omitempty"`
+	LatestTag            string                 `json:"latestTag,omitempty"`
+	HasUpdate            bool                   `json:"hasUpdate"`
+	ReleaseTitle         string                 `json:"releaseTitle,omitempty"`
+	ReleaseURL           string                 `json:"releaseUrl,omitempty"`
+	ReleaseNotes         string                 `json:"releaseNotes,omitempty"`
+	PublishedAt          string                 `json:"publishedAt,omitempty"`
+	CheckedAt            string                 `json:"checkedAt"`
+	CheckDisabled        bool                   `json:"checkDisabled,omitempty"`
+	CheckError           string                 `json:"checkError,omitempty"`
+	CanSelfUpgrade       bool                   `json:"canSelfUpgrade"`
+	SelfUpgradeReason    string                 `json:"selfUpgradeReason,omitempty"`
+	SelfUpgradeHostID    string                 `json:"selfUpgradeHostId,omitempty"`
+	SelfUpgradeHostName  string                 `json:"selfUpgradeHostName,omitempty"`
+	ComposeWorkdir       string                 `json:"composeWorkdir,omitempty"`
+	RunningServices      []string               `json:"runningServices,omitempty"`
+	ManualCommand        string                 `json:"manualCommand"`
+	EmbeddedProbeVersion string                 `json:"embeddedProbeVersion"`
+	OutdatedProbeHosts   []OutdatedProbeHostDTO `json:"outdatedProbeHosts"`
+}
+
+type SystemSelfUpgradeRequest struct {
+	TargetTag       string `json:"targetTag,omitempty"`
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type SystemSelfUpgradeResponse struct {
+	OK            bool          `json:"ok"`
+	Stage         string        `json:"stage"`
+	TargetVersion string        `json:"targetVersion,omitempty"`
+	HostID        string        `json:"hostId,omitempty"`
+	ComposeDir    string        `json:"composeDir,omitempty"`
+	Services      []string      `json:"services,omitempty"`
+	LogPath       string        `json:"logPath,omitempty"`
+	Message       string        `json:"message"`
+	Output        string        `json:"output,omitempty"`
+	ManualCommand string        `json:"manualCommand,omitempty"`
+	AuditLog      AuditLogEntry `json:"auditLog"`
+}
+
 type KernelInfoResponse struct {
 	Version                string   `json:"version"`
 	MasterPublicKey        string   `json:"masterPublicKey"`

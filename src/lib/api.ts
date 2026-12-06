@@ -48,6 +48,7 @@ import type {
   ListeningPort,
   NetworkLiveResponse,
   NginxSite,
+  OutdatedProbeHostDTO,
   PluginCategory,
   PluginContributions,
   PluginId,
@@ -61,6 +62,8 @@ import type {
   RegisterHostResponse,
   RemoteInstallProbeRequest,
   RemoteInstallProbeResponse,
+  RemoteUpgradeProbeRequest,
+  RemoteUpgradeProbeResponse,
   RotateCredentialRequest,
   RotateCredentialResponse,
   ServerMetrics,
@@ -70,6 +73,9 @@ import type {
   SyncDomainsRequest,
   SyncDomainsResponse,
   SystemdUnit,
+  SystemSelfUpgradeRequest,
+  SystemSelfUpgradeResponse,
+  SystemUpdateCheckResponse,
   TerminalPreflightResponse,
   TestDNSProvidersRequest,
   TestDNSProvidersResponse,
@@ -1464,6 +1470,66 @@ export const ohpApi = {
 
   buildHostTerminalWsUrl(hostId: string, cols = 100, rows = 32): string {
     return buildHostTerminalWsUrl(hostId, cols, rows)
+  },
+
+  async checkSystemUpdates(refresh = false): Promise<SystemUpdateCheckResponse> {
+    const qs = refresh ? '?refresh=1' : ''
+    const { data } = await requestJson<SystemUpdateCheckResponse>(`/system/update-check${qs}`, {
+      timeoutMs: 12_000,
+    })
+    return {
+      currentVersion: data?.currentVersion ?? '',
+      latestVersion: data?.latestVersion || undefined,
+      latestTag: data?.latestTag || undefined,
+      hasUpdate: Boolean(data?.hasUpdate),
+      releaseTitle: data?.releaseTitle || undefined,
+      releaseUrl: data?.releaseUrl || undefined,
+      releaseNotes: data?.releaseNotes || undefined,
+      publishedAt: data?.publishedAt || undefined,
+      checkedAt: data?.checkedAt ?? '',
+      checkDisabled: Boolean(data?.checkDisabled),
+      checkError: data?.checkError || undefined,
+      canSelfUpgrade: Boolean(data?.canSelfUpgrade),
+      selfUpgradeReason: data?.selfUpgradeReason || undefined,
+      selfUpgradeHostId: data?.selfUpgradeHostId || undefined,
+      selfUpgradeHostName: data?.selfUpgradeHostName || undefined,
+      composeWorkdir: data?.composeWorkdir || undefined,
+      runningServices: Array.isArray(data?.runningServices) ? data.runningServices : [],
+      manualCommand: data?.manualCommand ?? '',
+      embeddedProbeVersion: data?.embeddedProbeVersion ?? '',
+      outdatedProbeHosts: Array.isArray(data?.outdatedProbeHosts)
+        ? (data.outdatedProbeHosts as OutdatedProbeHostDTO[])
+        : [],
+    }
+  },
+
+  async triggerSystemSelfUpgrade(
+    payload: SystemSelfUpgradeRequest,
+  ): Promise<SystemSelfUpgradeResponse> {
+    const { data } = await requestJson<SystemSelfUpgradeResponse>('/system/self-upgrade', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 210_000,
+      acceptStatuses: [200, 202, 400],
+    })
+    return data
+  },
+
+  async upgradeHostProbe(
+    hostId: string,
+    payload: RemoteUpgradeProbeRequest,
+  ): Promise<RemoteUpgradeProbeResponse> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<RemoteUpgradeProbeResponse>(
+      `/hosts/${encoded}/probe/upgrade`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: 100_000,
+        acceptStatuses: [200, 400],
+      },
+    )
+    return data
   },
 }
 

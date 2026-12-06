@@ -60,6 +60,11 @@ type Server struct {
 	onboardingLoaded      bool
 	cachedAdminKeyHash    string
 	cachedProbeURL        string
+	updateCheckMu         sync.Mutex
+	updateCache           *cachedReleaseInfo
+	updateHTTPClient      *http.Client
+	selfUpgradeMu         sync.Mutex
+	selfUpgradeInFlight   bool
 	now                   func() time.Time
 	handler            http.Handler
 	probeHandler       http.Handler
@@ -108,6 +113,9 @@ func NewServer(cfg Config, store Store) *Server {
 	if strings.TrimSpace(cfg.InternalMCPURL) == "" {
 		cfg.InternalMCPURL = DefaultInternalMCPURL
 	}
+	if strings.TrimSpace(cfg.UpdateCheckURL) == "" {
+		cfg.UpdateCheckURL = DefaultUpdateCheckURL
+	}
 	cfg.ClaudeRunnerURL = strings.TrimRight(strings.TrimSpace(cfg.ClaudeRunnerURL), "/")
 	if len(cfg.CORSAllowedOrigins) == 0 {
 		cfg.CORSAllowedOrigins = DefaultConfig().CORSAllowedOrigins
@@ -155,6 +163,8 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("POST /api/v1/onboarding/complete", s.handleCompleteOnboarding)
 	mux.HandleFunc("POST /api/v1/onboarding/reopen", s.handleReopenOnboarding)
 	mux.HandleFunc("GET /api/v1/kernel/info", s.handleKernelInfo)
+	mux.HandleFunc("GET /api/v1/system/update-check", s.handleGetSystemUpdateCheck)
+	mux.HandleFunc("POST /api/v1/system/self-upgrade", s.handleSystemSelfUpgrade)
 	mux.HandleFunc("POST /api/v1/probe/report", s.handleProbeReport)
 	mux.HandleFunc("POST /api/v1/hosts/register", s.handleRegisterHost)
 	mux.HandleFunc("GET /api/v1/hosts", s.handleListHosts)
@@ -180,6 +190,7 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("PUT /api/v1/hosts/{id}/ssh-config", s.handlePutHostSSHConfig)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/ssh-config/test", s.handleTestHostSSH)
 	mux.HandleFunc("POST /api/v1/hosts/{id}/probe/remote-install", s.handleRemoteInstallProbe)
+	mux.HandleFunc("POST /api/v1/hosts/{id}/probe/upgrade", s.handleRemoteUpgradeProbe)
 	mux.HandleFunc("GET /api/v1/plugins", s.handleListPlugins)
 	mux.HandleFunc("PATCH /api/v1/plugins/{id}", s.handlePatchPlugin)
 	mux.HandleFunc("GET /api/v1/plugins/{id}/settings", s.handleGetPluginSettings)

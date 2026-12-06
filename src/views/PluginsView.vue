@@ -3,13 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
+  ArrowUpCircle,
   ArrowUpRight,
   Blocks,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -45,6 +48,7 @@ import { useOnboardingStore } from '@/stores/onboarding'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore, type PluginWithState } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
+import { useUpdateStore } from '@/stores/update'
 import { formatAuditAction, formatFullLocalTime, formatTimeShort } from '@/components/host/hostFormat'
 import type {
   AuditResult,
@@ -65,6 +69,32 @@ const opsStore = useOpsStore()
 const themeStore = useThemeStore()
 const claudeStore = useClaudeStore()
 const onboardingStore = useOnboardingStore()
+const updateStore = useUpdateStore()
+
+const eligibleBatchProbeCount = computed(
+  () => updateStore.outdatedProbes.value.filter((h) => h.sshConfigured).length,
+)
+
+function handleBatchUpgradeProbes() {
+  const targets = updateStore.outdatedProbes.value.filter((h) => h.sshConfigured)
+  if (targets.length === 0) return
+  const targetVer = updateStore.updateInfo.value?.embeddedProbeVersion || ''
+  opsStore.requestConfirm({
+    title: `一键升级 ${targets.length} 台主机探针`,
+    description: `将通过主控 SSH 依次在 ${targets.map((h) => h.hostName).join('、')} 上执行 --upgrade-only，把探针升级至 v${targetVer}。`,
+    riskLevel: 'medium',
+    targetType: 'system',
+    targetLabel: `${targets.length} 台主机探针`,
+    actionCode: 'probe_remote_upgrade',
+    confirmButtonText: '确认批量升级',
+    commandPreview: 'install-probe.sh --upgrade-only',
+    impactSummary:
+      '仅替换探针二进制并平滑重启 ohp-probe.service，保留既有 /etc/ohp/probe.env 与认证密钥，不触发凭据轮换。',
+    execute: async () => {
+      await updateStore.upgradeAllEligibleProbes()
+    },
+  })
+}
 
 // 系统基础配置与初始化引导（探针默认地址 / 管理密钥轮换 / 重新浏览引导）
 const onboardingStatus = onboardingStore.status
@@ -332,6 +362,9 @@ watch(
 
 onMounted(async () => {
   void claudeStore.loadConfig()
+  if (!updateStore.hasCheckedOnce.value) {
+    void updateStore.checkUpdates(false)
+  }
   const [onboardingRes] = await Promise.all([
     onboardingStore.fetchStatus(true).catch(() => null),
     opsStore
@@ -592,6 +625,7 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   plugin: '插件',
   claude: 'Claude AI',
   bt_panel: '宝塔',
+  system: '系统',
 }
 
 const filteredAuditLogs = computed(() => {
@@ -1027,6 +1061,237 @@ function goHostAudit(hostId: string) {
 
       <!-- ==================== Tab 2: 系统设置 ==================== -->
       <TabsContent value="settings" class="space-y-5">
+        <!-- 系统版本与更新 -->
+        <section aria-labelledby="system-update-heading" class="space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2
+                id="system-update-heading"
+                class="font-hand text-[15px] font-semibold tracking-tight text-ink"
+              >
+                系统版本与更新
+              </h2>
+              <Badge
+                v-if="updateStore.hasMasterUpdate.value"
+                variant="warn"
+                size="xs"
+              >
+                发现新版本 v{{ updateStore.latestVersion.value }}
+              </Badge>
+              <Badge
+                v-else-if="updateStore.outdatedProbeCount.value > 0"
+                variant="warn"
+                size="xs"
+              >
+                {{ updateStore.outdatedProbeCount.value }} 台探针可更新
+              </Badge>
+              <Badge
+                v-else-if="updateStore.hasCheckedOnce.value && !updateStore.updateInfo.value?.checkError"
+                variant="ok"
+                size="xs"
+              >
+                已是最新
+              </Badge>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              :disabled="updateStore.isChecking.value"
+              @click="updateStore.checkUpdates(true)"
+            >
+              <RefreshCw
+                class="h-3 w-3"
+                :class="updateStore.isChecking.value ? 'animate-spin' : ''"
+              />
+              <span>{{ updateStore.isChecking.value ? '检查中…' : '检查更新' }}</span>
+            </Button>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <!-- 控制面版本与更新 -->
+            <InkCard seed="settings-master-update" density="crisp" padding="sm">
+              <div class="space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span
+                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
+                      aria-hidden="true"
+                    >
+                      <ArrowUpCircle class="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <h3 class="text-[13px] font-semibold text-ink">控制面版本</h3>
+                      <p class="text-[11px] text-ink-muted">
+                        支持面板「一键更新（自动回滚保护）」或复制命令自行手动更新
+                      </p>
+                    </div>
+                  </div>
+                  <Badge
+                    :variant="updateStore.updateInfo.value?.canSelfUpgrade ? 'ok' : 'secondary'"
+                    size="xs"
+                  >
+                    {{ updateStore.updateInfo.value?.canSelfUpgrade ? '一键更新就绪' : '手动更新模式' }}
+                  </Badge>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+                  <span class="text-ink-muted">
+                    当前运行：
+                    <strong class="font-mono-num text-ink">
+                      v{{ updateStore.currentVersion.value || kernelInfo?.version || '—' }}
+                    </strong>
+                  </span>
+                  <span v-if="updateStore.latestVersion.value" class="text-ink-muted">
+                    最新正式版：
+                    <strong
+                      class="font-mono-num"
+                      :class="updateStore.hasMasterUpdate.value ? 'text-status-warn' : 'text-status-ok'"
+                    >
+                      v{{ updateStore.latestVersion.value }}
+                    </strong>
+                  </span>
+                </div>
+
+                <p
+                  v-if="updateStore.updateInfo.value?.checkDisabled"
+                  class="text-[11px] text-ink-muted"
+                >
+                  已通过 <code class="font-mono-num">OHP_UPDATE_CHECK_DISABLED</code> 关闭联网检查，仍可手动打开更新说明。
+                </p>
+                <p
+                  v-else-if="updateStore.updateInfo.value?.checkError || updateStore.checkRequestError.value"
+                  class="text-[11px] text-status-warn"
+                >
+                  版本检查暂不可用：{{ updateStore.updateInfo.value?.checkError || updateStore.checkRequestError.value }}
+                </p>
+                <p
+                  v-else-if="updateStore.updateInfo.value?.checkedAt"
+                  class="text-[11px] text-ink-faint"
+                >
+                  上次检查：{{ formatFullLocalTime(updateStore.updateInfo.value.checkedAt) }}
+                </p>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="xs"
+                      :variant="updateStore.hasMasterUpdate.value ? 'default' : 'outline'"
+                      @click="updateStore.openMasterUpdateDialog()"
+                    >
+                      <Sparkles class="h-3 w-3" />
+                      <span>
+                        {{
+                          updateStore.hasMasterUpdate.value
+                            ? `立即更新至 v${updateStore.latestVersion.value}`
+                            : '更新方式 / 重新部署'
+                        }}
+                      </span>
+                    </Button>
+                    <a
+                      v-if="updateStore.updateInfo.value?.releaseUrl"
+                      :href="updateStore.updateInfo.value.releaseUrl"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-ink"
+                    >
+                      <span>Release 说明</span>
+                      <ExternalLink class="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </InkCard>
+
+            <!-- 受管主机探针版本 -->
+            <InkCard seed="settings-probe-updates" density="crisp" padding="sm">
+              <div class="space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span
+                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
+                      aria-hidden="true"
+                    >
+                      <Server class="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <h3 class="text-[13px] font-semibold text-ink">受管主机探针版本</h3>
+                      <p class="text-[11px] text-ink-muted">
+                        主控内置探针：
+                        <span class="font-mono-num text-ink">
+                          v{{ updateStore.updateInfo.value?.embeddedProbeVersion || '—' }}
+                        </span>
+                        （支持 <code class="font-mono-num">--upgrade-only</code> 无损升级）
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    v-if="eligibleBatchProbeCount > 0"
+                    size="xs"
+                    :disabled="updateStore.batchUpgradingProbes.value"
+                    @click="handleBatchUpgradeProbes"
+                  >
+                    <Loader2
+                      v-if="updateStore.batchUpgradingProbes.value"
+                      class="h-3 w-3 animate-spin"
+                    />
+                    <Sparkles v-else class="h-3 w-3" />
+                    <span>
+                      {{
+                        updateStore.batchUpgradingProbes.value
+                          ? '批量升级中…'
+                          : `一键升级全部 (${eligibleBatchProbeCount})`
+                      }}
+                    </span>
+                  </Button>
+                </div>
+
+                <div
+                  v-if="updateStore.outdatedProbes.value.length === 0"
+                  class="flex items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 text-xs text-status-ok"
+                >
+                  <CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
+                  <span>所有受管主机探针版本均与主控保持同步。</span>
+                </div>
+
+                <div v-else class="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
+                  <div
+                    v-for="host in updateStore.outdatedProbes.value"
+                    :key="host.hostId"
+                    class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-background/75 px-2.5 py-1.5 text-xs"
+                  >
+                    <div class="min-w-0">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="font-medium text-ink">{{ host.hostName }}</span>
+                        <Badge
+                          :variant="host.sshConfigured ? 'ok' : 'secondary'"
+                          size="xs"
+                        >
+                          {{ host.sshConfigured ? 'SSH 就绪' : '手动' }}
+                        </Badge>
+                      </div>
+                      <p class="font-mono-num text-[11px] text-ink-muted">
+                        {{ host.currentVersion || 'unknown' }} → v{{ host.targetVersion }}
+                      </p>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      :disabled="updateStore.isProbeUpgrading(host.hostId)"
+                      @click="updateStore.openProbeUpgradeDialog(host)"
+                    >
+                      <Loader2
+                        v-if="updateStore.isProbeUpgrading(host.hostId)"
+                        class="h-3 w-3 animate-spin"
+                      />
+                      <span>{{ updateStore.isProbeUpgrading(host.hostId) ? '升级中…' : '升级' }}</span>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </InkCard>
+          </div>
+        </section>
+
         <!-- 系统基础配置与初始化引导 -->
         <section aria-labelledby="onboarding-base-heading" class="space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">

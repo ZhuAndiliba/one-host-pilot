@@ -17,11 +17,15 @@ import type {
   HostnameEndpoint,
   KernelInfoResponse,
   NetworkLiveResponse,
+  OutdatedProbeHostDTO,
   PluginId,
   PluginSettingsDTO,
   Project,
   RegisteredDomain,
+  RemoteUpgradeProbeResponse,
   ServerNode,
+  SystemSelfUpgradeResponse,
+  SystemUpdateCheckResponse,
   SystemdUnit,
   TerminalPreflightResponse,
 } from '@/types/domain'
@@ -56,6 +60,12 @@ import {
 const DEMO_ACTOR = 'demo-admin'
 const DEMO_MASTER_PUBKEY =
   'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoMasterKeyExampleOnlyNotARealKey0001 ohp-demo-master'
+const DEMO_INITIAL_MASTER_VERSION = '0.1.1'
+const DEMO_LATEST_MASTER_VERSION = '0.2.0'
+const DEMO_EMBEDDED_PROBE_VERSION = '0.3.2'
+
+let demoMasterVersion = DEMO_INITIAL_MASTER_VERSION
+let demoUpgradeTimer: ReturnType<typeof setTimeout> | null = null
 
 interface DemoState {
   hosts: ServerNode[]
@@ -144,7 +154,7 @@ function createInitialDemoState(): DemoState {
       lastSampleChangedAt: nowIso(-4),
       isRepeatedSample: false,
       sampleAgeSec: 4,
-      probeVersion: 'ohp-probe 0.12.0',
+      probeVersion: 'ohp-probe 0.3.2',
       credentialId: 'cred-hk-edge-01-ed25519',
       hostedProjectIds: ['proj-ops-demo', 'proj-media-pipe'],
       metrics: {
@@ -174,7 +184,7 @@ function createInitialDemoState(): DemoState {
       lastSampleChangedAt: nowIso(-6),
       isRepeatedSample: false,
       sampleAgeSec: 6,
-      probeVersion: 'ohp-probe 0.12.0',
+      probeVersion: 'ohp-probe 0.3.1',
       credentialId: 'cred-sg-app-01-ed25519',
       hostedProjectIds: ['proj-ops-demo', 'proj-media-pipe'],
       metrics: {
@@ -229,7 +239,7 @@ function createInitialDemoState(): DemoState {
       lastSampleChangedAt: tsOld,
       isRepeatedSample: true,
       sampleAgeSec: 1640,
-      probeVersion: 'ohp-probe 0.12.0',
+      probeVersion: 'ohp-probe 0.3.2',
       credentialId: 'cred-tokyo-db-01-ed25519',
       hostedProjectIds: ['proj-ops-demo'],
       metrics: {
@@ -2160,6 +2170,11 @@ export function resetDemoState(): void {
     waiter.resolve('cancelled')
   }
   activeApprovalWaiters.clear()
+  if (demoUpgradeTimer) {
+    clearTimeout(demoUpgradeTimer)
+    demoUpgradeTimer = null
+  }
+  demoMasterVersion = DEMO_INITIAL_MASTER_VERSION
   state = createInitialDemoState()
   if (typeof sessionStorage !== 'undefined') {
     try {
@@ -2392,14 +2407,14 @@ export async function handleDemoApiRequest<T>(
   if (pathname === '/api/v1/health' && method === 'GET') {
     return makeResponse(
       200,
-      { status: 'ok', version: 'demo-1.0.0', serverTime: nowIso(), dbStatus: 'demo-memory' },
+      { status: 'ok', version: demoMasterVersion, serverTime: nowIso(), dbStatus: 'demo-memory' },
       rawUrl,
       accept,
     )
   }
   if (pathname === '/api/v1/kernel/info' && method === 'GET') {
     const info: KernelInfoResponse = {
-      version: '0.12.0-demo',
+      version: demoMasterVersion,
       masterPublicKey: DEMO_MASTER_PUBKEY,
       addPubkeyCommand: `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${DEMO_MASTER_PUBKEY}' >> ~/.ssh/authorized_keys`,
       staleThresholdSec: 60,
@@ -2410,6 +2425,94 @@ export async function handleDemoApiRequest<T>(
       defaultProbeServerUrl: 'https://demo.ops-demo.dev:19114',
     }
     return makeResponse(200, info, rawUrl, accept)
+  }
+  if (pathname === '/api/v1/system/update-check' && method === 'GET') {
+    const outdatedProbeHosts: OutdatedProbeHostDTO[] = state.hosts
+      .filter((h) => !h.probeVersion.includes(DEMO_EMBEDDED_PROBE_VERSION))
+      .map((h) => {
+        const ssh = state.sshConfigs[h.id]
+        return {
+          hostId: h.id,
+          hostName: h.name,
+          currentVersion: h.probeVersion || 'unknown',
+          targetVersion: DEMO_EMBEDDED_PROBE_VERSION,
+          probeStatus: h.probeStatus,
+          sshConfigured: Boolean(ssh?.sshHost && h.probeStatus !== 'disconnected'),
+          manualCommand:
+            "curl -fsSL https://demo.ops-demo.dev:19114/api/v1/install-probe.sh | sudo bash -s -- --upgrade-only",
+        }
+      })
+
+    const hasUpdate = demoMasterVersion !== DEMO_LATEST_MASTER_VERSION
+    const resp: SystemUpdateCheckResponse = {
+      currentVersion: demoMasterVersion,
+      latestVersion: DEMO_LATEST_MASTER_VERSION,
+      latestTag: `v${DEMO_LATEST_MASTER_VERSION}`,
+      hasUpdate,
+      releaseTitle: `One-Host Pilot v${DEMO_LATEST_MASTER_VERSION}`,
+      releaseUrl: `https://github.com/zhuandiliba/one-host-pilot/releases/tag/v${DEMO_LATEST_MASTER_VERSION}`,
+      releaseNotes:
+        '- 新增系统版本检测与更新中心：支持面板提醒、控制面一键更新（自动镜像快照 + 健康检查失败自动回滚）与手动命令双选\n- 新增受管主机探针一键升级（`--upgrade-only`，不轮换凭据、不改动 `/etc/ohp/probe.env`）\n- 修复部分 Docker Compose 服务重建时的状态刷新延迟',
+      publishedAt: nowIso(-7200),
+      checkedAt: nowIso(),
+      canSelfUpgrade: true,
+      selfUpgradeHostId: 'host-hk-edge-01',
+      selfUpgradeHostName: 'hk-edge-01',
+      composeWorkdir: '/opt/one-host-pilot',
+      runningServices: ['ohp-api', 'ohp-web'],
+      manualCommand:
+        'cd /opt/one-host-pilot && docker compose pull ohp-api ohp-web && docker compose up -d --no-deps ohp-api ohp-web',
+      embeddedProbeVersion: DEMO_EMBEDDED_PROBE_VERSION,
+      outdatedProbeHosts,
+    }
+    return makeResponse(200, resp, rawUrl, accept)
+  }
+  if (pathname === '/api/v1/system/self-upgrade' && method === 'POST') {
+    if (!body.viaConfirmation) {
+      return makeResponse(
+        400,
+        { error: '系统自更新属于高风险变更，必须经过显式二次确认。' },
+        rawUrl,
+        accept,
+      )
+    }
+    const targetVer = String(body.targetTag || DEMO_LATEST_MASTER_VERSION).replace(/^v/i, '')
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      hostId: 'host-hk-edge-01',
+      targetType: 'system',
+      targetLabel: 'ohp-control-plane',
+      action: 'system_self_upgrade',
+      result: 'success',
+      detail: `演示模式触发控制面一键更新（v${demoMasterVersion} → v${targetVer}），已快照旧镜像并在后台切换容器。`,
+      viaConfirmation: true,
+    })
+    if (demoUpgradeTimer) clearTimeout(demoUpgradeTimer)
+    demoUpgradeTimer = setTimeout(() => {
+      demoMasterVersion = targetVer || DEMO_LATEST_MASTER_VERSION
+      demoUpgradeTimer = null
+    }, 1500)
+    const resp: SystemSelfUpgradeResponse = {
+      ok: true,
+      stage: 'restarting',
+      targetVersion: targetVer,
+      hostId: 'host-hk-edge-01',
+      composeDir: '/opt/one-host-pilot',
+      services: ['ohp-api', 'ohp-web'],
+      logPath: '/tmp/ohp-self-upgrade.log',
+      message: '演示模式：新版镜像已拉取完成，宿主机正在后台重建容器，请等待健康检查通过…',
+      output: [
+        '[demo] snapshotting rollback images: ohp-rollback/ohp-api:prev, ohp-rollback/ohp-web:prev',
+        '[demo] docker compose pull ohp-api ohp-web',
+        `[+] Pulling ghcr.io/zhuandiliba/one-host-pilot-api:${targetVer} ... done`,
+        `[+] Pulling ghcr.io/zhuandiliba/one-host-pilot-web:${targetVer} ... done`,
+        '[demo] detached apply job scheduled via systemd-run (auto-rollback armed)',
+      ].join('\n'),
+      manualCommand:
+        'cd /opt/one-host-pilot && docker compose pull ohp-api ohp-web && docker compose up -d --no-deps ohp-api ohp-web',
+      auditLog,
+    }
+    return makeResponse(200, resp, rawUrl, accept)
   }
 
   // 2. Plugins & Plugin Settings
@@ -2551,7 +2654,7 @@ export async function handleDemoApiRequest<T>(
       lastSampleChangedAt: nowIso(),
       isRepeatedSample: false,
       sampleAgeSec: 2,
-      probeVersion: 'ohp-probe 0.12.0',
+      probeVersion: 'ohp-probe 0.3.2',
       credentialId: `cred-${id}-ed25519`,
       hostedProjectIds: [],
       metrics: {
@@ -2925,6 +3028,62 @@ export async function handleDemoApiRequest<T>(
       message: disconnected
         ? `主机 ${host.name} 探针已断联，禁止建立新的交互式 SSH 终端会话。`
         : '演示模式模拟 PTY 已就绪，支持在浏览器中直接体验常见 Linux 运维命令。',
+    }
+    return makeResponse(200, resp, rawUrl, accept)
+  }
+
+  // Remote Probe Upgrade (--upgrade-only)
+  const hostProbeUpgradeMatch = pathname.match(/^\/api\/v1\/hosts\/([^/]+)\/probe\/upgrade$/)
+  if (hostProbeUpgradeMatch && method === 'POST') {
+    if (!body.viaConfirmation) {
+      return makeResponse(
+        400,
+        { error: '远程升级探针必须经过二次确认。' },
+        rawUrl,
+        accept,
+      )
+    }
+    const hostId = decodeURIComponent(hostProbeUpgradeMatch[1]!)
+    const host = findHost(hostId)
+    if (!host) return makeResponse(404, { error: '主机不存在' }, rawUrl, accept)
+    const ssh = state.sshConfigs[hostId]
+    if (!ssh?.sshHost || host.probeStatus === 'disconnected') {
+      const resp: RemoteUpgradeProbeResponse = {
+        ok: false,
+        hostId,
+        hostName: host.name,
+        fromVersion: host.probeVersion,
+        targetVersion: DEMO_EMBEDDED_PROBE_VERSION,
+        message: `主机 ${host.name} 当前不可通过 SSH 执行一键升级，请使用手动升级命令。`,
+      }
+      return makeResponse(200, resp, rawUrl, accept)
+    }
+    const prevVer = host.probeVersion
+    host.probeVersion = `ohp-probe ${DEMO_EMBEDDED_PROBE_VERSION}`
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      hostId,
+      targetType: 'host',
+      targetLabel: host.name,
+      action: 'probe_remote_upgrade',
+      result: 'success',
+      detail: `演示模式通过 SSH 执行 --upgrade-only，探针从 ${prevVer} 升级至 ohp-probe ${DEMO_EMBEDDED_PROBE_VERSION}（原有凭据与配置不变）。`,
+      viaConfirmation: true,
+    })
+    const resp: RemoteUpgradeProbeResponse = {
+      ok: true,
+      hostId,
+      hostName: host.name,
+      fromVersion: prevVer,
+      targetVersion: DEMO_EMBEDDED_PROBE_VERSION,
+      message: `主机 ${host.name} 探针已升级至 v${DEMO_EMBEDDED_PROBE_VERSION}（原凭据保留）。`,
+      output: [
+        `[demo] ssh ${ssh.sshUser || 'root'}@${ssh.sshHost} "install-probe.sh --upgrade-only"`,
+        '[ohp-probe] preserving existing /etc/ohp/probe.env (no credential rotation)',
+        `[ohp-probe] downloading ohp-probe v${DEMO_EMBEDDED_PROBE_VERSION} (sha256 verified)`,
+        '[ohp-probe] systemctl restart ohp-probe.service ... active (running)',
+      ].join('\n'),
+      auditLog,
     }
     return makeResponse(200, resp, rawUrl, accept)
   }

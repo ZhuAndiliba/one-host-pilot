@@ -2344,6 +2344,7 @@ export function useOpsStore() {
     setFeedback,
     clearFeedback,
     appendAuditLog,
+    upsertAuditLogLocal,
     // 业务交互操作
     requestUfwAddRule,
     requestUfwDeleteRule,

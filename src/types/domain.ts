@@ -72,6 +72,7 @@ export type AuditTargetType =
   | 'plugin'
   | 'claude'
   | 'bt_panel'
+  | 'system'
 
 export type AuditResult = 'success' | 'blocked' | 'failed'
 
@@ -1060,4 +1061,84 @@ export interface TerminalPreflightResponse {
   keyReady: boolean
   reason: TerminalPreflightReason | string
   message: string
+}
+
+/* ============================================================================
+ * 12. 系统版本检测、主控自更新与被管机探针一键升级
+ * ========================================================================== */
+
+export interface SystemHealthResponse {
+  status: string
+  version: string
+  serverTime: string
+  dbStatus: string
+}
+
+export interface OutdatedProbeHostDTO {
+  hostId: string
+  hostName: string
+  currentVersion: string
+  targetVersion: string
+  probeStatus: ProbeStatus | string
+  sshConfigured: boolean
+  manualCommand: string
+}
+
+export interface SystemUpdateCheckResponse {
+  currentVersion: string
+  latestVersion?: string
+  latestTag?: string
+  hasUpdate: boolean
+  releaseTitle?: string
+  releaseUrl?: string
+  releaseNotes?: string
+  publishedAt?: string
+  checkedAt: string
+  checkDisabled?: boolean
+  checkError?: string
+  canSelfUpgrade: boolean
+  selfUpgradeReason?: string
+  selfUpgradeHostId?: string
+  selfUpgradeHostName?: string
+  composeWorkdir?: string
+  runningServices?: string[]
+  manualCommand: string
+  embeddedProbeVersion: string
+  outdatedProbeHosts: OutdatedProbeHostDTO[]
+}
+
+export interface SystemSelfUpgradeRequest {
+  targetTag?: string
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface SystemSelfUpgradeResponse {
+  ok: boolean
+  stage: 'pull' | 'restarting' | 'blocked' | 'failed' | string
+  targetVersion?: string
+  hostId?: string
+  composeDir?: string
+  services?: string[]
+  logPath?: string
+  message: string
+  output?: string
+  manualCommand?: string
+  auditLog?: AuditLogEntry
+}
+
+export interface RemoteUpgradeProbeRequest {
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface RemoteUpgradeProbeResponse {
+  ok: boolean
+  hostId: string
+  hostName: string
+  fromVersion?: string
+  targetVersion: string
+  message: string
+  output?: string
+  auditLog?: AuditLogEntry
 }

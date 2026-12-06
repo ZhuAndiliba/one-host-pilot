@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
+  ArrowUpCircle,
   BookOpen,
   CheckCircle2,
   ChevronRight,
@@ -26,6 +27,7 @@ import { InkBadge, InkDivider } from '@/components/looseleaf'
 import { Badge, Button, Sheet } from '@/components/ui'
 import OhpLogo from '@/components/brand/OhpLogo.vue'
 import KernelConfirmDialog from '@/components/kernel/KernelConfirmDialog.vue'
+import SystemUpdateDialog from '@/components/system/SystemUpdateDialog.vue'
 import ClaudeDrawer from '@/components/claude/ClaudeDrawer.vue'
 import ClaudeLiveTerminalPip from '@/components/claude/ClaudeLiveTerminalPip.vue'
 import ClaudeSettingsSheet from '@/components/claude/ClaudeSettingsSheet.vue'
@@ -34,8 +36,9 @@ import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
+import { useUpdateStore } from '@/stores/update'
 import { formatClockOnly, formatFullLocalTime } from '@/components/host/hostFormat'
-import type { ThemeMode, ThemeSkin } from '@/types/domain'
+import type { ProbeStatus, ThemeMode, ThemeSkin } from '@/types/domain'
 
 const route = useRoute()
 const router = useRouter()
@@ -44,6 +47,7 @@ const themeStore = useThemeStore()
 const pluginStore = usePluginStore()
 const opsStore = useOpsStore()
 const claudeStore = useClaudeStore()
+const updateStore = useUpdateStore()
 
 const isLooseleaf = themeStore.isLooseleaf
 const activeThemeChoice = themeStore.activeThemeChoice
@@ -131,6 +135,49 @@ const navItems = computed<NavItem[]>(() => {
 })
 
 const activeNavKey = computed(() => String(route.meta.navKey ?? 'servers'))
+const sidebarServers = computed(() => opsStore.servers.value)
+const currentHostId = computed(() =>
+  route.name === 'host-detail' ? String(route.params.hostId ?? '') : '',
+)
+const serversExpanded = ref(activeNavKey.value === 'servers')
+
+watch(activeNavKey, (nextKey) => {
+  serversExpanded.value = nextKey === 'servers'
+})
+
+function isNavItemActive(item: NavItem): boolean {
+  if (item.key === 'servers') {
+    return route.name === 'servers-overview'
+  }
+  return activeNavKey.value === item.key
+}
+
+function isServersParentHighlighted(item: NavItem): boolean {
+  return item.key === 'servers' && route.name === 'host-detail'
+}
+
+function toggleServersExpanded() {
+  serversExpanded.value = !serversExpanded.value
+}
+
+function serverRouteTarget(serverId: string) {
+  if (route.name === 'host-detail' && typeof route.query.tab === 'string' && route.query.tab) {
+    return { path: `/hosts/${serverId}`, query: { tab: route.query.tab } }
+  }
+  return { path: `/hosts/${serverId}` }
+}
+
+function serverStatusDotClass(status: ProbeStatus): string {
+  if (status === 'online') return 'bg-[var(--ll-ok-bar)]'
+  if (status === 'stale') return 'bg-[var(--ll-warn-bar)]'
+  return 'bg-[var(--ll-danger-bar)]'
+}
+
+function serverStatusLabel(status: ProbeStatus): string {
+  if (status === 'online') return '在线'
+  if (status === 'stale') return '旧样本'
+  return '断联'
+}
 
 const currentHost = computed(() => {
   if (route.name !== 'host-detail') return undefined
@@ -201,7 +248,28 @@ onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', handleGlobalKeydown)
   }
+  if (!authStore.authEnabled.value || authStore.authenticated.value || isDemoMode) {
+    void updateStore.checkUpdates(false)
+  }
 })
+
+watch(
+  () => authStore.authenticated.value,
+  (authed) => {
+    if (authed && !updateStore.hasCheckedOnce.value) {
+      void updateStore.checkUpdates(false)
+    }
+  },
+)
+
+function handleSidebarUpdateClick() {
+  mobileNavOpen.value = false
+  if (updateStore.hasMasterUpdate.value) {
+    updateStore.openMasterUpdateDialog()
+  } else {
+    void router.push({ path: '/plugins', query: { tab: 'settings' } })
+  }
+}
 
 onBeforeUnmount(() => {
   if (feedbackTimer) clearTimeout(feedbackTimer)
@@ -242,6 +310,7 @@ async function handleResetDemo() {
       claudeStore.loadConfig(true),
       claudeStore.loadPolicies(),
       claudeStore.refreshSessions(),
+      updateStore.checkUpdates(true),
     ])
     const firstSession = claudeStore.sortedSessions.value[0]
     if (firstSession) {
@@ -326,47 +395,101 @@ function sidebarBadgeStyle(item: NavItem) {
         <div
           v-for="item in navItems"
           :key="item.key"
-          :data-active="activeNavKey === item.key"
-          class="group relative flex items-center gap-1 text-[13.5px] transition-all"
-          :class="[
-            item.badge && item.badgeTo ? 'pr-2' : '',
-            isLooseleaf
-              ? [
-                  'rounded-[var(--ll-radius)]',
-                  activeNavKey === item.key
-                    ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
-                    : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover/85 hover:text-ink',
-                ]
-              : 'ohp-sidebar-nav-item rounded-[6px]',
-          ]"
+          class="space-y-0.5"
         >
-          <RouterLink
-            :to="item.to"
-            class="flex min-w-0 flex-1 items-center rounded-[inherit] py-2 text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :class="item.badge && item.badgeTo ? 'gap-2.5 pl-2.5 pr-1' : 'justify-between gap-2 px-2.5'"
+          <div
+            :data-active="isNavItemActive(item)"
+            class="group relative flex items-center gap-1 text-[13.5px] transition-all"
+            :class="[
+              (item.badge && item.badgeTo) || (item.key === 'servers' && sidebarServers.length > 0) ? 'pr-2' : '',
+              isLooseleaf
+                ? [
+                    'rounded-[var(--ll-radius)]',
+                    isNavItemActive(item)
+                      ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
+                      : isServersParentHighlighted(item)
+                        ? 'border border-transparent font-semibold text-ink hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover/85'
+                        : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover/85 hover:text-ink',
+                  ]
+                : [
+                    'ohp-sidebar-nav-item rounded-[6px]',
+                    isServersParentHighlighted(item) ? 'font-medium' : '',
+                  ],
+            ]"
+            :style="!isLooseleaf && isServersParentHighlighted(item) ? { color: 'var(--sb-fg)' } : undefined"
           >
-            <span class="flex min-w-0 items-center gap-2.5">
-              <component
-                :is="item.icon"
-                class="h-4 w-4 shrink-0 transition-colors"
-                :class="
-                  isLooseleaf
-                    ? activeNavKey === item.key
-                      ? 'text-ink'
-                      : 'text-ink-muted group-hover:text-ink'
-                    : ''
-                "
-                :style="
-                  !isLooseleaf && activeNavKey === item.key
-                    ? { color: 'var(--sb-active-fg)' }
-                    : undefined
-                "
+            <RouterLink
+              :to="item.to"
+              class="flex min-w-0 flex-1 items-center rounded-[inherit] py-2 text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :class="
+                (item.badge && item.badgeTo) || (item.key === 'servers' && sidebarServers.length > 0)
+                  ? 'gap-2.5 pl-2.5 pr-1'
+                  : 'justify-between gap-2 px-2.5'
+              "
+            >
+              <span class="flex min-w-0 items-center gap-2.5">
+                <component
+                  :is="item.icon"
+                  class="h-4 w-4 shrink-0 transition-colors"
+                  :class="
+                    isLooseleaf
+                      ? isNavItemActive(item) || isServersParentHighlighted(item)
+                        ? 'text-ink'
+                        : 'text-ink-muted group-hover:text-ink'
+                      : ''
+                  "
+                  :style="
+                    !isLooseleaf && (isNavItemActive(item) || isServersParentHighlighted(item))
+                      ? { color: 'var(--sb-active-fg)' }
+                      : undefined
+                  "
+                  aria-hidden="true"
+                />
+                <span class="font-hand truncate">{{ item.label }}</span>
+              </span>
+
+              <template v-if="item.badge && !item.badgeTo && !(item.key === 'servers' && sidebarServers.length > 0)">
+                <Badge
+                  v-if="isLooseleaf"
+                  :variant="item.badgeVariant ?? 'secondary'"
+                  size="xs"
+                  mono
+                >
+                  {{ item.badge }}
+                </Badge>
+                <span
+                  v-else
+                  class="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
+                  :style="sidebarBadgeStyle(item)"
+                >
+                  {{ item.badge }}
+                </span>
+              </template>
+            </RouterLink>
+
+            <button
+              v-if="item.key === 'servers' && sidebarServers.length > 0"
+              type="button"
+              class="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded transition-colors"
+              :class="
+                isLooseleaf
+                  ? 'text-ink-muted hover:bg-surface-hover hover:text-ink'
+                  : 'hover:bg-[var(--sb-hover)] hover:text-[var(--sb-fg)]'
+              "
+              :style="isLooseleaf ? undefined : { color: 'var(--sb-muted)' }"
+              :aria-expanded="serversExpanded"
+              :title="serversExpanded ? '收起服务器列表' : '展开服务器列表'"
+              :aria-label="serversExpanded ? '收起服务器列表' : '展开服务器列表'"
+              @click.stop="toggleServersExpanded"
+            >
+              <ChevronRight
+                class="h-3.5 w-3.5 transition-transform duration-150"
+                :class="serversExpanded ? 'rotate-90' : ''"
                 aria-hidden="true"
               />
-              <span class="font-hand truncate">{{ item.label }}</span>
-            </span>
+            </button>
 
-            <template v-if="item.badge && !item.badgeTo">
+            <template v-if="item.badge && !item.badgeTo && item.key === 'servers' && sidebarServers.length > 0">
               <Badge
                 v-if="isLooseleaf"
                 :variant="item.badgeVariant ?? 'secondary'"
@@ -383,32 +506,81 @@ function sidebarBadgeStyle(item: NavItem) {
                 {{ item.badge }}
               </span>
             </template>
-          </RouterLink>
 
-          <RouterLink
-            v-if="item.badge && item.badgeTo"
-            :to="item.badgeTo"
-            :title="item.badgeTitle"
-            :aria-label="`${item.label}：${item.badgeTitle ?? item.badge}`"
-            class="inline-flex shrink-0 cursor-pointer items-center rounded-full transition-all hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:brightness-110"
+            <RouterLink
+              v-if="item.badge && item.badgeTo"
+              :to="item.badgeTo"
+              :title="item.badgeTitle"
+              :aria-label="`${item.label}：${item.badgeTitle ?? item.badge}`"
+              class="inline-flex shrink-0 cursor-pointer items-center rounded-full transition-all hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:brightness-110"
+            >
+              <Badge
+                v-if="isLooseleaf"
+                :variant="item.badgeVariant ?? 'secondary'"
+                size="xs"
+                mono
+                class="hover:ring-1 hover:ring-current/35"
+              >
+                {{ item.badge }}
+              </Badge>
+              <span
+                v-else
+                class="font-mono-num rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none ring-1 ring-transparent transition-all hover:ring-current/40"
+                :style="sidebarBadgeStyle(item)"
+              >
+                {{ item.badge }}
+              </span>
+            </RouterLink>
+          </div>
+
+          <!-- Nested quick-jump server list under 服务器总览 -->
+          <div
+            v-if="item.key === 'servers' && serversExpanded && sidebarServers.length > 0"
+            role="list"
+            aria-label="服务器快捷跳转列表"
+            class="ml-[18px] max-h-[260px] space-y-0.5 overflow-y-auto border-l py-0.5 pl-2.5 pr-0.5"
+            :class="isLooseleaf ? 'border-[var(--ll-border-subtle)]' : ''"
+            :style="isLooseleaf ? undefined : { borderColor: 'var(--sb-border)' }"
           >
-            <Badge
-              v-if="isLooseleaf"
-              :variant="item.badgeVariant ?? 'secondary'"
-              size="xs"
-              mono
-              class="hover:ring-1 hover:ring-current/35"
+            <RouterLink
+              v-for="srv in sidebarServers"
+              :key="srv.id"
+              role="listitem"
+              :to="serverRouteTarget(srv.id)"
+              :data-active="currentHostId === srv.id"
+              :title="`${srv.name}${srv.ip ? ` (${srv.ip})` : ''} · ${serverStatusLabel(srv.probeStatus)}${srv.anomalies.length > 0 ? ` · ${srv.anomalies.length} 项异常` : ''}`"
+              class="flex min-w-0 items-center justify-between gap-1.5 px-2 py-1.5 text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :class="
+                isLooseleaf
+                  ? [
+                      'rounded-[var(--ll-radius)]',
+                      currentHostId === srv.id
+                        ? 'll-marker-highlight border border-[var(--ll-border-strong)] font-semibold text-ink'
+                        : 'border border-transparent text-ink-2 hover:bg-surface-hover/85 hover:text-ink',
+                    ]
+                  : 'ohp-sidebar-nav-item rounded-[5px]'
+              "
             >
-              {{ item.badge }}
-            </Badge>
-            <span
-              v-else
-              class="font-mono-num rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none ring-1 ring-transparent transition-all hover:ring-current/40"
-              :style="sidebarBadgeStyle(item)"
-            >
-              {{ item.badge }}
-            </span>
-          </RouterLink>
+              <span class="flex min-w-0 items-center gap-2">
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                  :class="serverStatusDotClass(srv.probeStatus)"
+                  aria-hidden="true"
+                />
+                <span class="truncate">{{ srv.name }}</span>
+              </span>
+              <span
+                v-if="srv.anomalies.length > 0"
+                class="font-mono-num shrink-0 rounded-full px-1.5 py-[1px] text-[10px] font-medium leading-none"
+                :style="{
+                  backgroundColor: srv.probeStatus === 'disconnected' ? 'var(--ll-warn-bg)' : 'var(--ll-danger-bg)',
+                  color: srv.probeStatus === 'disconnected' ? 'var(--ll-warn)' : 'var(--ll-danger)',
+                }"
+              >
+                {{ srv.anomalies.length }}
+              </span>
+            </RouterLink>
+          </div>
         </div>
       </nav>
 
@@ -497,6 +669,49 @@ function sidebarBadgeStyle(item: NavItem) {
           >
             {{ opsStore.apiError.value }}
           </p>
+          <div
+            v-if="updateStore.currentVersion.value || updateStore.hasAnyUpdate.value"
+            class="mt-1.5 flex items-center justify-between gap-1 border-t pt-1.5 text-[10.5px]"
+            :class="isLooseleaf ? 'border-[var(--ll-border)]/50' : 'border-border/70'"
+          >
+            <RouterLink
+              :to="{ path: '/plugins', query: { tab: 'settings' } }"
+              class="font-mono-num truncate transition-colors hover:underline"
+              :class="isLooseleaf ? 'text-ink-muted hover:text-ink' : ''"
+              :style="isLooseleaf ? undefined : { color: 'var(--sb-muted)' }"
+              title="查看系统版本与更新设置"
+            >
+              v{{ updateStore.currentVersion.value || '—' }}
+            </RouterLink>
+            <button
+              v-if="updateStore.hasMasterUpdate.value"
+              type="button"
+              class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--ll-warn-border)] bg-status-warn-bg px-1.5 py-[1px] text-[10px] font-semibold text-status-warn transition-opacity hover:opacity-85"
+              :title="`发现新版本 v${updateStore.latestVersion.value}，点击选择一键更新或手动更新`"
+              @click="handleSidebarUpdateClick"
+            >
+              <ArrowUpCircle class="h-2.5 w-2.5" aria-hidden="true" />
+              <span class="font-mono-num">v{{ updateStore.latestVersion.value }}</span>
+            </button>
+            <button
+              v-else-if="updateStore.outdatedProbeCount.value > 0"
+              type="button"
+              class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--ll-warn-border)] bg-status-warn-bg px-1.5 py-[1px] text-[10px] font-medium text-status-warn transition-opacity hover:opacity-85"
+              title="有受管主机探针可升级，点击前往系统设置"
+              @click="handleSidebarUpdateClick"
+            >
+              <ArrowUpCircle class="h-2.5 w-2.5" aria-hidden="true" />
+              <span>{{ updateStore.outdatedProbeCount.value }} 探针可更</span>
+            </button>
+            <span
+              v-else-if="updateStore.hasCheckedOnce.value && !updateStore.updateInfo.value?.checkError"
+              class="text-[10px] opacity-70"
+              :class="isLooseleaf ? 'text-ink-faint' : ''"
+              :style="isLooseleaf ? undefined : { color: 'var(--sb-muted)' }"
+            >
+              已最新
+            </span>
+          </div>
         </div>
 
         <!-- Theme 3-state switch (Light / Dark / System) -->
@@ -578,37 +793,91 @@ function sidebarBadgeStyle(item: NavItem) {
         <div
           v-for="item in navItems"
           :key="item.key"
-          :data-active="activeNavKey === item.key"
-          class="relative flex items-center gap-1 text-[13.5px] transition-all"
-          :class="[
-            item.badge && item.badgeTo ? 'pr-2' : '',
-            isLooseleaf
-              ? [
-                  'rounded-[var(--ll-radius)]',
-                  activeNavKey === item.key
-                    ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
-                    : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover hover:text-ink',
-                ]
-              : 'ohp-sidebar-nav-item rounded-[6px]',
-          ]"
+          class="space-y-0.5"
         >
-          <RouterLink
-            :to="item.to"
-            class="flex min-w-0 flex-1 items-center rounded-[inherit] py-2.5 text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :class="item.badge && item.badgeTo ? 'gap-2.5 pl-2.5 pr-1' : 'justify-between gap-2 px-2.5'"
-            @click="mobileNavOpen = false"
+          <div
+            :data-active="isNavItemActive(item)"
+            class="relative flex items-center gap-1 text-[13.5px] transition-all"
+            :class="[
+              (item.badge && item.badgeTo) || (item.key === 'servers' && sidebarServers.length > 0) ? 'pr-2' : '',
+              isLooseleaf
+                ? [
+                    'rounded-[var(--ll-radius)]',
+                    isNavItemActive(item)
+                      ? 'll-marker-highlight ll-ink-shadow-sm border-[1.5px] border-[var(--ll-border-strong)] font-semibold text-ink'
+                      : isServersParentHighlighted(item)
+                        ? 'border border-transparent font-semibold text-ink hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover'
+                        : 'border border-transparent text-ink-2 hover:border-[var(--ll-border-subtle)] hover:bg-surface-hover hover:text-ink',
+                  ]
+                : [
+                    'ohp-sidebar-nav-item rounded-[6px]',
+                    isServersParentHighlighted(item) ? 'font-medium' : '',
+                  ],
+            ]"
+            :style="!isLooseleaf && isServersParentHighlighted(item) ? { color: 'var(--sb-fg)' } : undefined"
           >
-            <span class="flex min-w-0 items-center gap-2.5">
-              <component
-                :is="item.icon"
-                class="h-4 w-4 shrink-0"
-                :style="!isLooseleaf && activeNavKey === item.key ? { color: 'var(--sb-active-fg)' } : undefined"
+            <RouterLink
+              :to="item.to"
+              class="flex min-w-0 flex-1 items-center rounded-[inherit] py-2.5 text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :class="
+                (item.badge && item.badgeTo) || (item.key === 'servers' && sidebarServers.length > 0)
+                  ? 'gap-2.5 pl-2.5 pr-1'
+                  : 'justify-between gap-2 px-2.5'
+              "
+              @click="mobileNavOpen = false"
+            >
+              <span class="flex min-w-0 items-center gap-2.5">
+                <component
+                  :is="item.icon"
+                  class="h-4 w-4 shrink-0"
+                  :style="!isLooseleaf && (isNavItemActive(item) || isServersParentHighlighted(item)) ? { color: 'var(--sb-active-fg)' } : undefined"
+                  aria-hidden="true"
+                />
+                <span class="font-hand truncate">{{ item.label }}</span>
+              </span>
+
+              <template v-if="item.badge && !item.badgeTo && !(item.key === 'servers' && sidebarServers.length > 0)">
+                <Badge
+                  v-if="isLooseleaf"
+                  :variant="item.badgeVariant ?? 'secondary'"
+                  size="xs"
+                  mono
+                >
+                  {{ item.badge }}
+                </Badge>
+                <span
+                  v-else
+                  class="font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
+                  :style="sidebarBadgeStyle(item)"
+                >
+                  {{ item.badge }}
+                </span>
+              </template>
+            </RouterLink>
+
+            <button
+              v-if="item.key === 'servers' && sidebarServers.length > 0"
+              type="button"
+              class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded transition-colors"
+              :class="
+                isLooseleaf
+                  ? 'text-ink-muted hover:bg-surface-hover hover:text-ink'
+                  : 'hover:bg-[var(--sb-hover)] hover:text-[var(--sb-fg)]'
+              "
+              :style="isLooseleaf ? undefined : { color: 'var(--sb-muted)' }"
+              :aria-expanded="serversExpanded"
+              :title="serversExpanded ? '收起服务器列表' : '展开服务器列表'"
+              :aria-label="serversExpanded ? '收起服务器列表' : '展开服务器列表'"
+              @click.stop="toggleServersExpanded"
+            >
+              <ChevronRight
+                class="h-3.5 w-3.5 transition-transform duration-150"
+                :class="serversExpanded ? 'rotate-90' : ''"
                 aria-hidden="true"
               />
-              <span class="font-hand truncate">{{ item.label }}</span>
-            </span>
+            </button>
 
-            <template v-if="item.badge && !item.badgeTo">
+            <template v-if="item.badge && !item.badgeTo && item.key === 'servers' && sidebarServers.length > 0">
               <Badge
                 v-if="isLooseleaf"
                 :variant="item.badgeVariant ?? 'secondary'"
@@ -625,33 +894,81 @@ function sidebarBadgeStyle(item: NavItem) {
                 {{ item.badge }}
               </span>
             </template>
-          </RouterLink>
 
-          <RouterLink
-            v-if="item.badge && item.badgeTo"
-            :to="item.badgeTo"
-            :title="item.badgeTitle"
-            :aria-label="`${item.label}：${item.badgeTitle ?? item.badge}`"
-            class="inline-flex shrink-0 cursor-pointer items-center rounded-full transition-all hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:brightness-110"
-            @click="mobileNavOpen = false"
+            <RouterLink
+              v-if="item.badge && item.badgeTo"
+              :to="item.badgeTo"
+              :title="item.badgeTitle"
+              :aria-label="`${item.label}：${item.badgeTitle ?? item.badge}`"
+              class="inline-flex shrink-0 cursor-pointer items-center rounded-full transition-all hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:brightness-110"
+              @click="mobileNavOpen = false"
+            >
+              <Badge
+                v-if="isLooseleaf"
+                :variant="item.badgeVariant ?? 'secondary'"
+                size="xs"
+                mono
+                class="hover:ring-1 hover:ring-current/35"
+              >
+                {{ item.badge }}
+              </Badge>
+              <span
+                v-else
+                class="font-mono-num rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none ring-1 ring-transparent transition-all hover:ring-current/40"
+                :style="sidebarBadgeStyle(item)"
+              >
+                {{ item.badge }}
+              </span>
+            </RouterLink>
+          </div>
+
+          <div
+            v-if="item.key === 'servers' && serversExpanded && sidebarServers.length > 0"
+            role="list"
+            aria-label="移动端服务器快捷跳转列表"
+            class="ml-[18px] max-h-[240px] space-y-0.5 overflow-y-auto border-l py-0.5 pl-2.5 pr-0.5"
+            :class="isLooseleaf ? 'border-[var(--ll-border-subtle)]' : ''"
+            :style="isLooseleaf ? undefined : { borderColor: 'var(--sb-border)' }"
           >
-            <Badge
-              v-if="isLooseleaf"
-              :variant="item.badgeVariant ?? 'secondary'"
-              size="xs"
-              mono
-              class="hover:ring-1 hover:ring-current/35"
+            <RouterLink
+              v-for="srv in sidebarServers"
+              :key="srv.id"
+              role="listitem"
+              :to="serverRouteTarget(srv.id)"
+              :data-active="currentHostId === srv.id"
+              class="flex min-w-0 items-center justify-between gap-1.5 px-2 py-2 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :class="
+                isLooseleaf
+                  ? [
+                      'rounded-[var(--ll-radius)]',
+                      currentHostId === srv.id
+                        ? 'll-marker-highlight border border-[var(--ll-border-strong)] font-semibold text-ink'
+                        : 'border border-transparent text-ink-2 hover:bg-surface-hover hover:text-ink',
+                    ]
+                  : 'ohp-sidebar-nav-item rounded-[5px]'
+              "
+              @click="mobileNavOpen = false"
             >
-              {{ item.badge }}
-            </Badge>
-            <span
-              v-else
-              class="font-mono-num rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none ring-1 ring-transparent transition-all hover:ring-current/40"
-              :style="sidebarBadgeStyle(item)"
-            >
-              {{ item.badge }}
-            </span>
-          </RouterLink>
+              <span class="flex min-w-0 items-center gap-2">
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                  :class="serverStatusDotClass(srv.probeStatus)"
+                  aria-hidden="true"
+                />
+                <span class="truncate">{{ srv.name }}</span>
+              </span>
+              <span
+                v-if="srv.anomalies.length > 0"
+                class="font-mono-num shrink-0 rounded-full px-1.5 py-[1px] text-[10px] font-medium leading-none"
+                :style="{
+                  backgroundColor: srv.probeStatus === 'disconnected' ? 'var(--ll-warn-bg)' : 'var(--ll-danger-bg)',
+                  color: srv.probeStatus === 'disconnected' ? 'var(--ll-warn)' : 'var(--ll-danger)',
+                }"
+              >
+                {{ srv.anomalies.length }}
+              </span>
+            </RouterLink>
+          </div>
         </div>
       </nav>
 
@@ -736,6 +1053,22 @@ function sidebarBadgeStyle(item: NavItem) {
         >
           <LogOut class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>退出登录</span>
+        </button>
+
+        <button
+          v-if="updateStore.hasAnyUpdate.value"
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border border-[var(--ll-warn-border)] bg-status-warn-bg px-2 py-1.5 text-[11px] font-semibold text-status-warn transition-opacity hover:opacity-90"
+          @click="handleSidebarUpdateClick"
+        >
+          <ArrowUpCircle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {{
+              updateStore.hasMasterUpdate.value
+                ? `发现新版本 v${updateStore.latestVersion.value} · 点击更新`
+                : `${updateStore.outdatedProbeCount.value} 台主机探针可更新`
+            }}
+          </span>
         </button>
       </div>
     </Sheet>
@@ -1045,8 +1378,9 @@ function sidebarBadgeStyle(item: NavItem) {
       </div>
     </Transition>
 
-    <!-- Global Kernel Confirmation Dialog, Native Claude AI Drawer, Settings Sheet & Live Terminal PiP -->
+    <!-- Global Kernel Confirmation Dialog, System Update Dialog, Native Claude AI Drawer, Settings Sheet & Live Terminal PiP -->
     <KernelConfirmDialog />
+    <SystemUpdateDialog />
     <ClaudeDrawer />
     <ClaudeSettingsSheet />
     <ClaudeLiveTerminalPip />

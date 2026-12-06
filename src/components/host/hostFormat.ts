@@ -302,6 +302,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   credential_rotate: '重新签发探针凭据',
   credential_revoke: '吊销探针凭据',
   host_ssh_config_save: '保存主控 SSH 接入配置',
+  probe_remote_upgrade: '远程升级被管机探针',
+  system_self_upgrade: '一键更新主控 Docker',
   plugin_settings_save: '保存全局插件配置',
   auth_login: '管理密钥登录',
   auth_logout: '退出管理登录',
@@ -363,6 +365,7 @@ export const AUDIT_TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   plugin: '插件',
   claude: 'Claude AI',
   bt_panel: '宝塔面板',
+  system: '系统',
 }
 
 export function formatAuditTargetType(type: AuditTargetType | string): string {
