@@ -74,7 +74,7 @@ export type AuditTargetType =
   | 'bt_panel'
   | 'system'
 
-export type AuditResult = 'success' | 'blocked' | 'failed'
+export type AuditResult = 'success' | 'blocked' | 'failed' | 'confirmed' | 'accepted' | 'unconfirmed'
 
 export interface AuditLogEntry {
   id: string

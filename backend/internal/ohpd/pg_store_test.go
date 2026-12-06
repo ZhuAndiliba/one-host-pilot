@@ -68,6 +68,16 @@ func TestPGStore_Integration(t *testing.T) {
 	})
 
 	store := NewPGStore(pool)
+	// 受理或确认不等于业务成功；实际数据库必须允许这些独立的审计结果。
+	for _, phase := range []protocol.AuditResult{protocol.AuditResultConfirmed, protocol.AuditResultAccepted, protocol.AuditResultUnconfirmed} {
+		entry, err := store.AppendAuditLog(ctx, AuditLogInput{
+			CreatedAt: time.Now().UTC(), Actor: "ohpd-pg-test", HostID: hostID,
+			TargetType: "host", TargetLabel: "fixture", Action: "fixture_operation_phase", Result: phase,
+		})
+		if err != nil || entry.Result != phase {
+			t.Fatalf("persist audit phase %s: %+v %v", phase, entry, err)
+		}
+	}
 	cfg := DefaultConfig()
 	cfg.StaleThreshold = 10 * time.Second
 	cfg.DisconnectThreshold = 20 * time.Second

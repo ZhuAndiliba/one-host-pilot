@@ -36,9 +36,12 @@ const (
 type AuditResult string
 
 const (
-	AuditResultSuccess AuditResult = "success"
-	AuditResultBlocked AuditResult = "blocked"
-	AuditResultFailed  AuditResult = "failed"
+	AuditResultSuccess     AuditResult = "success"
+	AuditResultBlocked     AuditResult = "blocked"
+	AuditResultFailed      AuditResult = "failed"
+	AuditResultConfirmed   AuditResult = "confirmed"   // 已收到操作确认，尚未提交。
+	AuditResultAccepted    AuditResult = "accepted"    // 外部系统已受理，尚未独立核实结果。
+	AuditResultUnconfirmed AuditResult = "unconfirmed" // 请求可能已送达，结果未知。
 )
 
 type CollectorStatus string
