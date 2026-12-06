@@ -1212,7 +1212,7 @@ func (s *Server) handleRemoteInstallProbe(w http.ResponseWriter, r *http.Request
 
 	rawServerURL := strings.TrimSpace(req.ServerURL)
 	if rawServerURL == "" {
-		rawServerURL = strings.TrimSpace(s.cfg.DefaultProbeServerURL)
+		rawServerURL = s.effectiveProbeServerURL()
 	}
 	serverURL, err := validateProbeServerURL(rawServerURL)
 	if err != nil {

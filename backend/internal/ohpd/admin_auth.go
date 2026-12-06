@@ -2,6 +2,7 @@ package ohpd
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +24,11 @@ const (
 	HeaderAdminKey            = "X-OHP-Admin-Key"
 	loginRateLimitMaxFailures = 10
 	loginRateLimitWindow      = 5 * time.Minute
+
+	adminKeyHashScheme     = "pbkdf2-sha256-v1"
+	adminKeyHashIterations = 210000
+	adminKeyHashSaltBytes  = 16
+	adminKeyHashKeyBytes   = 32
 )
 
 // loginRateLimiter tracks failed admin login attempts per client IP over a
@@ -82,32 +89,151 @@ func (l *loginRateLimiter) clear(ip string) {
 	l.mu.Unlock()
 }
 
+func hashAdminKey(plaintext string) (string, error) {
+	plaintext = strings.TrimSpace(plaintext)
+	if plaintext == "" {
+		return "", fmt.Errorf("admin key cannot be empty")
+	}
+	salt := make([]byte, adminKeyHashSaltBytes)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("generate admin key salt: %w", err)
+	}
+	dk, err := pbkdf2.Key(sha256.New, plaintext, salt, adminKeyHashIterations, adminKeyHashKeyBytes)
+	if err != nil {
+		return "", fmt.Errorf("derive admin key hash: %w", err)
+	}
+	return fmt.Sprintf("%s$%d$%s$%s",
+		adminKeyHashScheme,
+		adminKeyHashIterations,
+		hex.EncodeToString(salt),
+		hex.EncodeToString(dk),
+	), nil
+}
+
+func verifyAdminKeyHash(encodedHash, candidate string) bool {
+	encodedHash = strings.TrimSpace(encodedHash)
+	candidate = strings.TrimSpace(candidate)
+	if encodedHash == "" || candidate == "" {
+		return false
+	}
+	parts := strings.Split(encodedHash, "$")
+	if len(parts) != 4 || parts[0] != adminKeyHashScheme {
+		return false
+	}
+	iter, err := strconv.Atoi(parts[1])
+	if err != nil || iter < 10000 || iter > 5000000 {
+		return false
+	}
+	salt, err := hex.DecodeString(parts[2])
+	if err != nil || len(salt) < 8 {
+		return false
+	}
+	wantDK, err := hex.DecodeString(parts[3])
+	if err != nil || len(wantDK) != adminKeyHashKeyBytes {
+		return false
+	}
+	gotDK, err := pbkdf2.Key(sha256.New, candidate, salt, iter, len(wantDK))
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(gotDK, wantDK) == 1
+}
+
+func isForceEnvAdminKeyEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("OHP_FORCE_ENV_ADMIN_KEY"))) {
+	case "true", "1":
+		return true
+	default:
+		return false
+	}
+}
+
+// activeAdminKeySource resolves which admin key currently governs auth:
+//   - "env": OHP_FORCE_ENV_ADMIN_KEY=true/1 emergency escape hatch (when env key is set),
+//     or no DB hash stored while env key is set.
+//   - "db":  DB-stored PBKDF2 hash overrides .env OHP_ADMIN_KEY.
+//   - "none": admin authentication is disabled.
+func (s *Server) activeAdminKeySource() (source, dbHash, envKey string) {
+	envKey = strings.TrimSpace(s.cfg.AdminKey)
+	if isForceEnvAdminKeyEnabled() && envKey != "" {
+		return "env", "", envKey
+	}
+	dbHash = s.cachedDBAdminKeyHash()
+	if dbHash != "" {
+		return "db", dbHash, envKey
+	}
+	if envKey != "" {
+		return "env", "", envKey
+	}
+	return "none", "", ""
+}
+
 func (s *Server) adminAuthEnabled() bool {
-	return strings.TrimSpace(s.cfg.AdminKey) != ""
+	source, _, _ := s.activeAdminKeySource()
+	return source != "none"
 }
 
 // adminSessionSigningKey derives a dedicated 32-byte HMAC-SHA256 signing key
-// from OHP_SECRET_KEY (or falls back to OHP_ADMIN_KEY when unset in tests).
-// Binding OHP_ADMIN_KEY into the key derivation also guarantees that rotating
-// OHP_ADMIN_KEY invalidates all previously issued session cookies immediately.
+// from OHP_SECRET_KEY (or falls back to the active key fingerprint when unset in tests).
+// Binding the active key fingerprint (DB admin_key_hash when active, else env OHP_ADMIN_KEY)
+// into the derivation guarantees that rotating the admin key immediately invalidates
+// all previously issued session cookies.
 func (s *Server) adminSessionSigningKey() []byte {
+	source, dbHash, envKey := s.activeAdminKeySource()
+	activeFingerprint := envKey
+	if source == "db" {
+		activeFingerprint = dbHash
+	}
 	seed := strings.TrimSpace(s.cfg.SecretKeyHex)
 	if seed == "" {
-		seed = strings.TrimSpace(s.cfg.AdminKey)
+		seed = activeFingerprint
 	}
-	sum := sha256.Sum256([]byte("ohp-admin-session-v1:" + seed + ":" + strings.TrimSpace(s.cfg.AdminKey)))
+	sum := sha256.Sum256([]byte("ohp-admin-session-v1:" + seed + ":" + activeFingerprint))
 	return sum[:]
 }
 
 func (s *Server) verifyAdminKey(candidate string) bool {
-	expected := strings.TrimSpace(s.cfg.AdminKey)
 	candidate = strings.TrimSpace(candidate)
-	if expected == "" || candidate == "" {
+	if candidate == "" {
 		return false
 	}
-	hExpected := sha256.Sum256([]byte(expected))
-	hCandidate := sha256.Sum256([]byte(candidate))
-	return subtle.ConstantTimeCompare(hExpected[:], hCandidate[:]) == 1
+	source, dbHash, envKey := s.activeAdminKeySource()
+	switch source {
+	case "db":
+		return verifyAdminKeyHash(dbHash, candidate)
+	case "env":
+		if envKey == "" {
+			return false
+		}
+		hExpected := sha256.Sum256([]byte(envKey))
+		hCandidate := sha256.Sum256([]byte(candidate))
+		return subtle.ConstantTimeCompare(hExpected[:], hCandidate[:]) == 1
+	default:
+		return false
+	}
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, now time.Time) (time.Time, error) {
+	ttl := s.cfg.SessionTTL
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+	expiresAt := now.UTC().Add(ttl)
+	token, err := s.signSessionToken(expiresAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    token,
+		Path:     "/",
+		Expires:  expiresAt,
+		MaxAge:   int(ttl.Seconds()),
+		HttpOnly: true,
+		Secure:   isRequestHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+	return expiresAt, nil
 }
 
 func (s *Server) signSessionToken(expiresAt time.Time) (string, error) {
@@ -335,27 +461,11 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 
 	s.loginLimiter.clear(ip)
 
-	ttl := s.cfg.SessionTTL
-	if ttl <= 0 {
-		ttl = DefaultSessionTTL
-	}
-	expiresAt := now.Add(ttl)
-	token, err := s.signSessionToken(expiresAt)
+	expiresAt, err := s.setSessionCookie(w, r, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to issue admin session")
 		return
 	}
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    token,
-		Path:     "/",
-		Expires:  expiresAt,
-		MaxAge:   int(ttl.Seconds()),
-		HttpOnly: true,
-		Secure:   isRequestHTTPS(r),
-		SameSite: http.SameSiteLaxMode,
-	})
 
 	_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		ID:              NewID("aud"),

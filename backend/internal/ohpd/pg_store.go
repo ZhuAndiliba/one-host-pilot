@@ -3930,3 +3930,107 @@ func (s *PGStore) ReconcileOrphanedClaudeRuns(ctx context.Context, now time.Time
 	}
 	return int(msgTag.RowsAffected()), int(apprTag.RowsAffected()), nil
 }
+
+// ============================================================================
+// System Onboarding & Runtime Auth/Probe Overrides
+// ============================================================================
+
+func cloneOnboardingRecord(rec *SystemOnboardingRecord) *SystemOnboardingRecord {
+	if rec == nil {
+		def := DefaultSystemOnboardingRecord()
+		return &def
+	}
+	cp := *rec
+	if rec.CompletedAt != nil {
+		t := rec.CompletedAt.UTC()
+		cp.CompletedAt = &t
+	}
+	if rec.AdminKeyUpdatedAt != nil {
+		t := rec.AdminKeyUpdatedAt.UTC()
+		cp.AdminKeyUpdatedAt = &t
+	}
+	if len(rec.SkippedSteps) > 0 {
+		cp.SkippedSteps = make([]string, len(rec.SkippedSteps))
+		copy(cp.SkippedSteps, rec.SkippedSteps)
+	} else {
+		cp.SkippedSteps = []string{}
+	}
+	if cp.CurrentStep < 1 {
+		cp.CurrentStep = 1
+	} else if cp.CurrentStep > 4 {
+		cp.CurrentStep = 4
+	}
+	return &cp
+}
+
+func (s *PGStore) GetSystemOnboarding(ctx context.Context) (*SystemOnboardingRecord, error) {
+	var (
+		rec        SystemOnboardingRecord
+		skippedRaw []byte
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT completed_at, current_step, probe_server_url, admin_key_hash,
+		       admin_key_updated_at, skipped_steps, updated_at
+		FROM system_onboarding
+		WHERE id = 1
+	`).Scan(
+		&rec.CompletedAt,
+		&rec.CurrentStep,
+		&rec.ProbeServerURL,
+		&rec.AdminKeyHash,
+		&rec.AdminKeyUpdatedAt,
+		&skippedRaw,
+		&rec.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			def := DefaultSystemOnboardingRecord()
+			return &def, nil
+		}
+		return nil, fmt.Errorf("get system onboarding: %w", err)
+	}
+	if len(skippedRaw) > 0 {
+		_ = json.Unmarshal(skippedRaw, &rec.SkippedSteps)
+	}
+	return cloneOnboardingRecord(&rec), nil
+}
+
+func (s *PGStore) UpsertSystemOnboarding(ctx context.Context, rec SystemOnboardingRecord, now time.Time) (*SystemOnboardingRecord, error) {
+	ts := now.UTC()
+	cleaned := cloneOnboardingRecord(&rec)
+	cleaned.ProbeServerURL = strings.TrimRight(strings.TrimSpace(cleaned.ProbeServerURL), "/")
+	cleaned.AdminKeyHash = strings.TrimSpace(cleaned.AdminKeyHash)
+	cleaned.UpdatedAt = ts
+
+	skippedBytes, err := json.Marshal(cleaned.SkippedSteps)
+	if err != nil {
+		return nil, fmt.Errorf("marshal onboarding skipped_steps: %w", err)
+	}
+
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO system_onboarding (
+			id, completed_at, current_step, probe_server_url, admin_key_hash,
+			admin_key_updated_at, skipped_steps, updated_at
+		) VALUES (1, $1, $2, $3, $4, $5, $6::jsonb, $7)
+		ON CONFLICT (id) DO UPDATE SET
+			completed_at         = EXCLUDED.completed_at,
+			current_step         = EXCLUDED.current_step,
+			probe_server_url     = EXCLUDED.probe_server_url,
+			admin_key_hash       = EXCLUDED.admin_key_hash,
+			admin_key_updated_at = EXCLUDED.admin_key_updated_at,
+			skipped_steps        = EXCLUDED.skipped_steps,
+			updated_at           = EXCLUDED.updated_at
+	`,
+		cleaned.CompletedAt,
+		cleaned.CurrentStep,
+		cleaned.ProbeServerURL,
+		cleaned.AdminKeyHash,
+		cleaned.AdminKeyUpdatedAt,
+		string(skippedBytes),
+		ts,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("upsert system onboarding: %w", err)
+	}
+	return cloneOnboardingRecord(cleaned), nil
+}

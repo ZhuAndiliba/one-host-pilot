@@ -105,7 +105,8 @@ type MemStore struct {
 	claudeSessions map[string]*protocol.ClaudeSessionSummaryDTO
 	claudeMessages map[string][]protocol.ClaudeMessageDTO
 	claudeApprovals map[string]*protocol.ClaudeApprovalDTO
-	anomalies      []*memAnomaly
+	onboarding      *SystemOnboardingRecord
+	anomalies       []*memAnomaly
 	plugins        []protocol.PluginConfig
 	audits         []protocol.AuditLogEntry
 	pingErr        error
@@ -113,6 +114,7 @@ type MemStore struct {
 
 func NewMemStore() *MemStore {
 	defClaude := DefaultClaudeConfigRecord()
+	defOnboarding := DefaultSystemOnboardingRecord()
 	return &MemStore{
 		hosts:           make(map[string]*memHost),
 		creds:           make(map[string]*memCred),
@@ -133,6 +135,7 @@ func NewMemStore() *MemStore {
 		claudeSessions:  make(map[string]*protocol.ClaudeSessionSummaryDTO),
 		claudeMessages:  make(map[string][]protocol.ClaudeMessageDTO),
 		claudeApprovals: make(map[string]*protocol.ClaudeApprovalDTO),
+		onboarding:      &defOnboarding,
 		plugins:         defaultTestPlugins(),
 	}
 }
@@ -2105,4 +2108,21 @@ func (m *MemStore) ReconcileOrphanedClaudeRuns(_ context.Context, now time.Time)
 		}
 	}
 	return msgsFixed, apprsExpired, nil
+}
+
+func (m *MemStore) GetSystemOnboarding(_ context.Context) (*SystemOnboardingRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return cloneOnboardingRecord(m.onboarding), nil
+}
+
+func (m *MemStore) UpsertSystemOnboarding(_ context.Context, rec SystemOnboardingRecord, now time.Time) (*SystemOnboardingRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := cloneOnboardingRecord(&rec)
+	cp.ProbeServerURL = strings.TrimRight(strings.TrimSpace(cp.ProbeServerURL), "/")
+	cp.AdminKeyHash = strings.TrimSpace(cp.AdminKeyHash)
+	cp.UpdatedAt = now.UTC()
+	m.onboarding = cp
+	return cloneOnboardingRecord(cp), nil
 }

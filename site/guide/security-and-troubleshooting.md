@@ -6,7 +6,7 @@
 
 ## 安全机制速览
 
-- **管理登录与接口鉴权**：面板使用 `.env` 中的 `OHP_ADMIN_KEY` 登录，成功后签发 `HMAC-SHA256` 签名的 `HttpOnly` Cookie（默认 `168` 小时有效，可通过 `OHP_SESSION_TTL_HOURS` 调整）。同一 IP 在 5 分钟内登录失败达 10 次会触发 `429` 限流；修改 `OHP_ADMIN_KEY` 并重建 `ohp-api` 后，所有旧会话立即作废。CLI 与外部 MCP 支持 `X-OHP-Admin-Key` 或 `Authorization: Bearer` 鉴权。
+- **管理登录与接口鉴权**：面板默认使用 `.env` 中的 `OHP_ADMIN_KEY` 登录，也支持在首次初始化引导（`/onboarding`）或 **插件与设置** 中自定义管理密钥（以加盐 `PBKDF2-HMAC-SHA256` 哈希存于 PostgreSQL `system_onboarding` 表并覆盖 `.env`）。登录成功后签发 `HMAC-SHA256` 签名的 `HttpOnly` Cookie（默认 `168` 小时有效，可通过 `OHP_SESSION_TTL_HOURS` 调整）。同一 IP 在 5 分钟内登录失败达 10 次会触发 `429` 限流；轮换管理密钥后所有其他浏览器上的旧会话立即作废。若忘记自定义数据库密钥，可在 `.env` 临时设置 `OHP_FORCE_ENV_ADMIN_KEY=true` 回退至 `.env` 密钥恢复登录。CLI 与外部 MCP 支持 `X-OHP-Admin-Key` 或 `Authorization: Bearer` 鉴权。
 - **凭据静态加密与探针哈希**：DNS 服务商 API Token、Claude API Key 和宝塔密钥全部由 `OHP_SECRET_KEY` 经 **AES-256-GCM 加密**存入 PostgreSQL；各主机探针令牌数据库仅保留 `SHA-256` 摘要，可单机随时轮换或吊销。
 - **节点状态判定与断联禁写**：探针缺失的字段直接显示为「缺测」或 `—`（不伪装成 `0%`）；样本超过 `120s` 无实质变化标为 `stale`（样本停滞）；超过 `180s` 未收到有效上报标为 `disconnected`（保留历史告警不误报恢复，且**拒绝所有写操作与 AI 写工具并返回 `409 Conflict`**）。
 - **容器最小权限与 `:19114` 端口隔离**：4 容器的权限边界、只读探针端口白名单与反向代理配置详见 [Docker 架构与反向代理](./docker-architecture.md)。
@@ -17,33 +17,40 @@
 
 ### 备份必须包含哪 3 份数据？
 
+默认部署把所有配置与状态都收口在同一个文件夹内（`/opt/one-host-pilot/{docker-compose.yml, .env, data/{postgres,ssh,claude}}`），**误执行 `docker compose down -v` 也不会误删 `./data/`**。
+
 要做到随时可原地恢复、甚至换一台新服务器无损接管所有被管机，必须同步备份以下 3 样：
 
-1. **PostgreSQL 18 数据库（`ohp` 库）**：保存主机台账、域名记录、插件配置、审计日志与 AI 对话历史。
+1. **PostgreSQL 18 数据库（`ohp` 库）**：保存主机台账、域名记录、插件配置、审计日志与 AI 对话历史。为保证事务一致性，在线运行期间请使用 `pg_dump` 导出（若想直接打包整个目录做冷备，请先 `docker compose stop ohp-postgres`）。
 2. **主控 `.env` 文件**：最关键的是里面的 **`OHP_SECRET_KEY`**。数据库里加密存着的 DNS / Claude / 宝塔凭据都靠它解密——如果只恢复了 SQL 备份却换了新 `OHP_SECRET_KEY`，所有已保存的外部密钥都无法解开，只能重新录入。
-3. **主控 SSH 密钥目录（按部署方式区分）**：
-   - **GHCR 预构建版（`deploy/docker/docker-compose.ghcr.yml`，默认）**：密钥在 Docker 命名卷 **`one-host-pilot_ohp-ssh`** 中（映射到容器 `/etc/ohp/ssh`）。
-   - **源码 Compose 版（仓库根目录 `docker-compose.yml`）**：密钥直接挂载在宿主机目录 **`/etc/ohp/ssh`** 中。
+3. **主控 SSH 密钥目录（`./data/ssh`）**：无论是 GHCR 预构建版还是本地源码 Compose 版，主控 Ed25519 密钥与 `known_hosts` 均默认持久化在安装目录下的 **`./data/ssh`**（映射到容器内 `/etc/ohp/ssh`）。
 
 ### 手动导出数据库与 SSH 密钥
 
 ```bash
-# 1. 导出 PostgreSQL 逻辑备份（gzip 压缩）
+cd /opt/one-host-pilot
+
+# 1. 导出 PostgreSQL 逻辑备份（gzip 压缩，在线热备推荐）
 docker exec ohp-postgres pg_dump -U ohp -d ohp | gzip > ohp-db-$(date +%Y%m%d-%H%M%S).sql.gz
 
-# 2A. 备份主控 SSH 密钥 —— GHCR 命名卷版（默认）
-docker run --rm \
-  -v one-host-pilot_ohp-ssh:/src:ro \
-  -v "$(pwd)":/backup \
-  alpine:3.21 tar czf /backup/ohp-ssh-$(date +%Y%m%d-%H%M%S).tar.gz -C /src .
+# 2. 备份主控 SSH 密钥（./data/ssh）
+sudo tar czf ohp-ssh-$(date +%Y%m%d-%H%M%S).tar.gz -C /opt/one-host-pilot/data/ssh .
 
-# 2B. 备份主控 SSH 密钥 —— 源码 Compose 宿主机目录版
-sudo tar czf ohp-ssh-$(date +%Y%m%d-%H%M%S).tar.gz -C /etc/ohp/ssh .
+# 3. 同步异地保存 .env（含 OHP_SECRET_KEY，注意保持 0600 权限）
 ```
+
+::: tip 冷备份整个安装目录
+如果允许停机几十秒，也可以先优雅停止容器再一键打包整个文件夹（包含 `docker-compose.yml`、`.env` 与全部 `data/{postgres,ssh,claude}`）：
+```bash
+cd /opt/one-host-pilot && docker compose --env-file .env stop
+sudo tar czf /var/backups/ohp-full-$(date +%Y%m%d-%H%M%S).tar.gz -C /opt one-host-pilot
+docker compose --env-file .env start
+```
+:::
 
 ### 定时每日自动备份脚本（保留最近 7 天）
 
-将下面脚本保存为 `/usr/local/bin/ohp-backup.sh`（自动识别 GHCR 命名卷与源码挂载目录，并自动清理 7 天前的旧备份）：
+将下面脚本保存为 `/usr/local/bin/ohp-backup.sh`（默认打包 `${OHP_DIR}/data/ssh`，并兼容尚未迁移的旧版命名卷，自动清理 7 天前的旧备份）：
 
 ```bash
 sudo tee /usr/local/bin/ohp-backup.sh >/dev/null <<'EOF'
@@ -67,14 +74,14 @@ if [[ -f "${OHP_DIR}/.env" ]]; then
   chmod 600 "${BACKUP_DIR}/ohp-env-${TS}.env"
 fi
 
-# 3. 备份主控 SSH 密钥（自动适配 GHCR 命名卷 / 源码宿主机目录）
-if docker volume inspect one-host-pilot_ohp-ssh >/dev/null 2>&1; then
+# 3. 备份主控 SSH 密钥（默认 ./data/ssh，兼容旧版命名卷）
+if [[ -d "${OHP_DIR}/data/ssh" ]]; then
+  tar czf "${BACKUP_DIR}/ohp-ssh-${TS}.tar.gz" -C "${OHP_DIR}/data/ssh" .
+elif docker volume inspect one-host-pilot_ohp-ssh >/dev/null 2>&1; then
   docker run --rm \
     -v one-host-pilot_ohp-ssh:/src:ro \
     -v "${BACKUP_DIR}":/backup \
     alpine:3.21 tar czf "/backup/ohp-ssh-${TS}.tar.gz" -C /src .
-elif [[ -d /etc/ohp/ssh ]]; then
-  tar czf "${BACKUP_DIR}/ohp-ssh-${TS}.tar.gz" -C /etc/ohp/ssh .
 fi
 
 chmod 600 "${BACKUP_DIR}"/*-"${TS}".*
@@ -129,19 +136,17 @@ docker compose --env-file .env up -d
 
 只要把 **原 `.env` + 数据库备份 + 主控 SSH 密钥** 一起迁到新主控机，所有被管机几乎不用动：
 
-1. 在新主控机创建 `/opt/one-host-pilot`，放入 `docker-compose.yml`（从官方下载 GHCR 版）以及**原主控的 `.env`**（确保 `OHP_SECRET_KEY` 保持不变，权限设为 `chmod 600 .env`）。
-2. 先单独启动数据库：`docker compose --env-file .env up -d ohp-postgres`，等它 `healthy` 后按上一节命令导入数据库备份。
-3. **恢复主控 SSH 密钥**：
+1. 在新主控机创建 `/opt/one-host-pilot` 与单目录数据布局，放入 `docker-compose.yml`（从官方下载 GHCR 版）以及**原主控的 `.env`**（确保 `OHP_SECRET_KEY` 保持不变，权限设为 `chmod 600 .env`）：
    ```bash
-   # GHCR 命名卷版（默认）：先创建同名卷再解压
-   docker volume create one-host-pilot_ohp-ssh
-   docker run --rm \
-     -v one-host-pilot_ohp-ssh:/dst \
-     -v /var/backups/ohp:/backup:ro \
-     alpine:3.21 sh -c "tar xzf /backup/ohp-ssh-20260601-033000.tar.gz -C /dst && chmod 600 /dst/ohp_ed25519"
-
-   # 源码 Compose 宿主机目录版：
-   # sudo mkdir -p /etc/ohp/ssh && sudo tar xzf /var/backups/ohp/ohp-ssh-20260601-033000.tar.gz -C /etc/ohp/ssh
+   mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
+   mkdir -p data/postgres data/ssh data/claude && chmod 700 data/ssh && chown 1000:1000 data/claude
+   ```
+2. 先单独启动数据库：`docker compose --env-file .env up -d ohp-postgres`，等它 `healthy` 后按上一节命令导入数据库备份。
+3. **恢复主控 SSH 密钥到 `./data/ssh`**：
+   ```bash
+   sudo tar xzf /var/backups/ohp/ohp-ssh-20260601-033000.tar.gz -C /opt/one-host-pilot/data/ssh
+   sudo chmod 700 /opt/one-host-pilot/data/ssh
+   sudo chmod 600 /opt/one-host-pilot/data/ssh/ohp_ed25519 /opt/one-host-pilot/data/ssh/known_hosts
    ```
 4. 拉起全部 4 容器：`docker compose --env-file .env up -d`。
 5. **为什么被管机可以零改造直接上线？**
@@ -168,6 +173,10 @@ docker compose --env-file .env up -d
 docker compose --env-file .env ps
 ```
 
+::: info 旧版 Docker 命名卷用户重新运行 `bootstrap.sh` 说明
+早期安装若使用的是 Docker 命名卷（`one-host-pilot_ohp-pgdata` / `one-host-pilot_ohp-ssh` / `one-host-pilot_ohp-claude-data`），重新运行最新版 `bootstrap.sh` 时，脚本检测到旧卷存在且 `./data/postgres` 为空会**主动中止保护**，不会覆盖你的 `docker-compose.yml` 或启动空库。按终端提示先 `docker compose stop`，再用 `cp -a` 把 3 个旧卷的 `_data/.` 分别复制到 `./data/{postgres,ssh,claude}` 并校准目录权限后重新运行 `bootstrap.sh` 即可无损切换（旧命名卷可暂留作回滚快照）；若确定要丢弃旧库做全新安装，可传入 `--skip-legacy-check`。
+:::
+
 ### 2. 无损升级被管机探针
 
 在被管机上带 `--upgrade-only` 重新执行安装脚本，会保留现有的 `/etc/ohp/probe.env` 凭据与上报周期，只替换二进制文件并重启服务：
@@ -183,14 +192,14 @@ curl -fsSL "http://203.0.113.10:19114/install/probe.sh" | sudo bash -s -- --upgr
 ### Q1：用公网 IP 或域名打开面板登录，报跨域错误（CORS）？
 
 **典型报错**：浏览器控制台出现
-`Access to fetch at 'http://203.0.113.10:5173/api/v1/auth/login' from origin 'http://203.0.113.10:5173' has been blocked by CORS policy`（或输入密钥点登录无响应 / 接口被拦）。
+`Access to fetch at 'http://203.0.113.10:19113/api/v1/auth/login' from origin 'http://203.0.113.10:19113' has been blocked by CORS policy`（或输入密钥点登录无响应 / 接口被拦）。
 
-**原因与解决**：`.env` 里的 `OHP_CORS_ORIGINS` 默认只放行了 `localhost:5173` 和 `127.0.0.1:5173`。把浏览器地址栏当前的**完整协议 + 域名或 IP + 端口（末尾不要加 `/`）**加进去（多个地址用英文逗号分隔）：
+**原因与解决**：`.env` 里的 `OHP_CORS_ORIGINS` 默认只放行了 `localhost:19113` 和 `127.0.0.1:19113`。把浏览器地址栏当前的**完整协议 + 域名或 IP + 端口（末尾不要加 `/`）**加进去（多个地址用英文逗号分隔）：
 
 ```bash
 cd /opt/one-host-pilot
 # 例如同时允许域名和公网 IP 访问：
-# OHP_CORS_ORIGINS=https://ops.example.com,http://203.0.113.10:5173
+# OHP_CORS_ORIGINS=https://ops.example.com,http://203.0.113.10:19113
 nano .env
 
 # 重建 ohp-api 使其读取新环境变量
@@ -253,11 +262,11 @@ docker compose --env-file .env up -d --force-recreate ohp-api
 **解决方法**：先确认这台机器确实是你主动重装了系统（而非中间人劫持），然后从主控 `known_hosts` 中移除旧指纹（若目标机是非 22 端口如 `2222`，把 IP 换成 `"[198.51.100.20]:2222"`）：
 
 ```bash
-# GHCR 命名卷版（默认）
+# 容器内直接清理（GHCR 版与本地源码版通用）
 docker exec ohp-api ssh-keygen -f /etc/ohp/ssh/known_hosts -R 198.51.100.20
 
-# 源码挂载宿主机 /etc/ohp/ssh 版
-sudo ssh-keygen -f /etc/ohp/ssh/known_hosts -R 198.51.100.20
+# 或在宿主机直接操作绑定目录 ./data/ssh
+sudo ssh-keygen -f /opt/one-host-pilot/data/ssh/known_hosts -R 198.51.100.20
 ```
 
 清理后回到该主机的 **主机设置** 点击 **测试 SSH 连通**，系统会自动信任并记录新指纹。
@@ -308,7 +317,11 @@ docker compose --env-file .env logs -n 80 ohp-claude
 
 ### Q7：忘记 `OHP_ADMIN_KEY` 登录密码怎么重置？
 
-不需要重装，也不会影响已有数据。管理密钥直接从主控 `.env` 读取，按下面 3 行命令即可重置：
+不需要重装，也不会影响已有数据。根据你是否曾在初始化引导或 **插件与设置** 里自定义过管理密钥，分为两种情况：
+
+#### 情况 A：一直使用 `.env` 初始管理密钥（未在面板自定义修改）
+
+直接更新主控 `.env` 中的 `OHP_ADMIN_KEY` 并重建 `ohp-api` 即可：
 
 ```bash
 cd /opt/one-host-pilot
@@ -323,6 +336,26 @@ sed -i "s|^OHP_ADMIN_KEY=.*|OHP_ADMIN_KEY=${NEW_KEY}|" .env
 # 3. 重建 ohp-api 使新密钥生效（所有旧登录 Cookie 会同时失效）
 docker compose --env-file .env up -d --force-recreate ohp-api
 ```
+
+#### 情况 B：曾在面板里自定义过管理密钥（数据库哈希已覆盖 `.env`）
+
+当数据库 `system_onboarding.admin_key_hash` 生效时，单独修改 `.env` 里的 `OHP_ADMIN_KEY` 不会覆盖它。可以通过环境变量 **`OHP_FORCE_ENV_ADMIN_KEY=true`** 应急回退到 `.env` 密钥恢复登录：
+
+```bash
+cd /opt/one-host-pilot
+
+# 1. 查看或更新 .env 中你已知的 OHP_ADMIN_KEY，并开启应急回退开关
+grep -q '^OHP_FORCE_ENV_ADMIN_KEY=' .env \
+  && sed -i 's|^OHP_FORCE_ENV_ADMIN_KEY=.*|OHP_FORCE_ENV_ADMIN_KEY=true|' .env \
+  || echo 'OHP_FORCE_ENV_ADMIN_KEY=true' >> .env
+
+# 2. 重建 ohp-api，立即生效（此时忽略数据库密钥，改为校验 .env 中的 OHP_ADMIN_KEY）
+docker compose --env-file .env up -d --force-recreate ohp-api
+```
+
+应急登录后：
+1. 进入 **插件与设置 → 系统基础配置与初始化引导**，重新设置一个新的自定义管理密钥（或确认继续使用 `.env` 密钥）。
+2. 如需恢复由数据库接管密钥，删掉 `.env` 中的 `OHP_FORCE_ENV_ADMIN_KEY=true`（或改为 `false`）并再次执行 `docker compose --env-file .env up -d --force-recreate ohp-api`。
 
 如果你在外部配置过 MCP 客户端（Cursor / Claude Desktop / Claude Code CLI），记得同步更新其中的 `X-OHP-Admin-Key`。
 
@@ -350,16 +383,14 @@ sudo userdel ohp-probe 2>/dev/null || true
 ```bash
 cd /opt/one-host-pilot
 
-# 方案 A：仅停止并删除容器（保留数据库卷与主控 SSH 密钥卷，日后可原地重装）
+# 方案 A：仅停止并删除容器（./data/ 与 .env 完整保留，日后可原地重启恢复）
 docker compose --env-file .env down
 
-# 方案 B：彻底清空容器、数据库卷、SSH 密钥卷与安装目录（操作不可逆！）
-docker compose --env-file .env down -v
+# 方案 B：彻底清空容器与整个安装/数据目录（包含 ./data/{postgres,ssh,claude} 与 .env，操作不可逆！）
+docker compose --env-file .env down
 cd / && sudo rm -rf /opt/one-host-pilot
-# 如果之前用的是源码 Compose 版，按需删除宿主机密钥目录：
-# sudo rm -rf /etc/ohp/ssh
 ```
 
 ::: info 顺带一提：访问 `:19114/api/v1/hosts` 或 `:19114/api/v1/mcp` 返回 `404` 正常吗？
-**完全正常。** `:19114` 是纯探针端口，只开放探针健康检查、上报与安装包下载 4 个端点，任何面板管理或 MCP 请求在 `:19114` 上都会直接返回 `404`。请通过面板端口（默认 `5173`）或已配好的 HTTPS 域名访问管理界面与 MCP。
+**完全正常。** `:19114` 是纯探针端口，只开放探针健康检查、上报与安装包下载 4 个端点，任何面板管理或 MCP 请求在 `:19114` 上都会直接返回 `404`。请通过面板端口（默认 `19113`）或已配好的 HTTPS 域名访问管理界面与 MCP。
 :::

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,10 @@ type Server struct {
 	terminalSessions      map[string]int
 	knownHostsMu          sync.Mutex
 	terminalSSHDialer     TerminalSSHDialer
+	onboardingMu          sync.RWMutex
+	onboardingLoaded      bool
+	cachedAdminKeyHash    string
+	cachedProbeURL        string
 	now                   func() time.Time
 	handler            http.Handler
 	probeHandler       http.Handler
@@ -134,6 +139,9 @@ func NewServer(cfg Config, store Store) *Server {
 		logger:             log.Default(),
 	}
 	s.endpointProber = s.defaultEndpointProber
+	if store != nil {
+		s.refreshOnboardingCache(context.Background())
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /install/probe.sh", s.handleInstallProbeScript)
@@ -142,6 +150,10 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("GET /api/v1/onboarding/status", s.handleGetOnboardingStatus)
+	mux.HandleFunc("PUT /api/v1/onboarding/config", s.handlePutOnboardingConfig)
+	mux.HandleFunc("POST /api/v1/onboarding/complete", s.handleCompleteOnboarding)
+	mux.HandleFunc("POST /api/v1/onboarding/reopen", s.handleReopenOnboarding)
 	mux.HandleFunc("GET /api/v1/kernel/info", s.handleKernelInfo)
 	mux.HandleFunc("POST /api/v1/probe/report", s.handleProbeReport)
 	mux.HandleFunc("POST /api/v1/hosts/register", s.handleRegisterHost)
@@ -229,6 +241,82 @@ func NewServer(cfg Config, store Store) *Server {
 // health, and allowlisted probe distribution endpoints (zero admin routes).
 func (s *Server) ProbeOnlyHandler() http.Handler {
 	return s.probeHandler
+}
+
+func (s *Server) updateOnboardingCache(rec *SystemOnboardingRecord) {
+	if rec == nil {
+		return
+	}
+	s.onboardingMu.Lock()
+	s.cachedAdminKeyHash = strings.TrimSpace(rec.AdminKeyHash)
+	s.cachedProbeURL = strings.TrimRight(strings.TrimSpace(rec.ProbeServerURL), "/")
+	s.onboardingLoaded = true
+	s.onboardingMu.Unlock()
+}
+
+func (s *Server) refreshOnboardingCache(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	rec, err := s.store.GetSystemOnboarding(loadCtx)
+	if err != nil || rec == nil {
+		return
+	}
+	s.updateOnboardingCache(rec)
+}
+
+func (s *Server) ensureOnboardingCacheLoaded() {
+	s.onboardingMu.RLock()
+	loaded := s.onboardingLoaded
+	s.onboardingMu.RUnlock()
+	if loaded || s.store == nil {
+		return
+	}
+	s.refreshOnboardingCache(context.Background())
+}
+
+func (s *Server) cachedDBAdminKeyHash() string {
+	s.ensureOnboardingCacheLoaded()
+	s.onboardingMu.RLock()
+	h := s.cachedAdminKeyHash
+	s.onboardingMu.RUnlock()
+	return h
+}
+
+func (s *Server) cachedDBProbeServerURL() string {
+	s.ensureOnboardingCacheLoaded()
+	s.onboardingMu.RLock()
+	u := s.cachedProbeURL
+	s.onboardingMu.RUnlock()
+	return u
+}
+
+func (s *Server) envProbeServerURL() string {
+	if v := strings.TrimRight(strings.TrimSpace(s.cfg.DefaultProbeServerURL), "/"); v != "" {
+		return v
+	}
+	return strings.TrimRight(strings.TrimSpace(os.Getenv("OHP_DEFAULT_PROBE_SERVER_URL")), "/")
+}
+
+// effectiveProbeServerURL returns the DB-overridden probe server URL if set,
+// otherwise falls back to the configured / environment OHP_DEFAULT_PROBE_SERVER_URL.
+func (s *Server) effectiveProbeServerURL() string {
+	if dbURL := s.cachedDBProbeServerURL(); dbURL != "" {
+		return dbURL
+	}
+	return s.envProbeServerURL()
+}
+
+// isPlaceholderProbeURL reports whether raw is empty or still contains the
+// unconfigured "your-master-ip" placeholder (case-insensitive).
+func isPlaceholderProbeURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(trimmed), "your-master-ip")
 }
 
 // SetClock overrides the wall-clock source (useful in deterministic unit tests).

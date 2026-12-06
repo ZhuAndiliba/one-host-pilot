@@ -54,12 +54,27 @@
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash
 ```
 
-脚本会自动下载 `docker-compose.yml`、以 `0600` 权限生成随机 `.env`（已有 `.env` 不会覆盖），拉取 GHCR 预构建镜像并启动 4 个容器；首次启动时 `ohp-api` 会自动生成主控专用 Ed25519 SSH 密钥（支持 `--dir`、`--port`、`--probe-url`、`--tag` 参数）。
+脚本会自动探测服务器 IPv4 地址、创建单目录数据布局（`./data/{postgres,ssh,claude}` 并设好权限）、下载 `docker-compose.yml`、以 `0600` 权限生成随机 `.env`（已有 `.env` 不会覆盖；检测到旧版 Docker 命名卷且 `./data/postgres` 为空时会自动停机保护并给出迁移提示），拉取 GHCR 预构建镜像启动 4 个容器，并在 Linux + systemd 环境下询问是否顺手安装本机只读探针（支持 `--dir`、`--port`、`--probe-url`、`--tag`、`--with-local-probe`、`--no-local-probe`、`--skip-legacy-check` 参数；macOS / WSL / 非 systemd 环境自动优雅跳过）；首次启动时 `ohp-api` 会自动在 `./data/ssh` 生成主控专用 Ed25519 SSH 密钥，并在结尾输出包含访问地址、探针状态与初始密钥的完整汇总卡片。
+
+**默认安装与运行配置速查（无需翻脚本，一目了然）：**
+
+| 配置项 | 默认值 | 说明 / 修改方式 |
+| :--- | :--- | :--- |
+| **安装目录** | `/opt/one-host-pilot` | 可用 `--dir <路径>` 修改 |
+| **数据目录** | `${INSTALL_DIR}/data/{postgres,ssh,claude}` | 一键脚本自动创建；`data/ssh` `0700`、`data/claude` `1000:1000` |
+| **Web 面板端口** | `19113` | 可用 `--port` 或 `.env` 中 `OHP_WEB_PORT` 修改（与本地 `bun run dev` 的 `5173` 错开，互不冲突） |
+| **纯探针上报端口** | `19114` | 仅开放探针上报与安装脚本分发，所有管理/AI/MCP 路由恒返回 `404` |
+| **内部服务端口** | `ohp-api` `127.0.0.1:18090` / `ohp-claude` 容器内 `18095` / `ohp-postgres` 容器内 `5432` | 均不对外暴露宿主机公网端口（后两者 0 宿主机端口） |
+| **镜像标签** | `latest` | 可用 `--tag` 或 `.env` 中 `OHP_IMAGE_TAG` 修改 |
+| **配置文件** | `${INSTALL_DIR}/.env`（`0600`） | 已有绝不覆盖；首次自动随机生成 `POSTGRES_PASSWORD`、`OHP_SECRET_KEY`、`OHP_ADMIN_KEY` 与 `OHP_CLAUDE_RUNNER_SECRET` |
+| **默认探针上报地址** | 自动探测公网/本机 IPv4（回退 `http://your-master-ip:19114`） | `OHP_DEFAULT_PROBE_SERVER_URL`，可用 `--probe-url` 预设，也可在首次引导页或面板设置中覆盖 |
+| **本机只读探针** | Linux + systemd 交互询问 `[Y/n]` | 可传 `--with-local-probe` / `--no-local-probe` 免交互；macOS / WSL / 非 systemd 环境自动跳过 |
 
 **或手动 3 步使用 GHCR 镜像启动：**
 
 ```bash
 mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
+mkdir -p data/postgres data/ssh data/claude && chmod 700 data/ssh && chown 1000:1000 data/claude
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml -o docker-compose.yml
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env && chmod 600 .env
 # 编辑 .env 填入随机密钥与访问地址后启动：
@@ -83,14 +98,14 @@ OHP_ADMIN_KEY=ohp_replace_with_strong_admin_key
 OHP_DEFAULT_PROBE_SERVER_URL=http://203.0.113.10:19114
 
 # 允许访问面板的浏览器来源（用公网 IP 或域名访问时务必加上！）
-OHP_CORS_ORIGINS=http://localhost:5173,http://203.0.113.10:5173,https://ops.example.com
-OHP_WEB_PORT=5173
+OHP_CORS_ORIGINS=http://localhost:19113,http://127.0.0.1:19113,http://203.0.113.10:19113,https://ops.example.com
+OHP_WEB_PORT=19113
 
 # ohp-api 与 ohp-claude 内部通信密钥（openssl rand -hex 32）
 OHP_CLAUDE_RUNNER_SECRET=replace_with_64_hex_chars_runner_secret
 ```
 
-> 如需从仓库本地源码构建镜像：克隆仓库后复制 `.env.docker.example` 为 `.env`（`chmod 600 .env`）并修改密钥，执行 `docker compose --env-file .env up -d --build` 即可。
+> 如需从仓库本地源码构建镜像：克隆仓库后先准备好数据目录 `mkdir -p data/postgres data/ssh data/claude && chmod 700 data/ssh && chown 1000:1000 data/claude`，再复制 `.env.docker.example` 为 `.env`（`chmod 600 .env`）并修改密钥，执行 `docker compose --env-file .env up -d --build` 即可。
 
 ### 方式二：源码直接运行（本地开发 / 无容器）
 
@@ -115,16 +130,20 @@ export OHP_MASTER_SSH_PUBKEY_PATH="$HOME/.ohp/ssh/ohp_ed25519.pub"
 export OHP_MASTER_SSH_KNOWN_HOSTS="$HOME/.ohp/ssh/known_hosts"
 cd backend && go run ./cmd/ohpd serve
 
-# 3. 新开终端启动前端开发面板（默认 5173，自动反代 /api 到 18090）
+# 3. 新开终端启动前端开发面板（本地 Vite 开发默认 5173，与 Docker 生产端口 19113 互不冲突；自动反代 /api 到 18090）
 bun install && bun run dev
 ```
 
-### 部署后第一步
+### 部署后第一步：首次初始化引导（`/onboarding`）
 
-1. **登录面板**：浏览器打开 `http://你的主控IP:5173`（若通过公网 IP 或域名访问，先确认它已加入 `.env` 的 `OHP_CORS_ORIGINS`），输入 `OHP_ADMIN_KEY` 登录。
-2. **接入第一台服务器**：在 **「插件与设置」** 顶栏（或 **「添加主机」** 向导内）点击 **「复制主控 SSH 公钥」** 追加到目标机器的 `~/.ssh/authorized_keys`；接着在 **「服务器总览」** 添加主机，测通 SSH 后即可一键远程安装探针，或复制面板生成的一行探针安装命令在目标机器执行（宿主机本身可用 `host.docker.internal` 接入）。
+1. **登录进入初始化引导**：浏览器打开 `http://你的主控IP:19113`（源码本地 `bun run dev` 开发模式为 `http://localhost:5173`；若通过公网 IP 或域名访问，先确认它已加入 `.env` 的 `OHP_CORS_ORIGINS`），输入终端打印的初始 `OHP_ADMIN_KEY` 登录。全新部署会自动进入 **4 步初始化引导**（已有主机的旧实例升级自动标记完成，在线 Demo 模式豁免）：
+   - **第 1 步（必填）**：查看数据库 / 主控 SSH 公钥 / Claude 容器自检，确认**主控探针上报地址**，并可按需**自定义管理密钥**（加盐哈希存库，覆盖 `.env` 初始密钥）。
+   - **第 2 步（可跳过）**：接入第一台主机（默认推荐当前宿主机 `127.0.0.1:19114` + `host.docker.internal`，也可选择远端 Linux；若 `bootstrap.sh` 已装本机探针会自动识别上线状态，也可跳过稍后再接）。
+   - **第 3 步（可跳过）**：按需开关并快速配置扩展能力（多账号 DNS / 宝塔面板 / Claude AI 助手）。
+   - **第 4 步**：确认就绪总览，点击完成即可进入主控制台。
+2. **后续维护与重访引导**：初始化完成后，随时可在 **「插件与设置」** 修改默认探针上报地址、轮换管理密钥，或点击 **「重新打开初始化引导」**（`/onboarding?revisit=1`）。若忘记自定义数据库管理密钥，可在 `.env` 临时设置 `OHP_FORCE_ENV_ADMIN_KEY=true` 并重启 `ohp-api` 回退至 `.env` 密钥恢复登录。
 
-详细配置与 HTTPS 反代示例请查看 [快速开始指南](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)。
+详细配置、HTTPS 反代与应急恢复请查看 [快速开始指南](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html) 与 [安全、备份与排错](https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html)。
 
 ---
 
@@ -156,12 +175,14 @@ AI 调用工具执行的只读命令会实时显示在右下角悬浮终端（Pi
 
 ## 4 容器部署结构
 
-| 容器 | 镜像 | 宿主机端口 | 持久化卷 | 职责 |
+全部持久化数据统一收口在安装目录下的 `./data/`，配置、密钥与数据一目了然，且避免误执行 `docker compose down -v` 误删数据：
+
+| 容器 | 镜像 | 宿主机端口 | 持久化目录 | 职责 |
 | :--- | :--- | :--- | :--- | :--- |
-| `ohp-postgres` | `postgres:18-alpine` | **无**（仅 `ohp-net:5432`） | `ohp-pgdata` | 存储主机状态、AES-256-GCM 加密凭据与操作记录 |
-| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`<br>`0.0.0.0:19114` | `ohp-ssh` | Go 控制面服务；`:19114` 仅开放探针上报与安装脚本分发 |
-| `ohp-web` | `ghcr.io/zhuandiliba/one-host-pilot-web:latest` | `${OHP_WEB_PORT:-5173}:80` | 无（只读根文件系统） | Nginx 静态前端与 `/api` 反代（支持 WebSocket 与 SSE） |
-| `ohp-claude` | `ghcr.io/zhuandiliba/one-host-pilot-claude:latest` | **无**（仅 `ohp-net:18095`） | `ohp-claude-data` | 独立非 root `@anthropic-ai/claude-code` 运行容器，无 SSH/DB 密钥 |
+| `ohp-postgres` | `postgres:18-alpine` | **无**（仅 `ohp-net:5432`） | `./data/postgres` | 存储主机状态、AES-256-GCM 加密凭据与操作记录 |
+| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`<br>`0.0.0.0:19114` | `./data/ssh`（`0700`） | Go 控制面服务；`:19114` 仅开放探针上报与安装脚本分发 |
+| `ohp-web` | `ghcr.io/zhuandiliba/one-host-pilot-web:latest` | `${OHP_WEB_PORT:-19113}:80` | 无（只读根文件系统） | Nginx 静态前端与 `/api` 反代（支持 WebSocket 与 SSE） |
+| `ohp-claude` | `ghcr.io/zhuandiliba/one-host-pilot-claude:latest` | **无**（仅 `ohp-net:18095`） | `./data/claude`（`1000:1000`） | 独立非 root `@anthropic-ai/claude-code` 运行容器，无 SSH/DB 密钥 |
 
 ---
 

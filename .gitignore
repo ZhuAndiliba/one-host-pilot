@@ -18,6 +18,9 @@ site/.vitepress/cache/
 !.env.example
 !.env.docker.example
 
+# Local runtime data (PostgreSQL, SSH private keys, Claude state)
+/data/
+
 # Go build & test artifacts (for ohpd / ohp-probe)
 bin/
 *.exe

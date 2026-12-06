@@ -8,12 +8,30 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 
 把前端、后端、数据库和 AI CLI 拆开，既方便独立升级，也把各层权限隔离开来：
 
-| 容器名 | 镜像（GHCR 版） | 宿主机端口 | 持久化卷 | 职责与安全边界 |
+| 容器名 | 镜像（GHCR 版） | 宿主机端口 | 持久化目录（相对挂载） | 职责与安全边界 |
 | :--- | :--- | :--- | :--- | :--- |
-| `ohp-postgres` | `postgres:18-alpine` | **无**（仅内网 `:5432`） | `ohp-pgdata:/var/lib/postgresql` | 存放主机元数据、探针快照、加密凭据与操作记录，不对外暴露数据库端口 |
-| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`（本机管理）<br>`0.0.0.0:19114`（纯探针） | `ohp-ssh:/etc/ohp/ssh`（源码版绑定宿主机 `/etc/ohp/ssh`） | Go 控制面主程序：接收探针上报、执行 SSH 运维与远程维护、分发探针包、`cap_drop: [ALL]`、注入 `host.docker.internal` |
-| `ohp-web` | `ghcr.io/zhuandiliba/one-host-pilot-web:latest` | `${OHP_WEB_PORT:-5173}:80` | 无（只读根文件系统 + tmpfs） | 静态前端页面 + 内置 Nginx 代理 `/api/` 与 `/install/`，容器文件系统设为只读 |
-| `ohp-claude` | `ghcr.io/zhuandiliba/one-host-pilot-claude:latest` | **无**（仅内网 `:18095`） | `ohp-claude-data:/home/claude/.claude` | 可选容器：非 root 运行官方 `@anthropic-ai/claude-code` CLI，**容器内没有任何数据库密码、管理密钥或 SSH 私钥** |
+| `ohp-postgres` | `postgres:18-alpine` | **无**（仅内网 `:5432`） | `./data/postgres:/var/lib/postgresql` | 存放主机元数据、探针快照、加密凭据与操作记录，不对外暴露数据库端口 |
+| `ohp-api` | `ghcr.io/zhuandiliba/one-host-pilot-api:latest` | `127.0.0.1:18090`（本机管理）<br>`0.0.0.0:19114`（纯探针） | `./data/ssh:/etc/ohp/ssh`（`0700`） | Go 控制面主程序：接收探针上报、执行 SSH 运维与远程维护、分发探针包、`cap_drop: [ALL]`、注入 `host.docker.internal` |
+| `ohp-web` | `ghcr.io/zhuandiliba/one-host-pilot-web:latest` | `${OHP_WEB_PORT:-19113}:80` | 无（只读根文件系统 + tmpfs） | 静态前端页面 + 内置 Nginx 代理 `/api/` 与 `/install/`，容器文件系统设为只读（与探针 `:19114` 相邻成对，且与本地开发 `:5173` 错开） |
+| `ohp-claude` | `ghcr.io/zhuandiliba/one-host-pilot-claude:latest` | **无**（仅内网 `:18095`） | `./data/claude:/home/claude/.claude`（`1000:1000`） | 可选容器：非 root 运行官方 `@anthropic-ai/claude-code` CLI，**容器内没有任何数据库密码、管理密钥或 SSH 私钥** |
+
+### 单目录数据布局（告别隐式命名卷）
+
+无论是 `bootstrap.sh` 一键部署、手动下载 `docker-compose.ghcr.yml`，还是在克隆仓库根目录使用 `docker-compose.yml` 本地源码构建，所有持久化数据都统一收口在安装目录的 `./data/` 下：
+
+```text
+/opt/one-host-pilot/
+├── docker-compose.yml
+├── .env                     # 0600
+└── data/
+    ├── postgres/            # -> /var/lib/postgresql
+    ├── ssh/                 # -> /etc/ohp/ssh (0700)
+    └── claude/              # -> /home/claude/.claude (uid 1000:1000)
+```
+
+采用相对绑定挂载而不是 Docker 隐式命名卷，有两个直接收益：
+- **防误删**：即使误执行 `docker compose down -v`，宿主机 `./data/` 中的数据库、SSH 私钥与会话数据也毫发无损。
+- **易盘点与迁移**：配置、密钥和全部持久化状态都在同一个文件夹内；手动部署前只需执行一次 `mkdir -p data/postgres data/ssh data/claude && chmod 700 data/ssh && chown 1000:1000 data/claude` 即可确保权限就绪。
 
 ### 日常使用中最实用的两个设计亮点
 
@@ -54,8 +72,8 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 | `OHP_ADMIN_KEY` | **强烈建议** | 留空关闭鉴权 | 面板登录管理密钥；生产环境必须设置。修改后既有登录会话全部自动失效 |
 | `OHP_CLAUDE_RUNNER_SECRET` | **是** | — | `ohp-api` 与 `ohp-claude` 内部共享鉴权密钥（`openssl rand -hex 32`） |
 | `OHP_DEFAULT_PROBE_SERVER_URL` | 否 | `http://your-master-ip:19114` | 面板生成探针安装命令时自动预填的上报地址 |
-| `OHP_CORS_ORIGINS` | 否 | `http://localhost:5173,http://127.0.0.1:5173` | 允许访问面板的浏览器来源（英文逗号分隔，不带末尾 `/`）；启用公网 IP 或域名反代后务必加入 |
-| `OHP_WEB_PORT` | 否 | `5173` | `ohp-web` 宿主机映射端口；配置反代后可改为 `127.0.0.1:5173` 仅限本机访问 |
+| `OHP_CORS_ORIGINS` | 否 | `http://localhost:19113,http://127.0.0.1:19113` | 允许访问面板的浏览器来源（英文逗号分隔，不带末尾 `/`）；启用公网 IP 或域名反代后务必加入 |
+| `OHP_WEB_PORT` | 否 | `19113` | `ohp-web` 宿主机映射端口（与本地 `bun run dev` 的 `5173` 错开）；配置反代后可改为 `127.0.0.1:19113` 仅限本机访问 |
 | `OHP_IMAGE_TAG` | 否 | `latest` | GHCR 预构建镜像标签（`docker-compose.ghcr.yml` 使用） |
 | `OHP_ENV_FILE` | 否 | `.env` | Compose 读取的环境文件路径，GHCR 版与源码版默认均为 `.env` |
 | `OHP_SESSION_TTL_HOURS` | 否 | `168`（7 天） | 浏览器管理登录 Cookie 有效期（小时） |
@@ -70,7 +88,7 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 无论你用 Nginx、Caddy、Traefik、宝塔、1Panel、NPM 还是 Tailscale Serve，按自己习惯配好 HTTPS 后，满足下面 4 点即可：
 
 1. **上游端口与 `.env` 同步**
-   - **Web 面板**：反代到 `127.0.0.1:5173`，并在 `.env` 中将 `OHP_WEB_PORT` 改为 `127.0.0.1:5173`（禁止公网直连明文端口），把访问域名加入 `OHP_CORS_ORIGINS=https://ops.example.com` 后执行 `docker compose --env-file .env up -d`。
+   - **Web 面板**：反代到 `127.0.0.1:19113`，并在 `.env` 中将 `OHP_WEB_PORT` 改为 `127.0.0.1:19113`（禁止公网直连明文端口），把访问域名加入 `OHP_CORS_ORIGINS=https://ops.example.com` 后执行 `docker compose --env-file .env up -d`。
    - **探针上报（可选套 HTTPS）**：只反代到 `127.0.0.1:19114`（切勿指向 `18090`），并同步更新 `.env` 的 `OHP_DEFAULT_PROBE_SERVER_URL`；全部节点均走 HTTPS 后可在防火墙关闭公网 `19114`。
 2. **两条长连接路由关闭缓冲并拉长超时**
 
@@ -90,7 +108,7 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 ```nginx
 # Web SSH（WebSocket）
 location ~ ^/api/v1/hosts/[^/]+/terminal/ws$ {
-    proxy_pass http://127.0.0.1:5173;
+    proxy_pass http://127.0.0.1:19113;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
@@ -102,7 +120,7 @@ location ~ ^/api/v1/hosts/[^/]+/terminal/ws$ {
 
 # AI 流式响应（SSE，严禁缓冲）
 location ~ ^/api/v1/claude/sessions/[^/]+/messages$ {
-    proxy_pass http://127.0.0.1:5173;
+    proxy_pass http://127.0.0.1:19113;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header Connection "";
@@ -114,7 +132,7 @@ location ~ ^/api/v1/claude/sessions/[^/]+/messages$ {
 
 # 其余页面与管理 API
 location / {
-    proxy_pass http://127.0.0.1:5173;
+    proxy_pass http://127.0.0.1:19113;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -127,7 +145,7 @@ location / {
 
 ```text
 ops.example.com {
-    reverse_proxy 127.0.0.1:5173 {
+    reverse_proxy 127.0.0.1:19113 {
         flush_interval -1
     }
 }

@@ -42,12 +42,13 @@ const heroCommand =
 const installCommands: Record<InstallTab, { title: string; subtitle: string; code: string }> = {
   docker: {
     title: 'Docker Compose 部署（推荐）',
-    subtitle: '免克隆源码，直接拉取 GHCR 多架构镜像（amd64/arm64），1–2 分钟即可启动，首次运行自动生成主控 SSH 密钥。',
-    code: `# 方式 A：一键引导脚本（自动下载 Compose、生成 0600 随机 .env 并启动）
+    subtitle: '免克隆源码，直接拉取 GHCR 多架构镜像（amd64/arm64），默认安装到 /opt/one-host-pilot（Web :19113 / 探针 :19114），数据统一落在 ./data/，首次运行自动生成主控 SSH 密钥。',
+    code: `# 方式 A：一键引导脚本（自动建 ./data/{postgres,ssh,claude}、下载 Compose、生成 0600 随机 .env 并启动）
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash
 
 # 方式 B：手动 3 步启动（方便先检查配置再拉起）
 mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
+mkdir -p data/postgres data/ssh data/claude && chmod 700 data/ssh && chown 1000:1000 data/claude
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml -o docker-compose.yml
 curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env && chmod 600 .env
 # 编辑 .env 填入强随机密钥与访问来源后执行：
@@ -64,7 +65,7 @@ export OHP_LISTEN_ADDR="127.0.0.1:18090" OHP_PROBE_LISTEN_ADDR="0.0.0.0:19114"
 export OHP_INSTALL_SCRIPT_PATH="$(pwd)/deploy/install-probe.sh"
 cd backend && go run ./cmd/ohpd serve
 
-# 2. 新开终端启动前端面板（默认 5173，自动反代 /api 到 18090）
+# 2. 新开终端启动前端开发面板（本地 Vite 默认 5173，与 Docker 19113 互不冲突；自动反代 /api 到 18090）
 bun install && bun run dev`,
   },
 }
@@ -205,7 +206,7 @@ const currentScenario = computed(
 const compactContainers = [
   {
     name: 'ohp-web',
-    port: ':5173 → 80',
+    port: ':19113 → 80',
     desc: '静态前端与 /api 反代（支持 Web SSH 与 SSE 流）',
   },
   {
@@ -588,7 +589,7 @@ onUnmounted(() => {
           <div class="lp-deploy-sub">{{ installCommands[activeInstall].subtitle }}</div>
           <pre class="lp-deploy-code"><code>{{ installCommands[activeInstall].code }}</code></pre>
           <div class="lp-deploy-note">
-            <strong>提醒：</strong>通过公网 IP 或自定义域名访问面板时，请将该地址加入 <code>.env</code> 的 <code>OHP_CORS_ORIGINS</code>（例如 <code>http://你的IP:5173,https://ops.example.com</code>），然后重新执行 <code>docker compose --env-file .env up -d</code>。
+            <strong>提醒：</strong>通过公网 IP 或自定义域名访问面板时，请将该地址加入 <code>.env</code> 的 <code>OHP_CORS_ORIGINS</code>（例如 <code>http://你的IP:19113,https://ops.example.com</code>），然后重新执行 <code>docker compose --env-file .env up -d</code>。
           </div>
         </div>
 

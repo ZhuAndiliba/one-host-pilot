@@ -82,6 +82,12 @@ import type {
   UpsertHostSSHConfigRequest,
   UpsertPluginSettingRequest,
 } from '@/types/domain'
+import type {
+  CompleteOnboardingRequest,
+  OnboardingAdminKeySource,
+  OnboardingStatusResponse,
+  UpdateOnboardingConfigRequest,
+} from '@/types/onboarding'
 
 export interface HealthResponse {
   status: string
@@ -549,7 +555,85 @@ async function requestJson<T>(
   return requestJsonWithStatus<T>(`${API_BASE}${path}`, options)
 }
 
+function normalizeOnboardingStatus(
+  raw: Partial<OnboardingStatusResponse> | null | undefined,
+): OnboardingStatusResponse {
+  const src = raw?.adminKeySource
+  const adminKeySource: OnboardingAdminKeySource =
+    src === 'db' || src === 'env' || src === 'none' ? src : 'env'
+  const stepNum =
+    typeof raw?.currentStep === 'number' && Number.isFinite(raw.currentStep)
+      ? Math.min(4, Math.max(1, Math.round(raw.currentStep)))
+      : 1
+  return {
+    completed: Boolean(raw?.completed),
+    completedAt: typeof raw?.completedAt === 'string' && raw.completedAt ? raw.completedAt : null,
+    currentStep: stepNum,
+    probeServerUrl: typeof raw?.probeServerUrl === 'string' ? raw.probeServerUrl : '',
+    envProbeServerUrl: typeof raw?.envProbeServerUrl === 'string' ? raw.envProbeServerUrl : '',
+    probeServerUrlIsPlaceholder: Boolean(raw?.probeServerUrlIsPlaceholder),
+    adminKeySource,
+    adminKeyUpdatedAt:
+      typeof raw?.adminKeyUpdatedAt === 'string' && raw.adminKeyUpdatedAt
+        ? raw.adminKeyUpdatedAt
+        : null,
+    skippedSteps: Array.isArray(raw?.skippedSteps)
+      ? raw.skippedSteps.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : [],
+    hostCount:
+      typeof raw?.hostCount === 'number' && Number.isFinite(raw.hostCount) ? raw.hostCount : 0,
+    onlineHostCount:
+      typeof raw?.onlineHostCount === 'number' && Number.isFinite(raw.onlineHostCount)
+        ? raw.onlineHostCount
+        : 0,
+    masterSshPubkey: typeof raw?.masterSshPubkey === 'string' ? raw.masterSshPubkey : '',
+    checks: {
+      database: Boolean(raw?.checks?.database),
+      masterSshKey: Boolean(raw?.checks?.masterSshKey),
+      claudeRunner: Boolean(raw?.checks?.claudeRunner),
+    },
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : '',
+  }
+}
+
 export const ohpApi = {
+  async getOnboardingStatus(): Promise<OnboardingStatusResponse> {
+    const { data } = await requestJson<OnboardingStatusResponse>('/onboarding/status', {
+      timeoutMs: 12_000,
+    })
+    return normalizeOnboardingStatus(data)
+  },
+
+  async updateOnboardingConfig(
+    payload: UpdateOnboardingConfigRequest,
+  ): Promise<OnboardingStatusResponse> {
+    const { data } = await requestJson<OnboardingStatusResponse>('/onboarding/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+      timeoutMs: 15_000,
+    })
+    return normalizeOnboardingStatus(data)
+  },
+
+  async completeOnboarding(
+    payload?: CompleteOnboardingRequest,
+  ): Promise<OnboardingStatusResponse> {
+    const { data } = await requestJson<OnboardingStatusResponse>('/onboarding/complete', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+      timeoutMs: 15_000,
+    })
+    return normalizeOnboardingStatus(data)
+  },
+
+  async reopenOnboarding(): Promise<OnboardingStatusResponse> {
+    const { data } = await requestJson<OnboardingStatusResponse>('/onboarding/reopen', {
+      method: 'POST',
+      body: JSON.stringify({}),
+      timeoutMs: 15_000,
+    })
+    return normalizeOnboardingStatus(data)
+  },
   async getAuthStatus(): Promise<AuthStatusResponse> {
     const { data } = await requestJson<AuthStatusResponse>('/auth/status')
     return {
