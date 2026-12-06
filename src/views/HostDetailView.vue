@@ -31,6 +31,7 @@ import HostSettingsTab from '@/components/host/HostSettingsTab.vue'
 import {
   HOST_TAB_DEFINITIONS,
   getTabDefinition,
+  hostSitesSource,
   normalizeHostTab,
   type HostDetailTabId,
   type HostTabDefinition,
@@ -124,13 +125,15 @@ function isTabAvailable(tab: HostTabDefinition): boolean {
   return tab.pluginIds.length === 0 || tab.pluginIds.some(pluginStore.isEnabled)
 }
 
-const activeTabPluginIds = computed(() => activeTabDef.value.pluginIds)
+const sitesSource = computed(() => hostSitesSource(route.query.tab, route.query.source))
+const activeTabPluginIds = computed(() => sitesSource.value ? [sitesSource.value] : activeTabDef.value.pluginIds)
 const isActiveTabDisabled = computed(() =>
   activeTabPluginIds.value.length > 0 && !activeTabPluginIds.value.some(pluginStore.isEnabled),
 )
 const visibleTabs = computed(() => HOST_TAB_DEFINITIONS.filter(isTabAvailable))
 
 const focusId = computed<string | null>(() => {
+  if (activeTab.value === 'sites' && (sitesSource.value || !pluginStore.isEnabled('nginx'))) return null
   const raw = route.query.focus
   if (typeof raw === 'string' && raw.trim().length > 0) {
     return raw.trim()
@@ -222,9 +225,12 @@ const tabCounters = computed<
 
   if (pluginStore.isEnabled('nginx')) {
     const state = d.collectorStatus?.nginx
+    const nginxProblems = d.nginxSites.filter((site) => site.status === 'error' || site.status === 'warn').length
+    // 1Panel 站点按需读取，合并清单总数未知：此时角标只提示本机 Nginx 的异常站点数。
+    // 本机 Nginx 缺测时照常标出，不能显示成「无异常」。
     base.sites = {
-      count: d.nginxSites.length,
-      alert: d.nginxSites.some((site) => site.status === 'error' || site.status === 'warn'),
+      count: pluginStore.isEnabled('one-panel') ? nginxProblems : d.nginxSites.length,
+      alert: nginxProblems > 0,
       missing: Boolean(state && state.status !== 'ok'),
     }
   }
@@ -312,7 +318,7 @@ function handleFocusObject(payload: { tab: HostDetailTabId; objectId: string }) 
 function handleSwitchHost(nextHostId: string) {
   router.push({
     path: `/hosts/${nextHostId}`,
-    query: { tab: activeTab.value },
+    query: { tab: activeTab.value, ...(sitesSource.value ? { source: sitesSource.value } : {}) },
   })
 }
 
@@ -486,6 +492,7 @@ function clearFocus() {
             :nginx-sites="detail.nginxSites"
             :collector-state="detail.collectorStatus?.nginx"
             :focus-id="focusId"
+            :default-source="sitesSource"
           />
 
           <HostProcessesTab

@@ -18,7 +18,7 @@ OH Pilot 的插件体系采用 **In-tree Self-Registering（仓库内自注册�
 
 ## 2. 总体架构与注册生命周期
 
-当前前端 11 个内置清单（**10 个可开关内置插件 + 1 个原生内置核心 Claude AI**）已全部采用目录自发现；后端控制面中，`bt-panel` 与 `web-ssh` 两个试点插件已迁入 `RegisterPlugin` 自注册链路，其余内置模块与原生 Claude AI 核心仍直接挂载于 `server.go`：
+当前前端 12 个内置清单（**11 个可开关内置插件 + 1 个原生内置核心 Claude AI**）全部采用目录自发现；后端控制面中，`bt-panel`、`one-panel` 和 `web-ssh` 使用 `RegisterPlugin` 自注册链路，其余内置模块与原生 Claude AI 核心仍直接挂载于 `server.go`：
 
 ```mermaid
 flowchart TD
@@ -75,7 +75,7 @@ flowchart TD
 
 为保证新增社区插件无需改动核心类型定义文件，同时维持所有内置插件的 TypeScript 自动补全，`src/types/domain.ts` 将以下标识符声明为开放字符串联合类型：
 
-- `PluginId = BuiltinPluginId | (string & {})`（`BuiltinPluginId` 收录 10 个可开关内置插件 + 1 个原生内置核心 `claude`，共 11 个内置 ID）
+- `PluginId = BuiltinPluginId | (string & {})`（`BuiltinPluginId` 收录 11 个可开关内置插件 + 1 个原生内置核心 `claude`，共 12 个内置 ID）
 - `HostTabId = BuiltinHostTabId | (string & {})`
 - `DeploymentRuntimeType = BuiltinDeploymentRuntimeType | (string & {})`
 - `PluginScope = 'global' | 'host' | 'none'`
@@ -114,7 +114,7 @@ flowchart TD
 
 消费链路：
 - `src/stores/plugins.ts`：基于 `ALL_REGISTERED_PLUGINS` 构建响应式 `PluginWithState`（`FrontendPluginDefinition & { enabled: boolean }`），导出 `plugins`、`toggleablePlugins`、`functionalPlugins`、`enabledMap`、`isEnabled`、`setPluginEnabled`、`resetPlugins`、`getDisabledNotice` 等，驱动 `PluginsView.vue` 三标签页（`插件中心` / `系统设置` / `操作记录`，对应 `?tab=plugins|settings|audit`）与 `PluginDetailSheet.vue`。
-- `src/components/host/hostFormat.ts` & `src/views/HostDetailView.vue`：将常驻基础栏目（`projects`、`processes`、`sites`、`audit`、`settings`）与所有 `getRegisteredHostTabs()` 动态合并并按分组权重排序。「站点」栏目按来源插件启用（目前为 `nginx`），旧 `?tab=nginx` 链接仍进入该栏目；点击页签或访问 `?tab=`（含 `aliases`）时通过 `<component :is="activePluginTab.component" v-bind="activePluginTabProps" @focus-object="handleFocusObject" />` 渲染；插件停用时由 `HostTabDisabledCard.vue`（`src/components/host/HostTabDisabledCard.vue`）接管。
+- `src/components/host/hostFormat.ts` & `src/views/HostDetailView.vue`：把常驻栏目与插件注册的页签按分组权重合并。共享的「站点」栏目在 Nginx 或 1Panel 任一来源启用时可用。旧 `nginx` 链接仍进入统一表；旧 `one-panel-websites` 链接直接筛选 1Panel，停用该来源时显示对应提示，不回退到 Nginx。没有启用来源时由 `HostTabDisabledCard.vue` 接管。独立插件页签继续通过注册表动态渲染。
 - `src/components/host/HostSettingsTab.vue`：遍历已启用插件的 `getRegisteredHostSettingsSections()` 渲染按主机配置卡片。
 - `src/components/services/serviceFormat.ts`、`ServiceAppCard.vue`、`ServiceDetailPanel.vue`：通过 `getRuntimeProviderMeta` / `getManagingPluginIdFromRegistry` 解析运行时徽章、图标、单机跳转页签与日志/操作能力。
 
@@ -149,7 +149,7 @@ type BackendPlugin interface {
 - `(s *Server) RequirePluginEnabled(w http.ResponseWriter, r *http.Request, pluginID string) bool`：插件路由统一使用的启停守卫；当插件停用时输出 `HTTP 403` JSON `{"ok":false,"error":"plugin_disabled","pluginId":"<pluginID>"}` 并返回 `false`。
 
 > **当前后端迁移进度**：
-> - **已使用 `RegisterPlugin` 自注册（2 个试点插件）**：`bt-panel`（位于 `btpanel_handlers.go`）与 `web-ssh`（位于 `terminal_ws.go`），在 `init()` 中完成注册并由 `mountRegisteredPlugins(mux)` 动态挂载。
+> - **已使用 `RegisterPlugin` 自注册**：`bt-panel`（`btpanel_handlers.go`）、`one-panel`（`one_panel_plugin.go`）和 `web-ssh`（`terminal_ws.go`）在 `init()` 中完成注册，由 `mountRegisteredPlugins(mux)` 动态挂载。
 > - **仍在 `server.go` 中直接挂载（其余 8 个内置插件 + 原生核心 Claude AI）**：`monitoring`、`systemd`、`docker`、`network`、`nginx`、`domains`、`ssh`、`looseleaf-theme` 及 `claude` 的路由与配置仍由 `server.go` 与迁移种子直接管理，确保线上接口稳定；**所有新社区插件均应采用 `RegisterPlugin` 自注册方式（`<id>_plugin.go`）实现**。
 
 ### 4.2 作用域隔离的加密配置表（`backend/migrations/018_plugin_settings.sql`）
@@ -331,9 +331,9 @@ sequenceDiagram
 
 ## 5. 内置插件清单与试点拆解
 
-### 5.1 10 个可开关内置插件 + 1 个原生内置核心（Claude AI）
+### 5.1 11 个可开关内置插件 + 1 个原生内置核心（Claude AI）
 
-共 11 个前端自注册清单（按 `order` 排序）：
+共 12 个前端自注册清单（按 `order` 排序）。宝塔与 1Panel 都是默认关闭的内置集成，在插件中心的「可选集成与扩展」分组按需启用：
 
 | `order` | 插件 ID | 名称 | 分类 | 前端 `scope` / 说明 | 可开关 | 默认启用 | 后端挂载方式 |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
@@ -346,6 +346,7 @@ sequenceDiagram
 | 70 | `ssh` | SSH 与公钥 | `security` | `none` | 是 | 启用 | `server.go` 内置路由 |
 | 80 | `web-ssh` | SSH 网页终端 | `security` | 前端 `none` / 后端 `PluginScopeHost`（见下方说明） | 是 | 启用 | `RegisterPlugin`（`terminal_ws.go`） |
 | 90 | `bt-panel` | 宝塔面板 | `integration` | `host` | 是 | **关闭** | `RegisterPlugin`（`btpanel_handlers.go`） |
+| 92 | `one-panel` | 1Panel | `integration` | `host`（应用、OpenResty 站点、防火墙、计划任务和数据库，支持受控操作） | 是 | **关闭** | `RegisterPlugin`（`one_panel_plugin.go`） |
 | 95 | `claude` | Claude 排查助手 | `assistant` | `global`（在 `/plugins?tab=settings` 系统设置中配置） | **否**（原生内置核心） | 启用 | `server.go` 内置核心路由 + `/api/v1/mcp` |
 | 100 | `looseleaf-theme` | 纸墨手绘主题 | `appearance` | `none`（在 `/plugins?tab=settings` 系统设置中切换） | 是 | **关闭** | 前端主题层 + `plugin_configs` 开关 |
 

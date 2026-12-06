@@ -15,18 +15,41 @@ import (
 
 const maxPluginScopeHostIDLen = 128
 
-func parsePluginSettingsScope(r *http.Request) (string, error) {
-	raw := strings.TrimSpace(r.URL.Query().Get("hostId"))
-	if raw == "" {
+// 插件可在持久化前校验已有设置与即将写入的完整记录，不接触明文密钥。
+type pluginSettingsUpdateValidator interface {
+	validatePluginSettingsUpdate(existing *PluginSettingsRecord, next PluginSettingsRecord) error
+}
+
+// 插件可在合并前丢弃旧版本遗留、当前不再接受的字段，返回被移除的键名（不含值）。
+// 否则界面看不到、也清不掉这些字段，校验会让设置永远无法保存。
+type pluginSettingsLegacyPruner interface {
+	pruneLegacyPluginSettings(existing PluginSettingsRecord) (PluginSettingsRecord, []string)
+}
+
+func parsePluginSettingsScope(r *http.Request, pluginID string) (string, error) {
+	query := r.URL.Query()
+	hostID := strings.TrimSpace(query.Get("hostId"))
+	// 1Panel 没有全局绑定。缺失 hostId 不能落到同名主机 global 的设置行。
+	if pluginID == onePanelPluginID && (hostID == "" || len(query["hostId"]) != 1) {
+		return "", errors.New("1Panel 设置必须指定一个主机 ID。")
+	}
+	if hostID == "" {
 		return PluginSettingsScopeGlobal, nil
 	}
-	if len(raw) > maxPluginScopeHostIDLen {
-		return "", errors.New("hostId exceeds maximum length")
+	if err := validatePluginScopeHostID(hostID); err != nil {
+		return "", err
 	}
-	if strings.Contains(raw, "..") || strings.ContainsAny(raw, "/\\ \t\r\n") {
-		return "", errors.New("invalid hostId parameter")
+	return hostID, nil
+}
+
+func validatePluginScopeHostID(hostID string) error {
+	if len(hostID) > maxPluginScopeHostIDLen {
+		return errors.New("hostId exceeds maximum length")
 	}
-	return raw, nil
+	if hostID == "" || strings.Contains(hostID, "..") || strings.ContainsAny(hostID, "/\\ \t\r\n") {
+		return errors.New("invalid hostId parameter")
+	}
+	return nil
 }
 
 func (s *Server) decryptPluginSettingsJSON(enc string) (map[string]any, error) {
@@ -59,7 +82,7 @@ func (s *Server) handleGetPluginSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	scopeHostID, err := parsePluginSettingsScope(r)
+	scopeHostID, err := parsePluginSettingsScope(r, pluginID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -92,6 +115,13 @@ func (s *Server) handleGetPluginSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if pluginID == onePanelPluginID {
+		// 1Panel 不使用加密设置，回显前也会丢弃；不解密旧数据，避免无法读取的遗留内容挡住配置页。
+		dto := rec.ToScopedDTO(pluginID, scopeHostID, nil)
+		sanitizeOnePanelSettingsDTO(&dto)
+		writeJSON(w, http.StatusOK, dto)
+		return
+	}
 	decryptedSettings, decErr := s.decryptPluginSettingsJSON(rec.EncryptedConfig)
 	if decErr != nil {
 		writeError(w, http.StatusInternalServerError, decErr.Error())
@@ -110,7 +140,7 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	scopeHostID, err := parsePluginSettingsScope(r)
+	scopeHostID, err := parsePluginSettingsScope(r, pluginID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -131,11 +161,26 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if pluginID == onePanelPluginID {
+		release, ok := s.onePanelDispatch.beginHost(scopeHostID, false)
+		if !ok {
+			writeError(w, http.StatusConflict, "1Panel 正在提交操作或更改连接，请核对状态后重试。")
+			return
+		}
+		defer release()
+	}
 
 	existing, err := s.store.GetPluginSetting(r.Context(), pluginID, scopeHostID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load existing plugin settings failed: %v", err))
 		return
+	}
+	plugin, _ := GetRegisteredPlugin(pluginID)
+	var prunedKeys []string
+	if pruner, ok := plugin.(pluginSettingsLegacyPruner); ok && existing != nil {
+		var pruned PluginSettingsRecord
+		pruned, prunedKeys = pruner.pruneLegacyPluginSettings(*existing)
+		existing = &pruned
 	}
 
 	var secretKey []byte
@@ -251,6 +296,22 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 	}
 	now := s.now().UTC()
 
+	next := PluginSettingsRecord{
+		PluginID:        pluginID,
+		ScopeHostID:     scopeHostID,
+		EncryptedConfig: nextEncryptedConfig,
+		Config:          nextConfig,
+		SecretsEnc:      nextSecretsEnc,
+		SecretsMasked:   nextSecretsMasked,
+		UpdatedBy:       actor,
+	}
+	if validator, ok := plugin.(pluginSettingsUpdateValidator); ok {
+		if err := validator.validatePluginSettingsUpdate(existing, next); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	sort.Strings(updatedSecretKeys)
 	sort.Strings(clearedKeys)
 	configKeys := make([]string, 0, len(nextConfig))
@@ -260,7 +321,7 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 	sort.Strings(configKeys)
 
 	scopeLabel := "全局"
-	if scopeHostID != PluginSettingsScopeGlobal {
+	if pluginID == onePanelPluginID || scopeHostID != PluginSettingsScopeGlobal {
 		scopeLabel = fmt.Sprintf("主机 %s ", scopeHostID)
 	}
 
@@ -278,17 +339,12 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 	if len(clearedKeys) > 0 {
 		detailParts = append(detailParts, fmt.Sprintf("已清除密钥=[%s]", strings.Join(clearedKeys, ",")))
 	}
+	if len(prunedKeys) > 0 {
+		detailParts = append(detailParts, fmt.Sprintf("已移除旧版遗留字段=[%s]", strings.Join(prunedKeys, ",")))
+	}
 
 	// 设置与审计同事务提交：审计写不进去时不保留本次变更。
-	saved, err := s.store.UpsertPluginSettingAudited(r.Context(), PluginSettingsRecord{
-		PluginID:        pluginID,
-		ScopeHostID:     scopeHostID,
-		EncryptedConfig: nextEncryptedConfig,
-		Config:          nextConfig,
-		SecretsEnc:      nextSecretsEnc,
-		SecretsMasked:   nextSecretsMasked,
-		UpdatedBy:       actor,
-	}, now, AuditLogInput{
+	saved, err := s.store.UpsertPluginSettingAudited(r.Context(), next, now, AuditLogInput{
 		ID:              NewID("aud"),
 		CreatedAt:       now,
 		Actor:           actor,
@@ -312,7 +368,11 @@ func (s *Server) handlePutPluginSettings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	writeJSON(w, http.StatusOK, saved.ToScopedDTO(pluginID, scopeHostID, returnedSettings))
+	dto := saved.ToScopedDTO(pluginID, scopeHostID, returnedSettings)
+	if pluginID == onePanelPluginID {
+		sanitizeOnePanelSettingsDTO(&dto)
+	}
+	writeJSON(w, http.StatusOK, dto)
 }
 
 // handleDeletePluginSettings serves DELETE /api/v1/plugins/{id}/settings?hostId=<scope>.
@@ -323,7 +383,7 @@ func (s *Server) handleDeletePluginSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	scopeHostID, err := parsePluginSettingsScope(r)
+	scopeHostID, err := parsePluginSettingsScope(r, pluginID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -346,6 +406,14 @@ func (s *Server) handleDeletePluginSettings(w http.ResponseWriter, r *http.Reque
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	}
 
+	if pluginID == onePanelPluginID {
+		release, ok := s.onePanelDispatch.beginHost(scopeHostID, false)
+		if !ok {
+			writeError(w, http.StatusConflict, "1Panel 正在提交操作或更改连接，请核对状态后重试。")
+			return
+		}
+		defer release()
+	}
 	actor := strings.TrimSpace(body.Actor)
 	if actor == "" {
 		actor = "admin"
@@ -353,7 +421,7 @@ func (s *Server) handleDeletePluginSettings(w http.ResponseWriter, r *http.Reque
 	now := s.now().UTC()
 
 	scopeLabel := "全局"
-	if scopeHostID != PluginSettingsScopeGlobal {
+	if pluginID == onePanelPluginID || scopeHostID != PluginSettingsScopeGlobal {
 		scopeLabel = fmt.Sprintf("主机 %s ", scopeHostID)
 	}
 	// 清除与审计同事务提交：审计写不进去时保留原设置。

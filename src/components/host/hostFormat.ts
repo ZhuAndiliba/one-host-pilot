@@ -96,8 +96,8 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
     shortLabel: '站点',
     group: 'runtime',
     order: 30,
-    pluginIds: ['nginx'],
-    description: '查看本机 Nginx 站点、TLS 证书与关联域名',
+    pluginIds: ['nginx', 'one-panel'],
+    description: '查看本机 Nginx 与 1Panel 管理的 OpenResty 站点',
   },
   {
     id: 'audit',
@@ -120,6 +120,7 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
 ]
 
 const CORE_TAB_IDS = new Set<string>(CORE_HOST_TAB_DEFINITIONS.map((t) => t.id))
+const ONE_PANEL_SITES_ALIAS = 'one-panel-websites'
 
 function buildHostTabDefinitions(): readonly HostTabDefinition[] {
   const pluginTabs: OrderedHostTabDefinition[] = getRegisteredHostTabs().map((tab, idx) => ({
@@ -151,12 +152,17 @@ export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
   if (typeof raw !== 'string') return null
   const value = raw.trim().toLowerCase()
   if (!value) return null
-  // 原 Nginx 页签并入「站点」，旧链接继续可用。
-  if (value === 'nginx') return 'sites'
+  // 原 Nginx 页签与 1Panel 站点页签都并入「站点」，旧链接继续可用。
+  if (value === 'nginx' || value === ONE_PANEL_SITES_ALIAS) return 'sites'
   if (CORE_TAB_IDS.has(value)) return value
   const pluginTab = getRegisteredHostTabByIdOrAlias(value)
   if (pluginTab) return pluginTab.id
   return null
+}
+
+export function hostSitesSource(rawTab: unknown, source: unknown): 'one-panel' | undefined {
+  const tab = typeof rawTab === 'string' ? rawTab.trim().toLowerCase() : ''
+  if (tab === ONE_PANEL_SITES_ALIAS || (tab === 'sites' && source === 'one-panel')) return 'one-panel'
 }
 
 /**
@@ -305,6 +311,17 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   bt_crontab_run: '立即执行宝塔计划任务',
   bt_crontab_toggle: '切换宝塔计划任务状态',
   bt_database_backup: '备份宝塔托管数据库',
+  one_panel_app_start: '启动 1Panel 应用',
+  one_panel_app_stop: '停止 1Panel 应用',
+  one_panel_app_restart: '重启 1Panel 应用',
+  one_panel_site_enable: '启用 1Panel 站点',
+  one_panel_site_disable: '停用 1Panel 站点',
+  one_panel_task_enable: '启用 1Panel 任务调度',
+  one_panel_task_disable: '停用 1Panel 任务调度',
+  one_panel_task_run: '立即执行 1Panel 任务',
+  one_panel_firewall_allow: '放行 1Panel 防火墙端口',
+  one_panel_firewall_delete: '删除 1Panel 防火墙规则',
+  one_panel_database_backup: '备份 1Panel 数据库',
   instance_start: '启动部署实例',
   instance_stop: '停止部署实例',
   instance_restart: '重启部署实例',
@@ -351,8 +368,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
 /** 仅当存在中文映射时返回动作名称，未映射的原始英文 code 返回 null */
 export function lookupAuditActionLabel(action: string | null | undefined): string | null {
   if (!action) return null
-  const trimmed = action.trim()
-  return AUDIT_ACTION_LABELS[trimmed] ?? AUDIT_ACTION_LABELS[trimmed.toLowerCase()] ?? null
+  const code = action.trim().toLowerCase()
+  return AUDIT_ACTION_LABELS[isOnePanelConfirmationAction(code) ? code.slice(0, -'_confirmed'.length) : code] ?? null
 }
 
 /** 将后端英文审计 action code 翻译为易读中文 */
@@ -373,13 +390,26 @@ export const AUDIT_RESULT_META = {
 
 export const AUDIT_RESULT_FILTERS = Object.keys(AUDIT_RESULT_META) as AuditResult[]
 
-/** 按审计结果计数；未知结果（例如更新版本写入的新状态）不计入任何分类。 */
+function isOnePanelConfirmationAction(action: string): boolean {
+  return action.startsWith('one_panel_') && action.endsWith('_confirmed')
+}
+
+function normalizeAuditResult(entry: AuditLogEntry): AuditResult {
+  if (entry.result !== 'success') return entry.result
+  if (isOnePanelConfirmationAction(entry.action)) return 'confirmed'
+  // 旧版立即执行与 v2 规则删除只报告受理，其他动作无法仅凭动作名判断。
+  if (entry.action === 'one_panel_task_run' || entry.action === 'one_panel_firewall_delete') return 'accepted'
+  return entry.result
+}
+
 export function summarizeAuditResults(logs: readonly AuditLogEntry[]) {
   const counts: Record<AuditResult, number> = { success: 0, blocked: 0, failed: 0, confirmed: 0, accepted: 0, unconfirmed: 0 }
-  for (const entry of logs) {
-    if (typeof counts[entry.result] === 'number') counts[entry.result]++
-  }
-  return { entries: logs, counts }
+  const entries = logs.map((entry) => {
+    const result = normalizeAuditResult(entry)
+    if (typeof counts[result] === 'number') counts[result]++
+    return result === entry.result ? entry : { ...entry, result }
+  })
+  return { entries, counts }
 }
 
 export const AUDIT_TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {

@@ -28,7 +28,7 @@ const principles: PrincipleCard[] = [
     code: 'COEXISTENCE',
     title: '与宝塔和原生 Linux 共存，而非强行接管',
     summary:
-      '被管机仅运行非 root 只读探针 ohp-probe（0 入站监听端口），并支持按主机按需桥接现有宝塔面板；原有 Docker Compose、Nginx 与 systemd 配置全部留在原地、零厂商锁定。10 个内置插件随时热开关，停用仅隐藏界面入口，不会删除历史数据，也不会触碰服务器上的任何服务。',
+      '被管机仅运行非 root 只读探针 ohp-probe（0 入站监听端口），并支持按主机按需桥接现有宝塔面板；原有 Docker Compose、Nginx 与 systemd 配置全部留在原地、零厂商锁定。内置插件随时热开关，停用仅隐藏界面入口，不会删除历史数据，也不会触碰服务器上的任何服务。',
     specs: [
       {
         key: '只读探针',

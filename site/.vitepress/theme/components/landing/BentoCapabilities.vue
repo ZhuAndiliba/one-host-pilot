@@ -583,13 +583,13 @@ onUnmounted(() => {
                 <rect x="2" y="7" width="20" height="10" rx="5" />
                 <circle cx="16" cy="12" r="3" />
               </svg>
-              <span>10 个可开关内置插件 + 1 个原生内置核心 Claude AI</span>
+              <span>内置插件 + Claude AI 原生核心</span>
             </div>
             <span class="lp-plugin-counter">示例模块 {{ enabledPluginCount }}/4 已开启</span>
           </div>
 
           <div class="lp-plugin-heading-row">
-            <h3>10 个功能模块按需开关，支持双外观</h3>
+            <h3>功能模块按需开关，支持双外观</h3>
             <Transition name="lp-stamp-pop">
               <span v-if="isLooseleafPreview" class="lp-looseleaf-stamp">
                 Looseleaf 纸墨模式已预览
