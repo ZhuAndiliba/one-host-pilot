@@ -114,7 +114,7 @@ flowchart TD
 
 消费链路：
 - `src/stores/plugins.ts`：基于 `ALL_REGISTERED_PLUGINS` 构建响应式 `PluginWithState`（`FrontendPluginDefinition & { enabled: boolean }`），导出 `plugins`、`toggleablePlugins`、`functionalPlugins`、`enabledMap`、`isEnabled`、`setPluginEnabled`、`resetPlugins`、`getDisabledNotice` 等，驱动 `PluginsView.vue` 三标签页（`插件中心` / `系统设置` / `操作记录`，对应 `?tab=plugins|settings|audit`）与 `PluginDetailSheet.vue`。
-- `src/components/host/hostFormat.ts` & `src/views/HostDetailView.vue`：将 4 个常驻基础栏目（`projects`、`processes`、`audit`、`settings`）与所有 `getRegisteredHostTabs()` 动态合并并按分组权重排序；点击页签或访问 `?tab=`（含 `aliases`）时通过 `<component :is="activePluginTab.component" v-bind="activePluginTabProps" @focus-object="handleFocusObject" />` 渲染；插件停用时由 `HostTabDisabledCard.vue`（`src/components/host/HostTabDisabledCard.vue`）接管。
+- `src/components/host/hostFormat.ts` & `src/views/HostDetailView.vue`：将常驻基础栏目（`projects`、`processes`、`sites`、`audit`、`settings`）与所有 `getRegisteredHostTabs()` 动态合并并按分组权重排序。「站点」栏目按来源插件启用（目前为 `nginx`），旧 `?tab=nginx` 链接仍进入该栏目；点击页签或访问 `?tab=`（含 `aliases`）时通过 `<component :is="activePluginTab.component" v-bind="activePluginTabProps" @focus-object="handleFocusObject" />` 渲染；插件停用时由 `HostTabDisabledCard.vue`（`src/components/host/HostTabDisabledCard.vue`）接管。
 - `src/components/host/HostSettingsTab.vue`：遍历已启用插件的 `getRegisteredHostSettingsSections()` 渲染按主机配置卡片。
 - `src/components/services/serviceFormat.ts`、`ServiceAppCard.vue`、`ServiceDetailPanel.vue`：通过 `getRuntimeProviderMeta` / `getManagingPluginIdFromRegistry` 解析运行时徽章、图标、单机跳转页签与日志/操作能力。
 
