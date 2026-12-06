@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"one-host-pilot/backend/internal/protocol"
@@ -1177,8 +1178,17 @@ func (s *PGStore) SetPluginEnabled(ctx context.Context, pluginID string, enabled
 	return &p, nil
 }
 
+// pgExecer 由连接池和事务共同实现，便于同一条 SQL 在事务内复用。
+type pgExecer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
 // AppendAuditLog writes a new immutable row into audit_logs.
 func (s *PGStore) AppendAuditLog(ctx context.Context, in AuditLogInput) (protocol.AuditLogEntry, error) {
+	return insertAuditLog(ctx, s.pool, in)
+}
+
+func insertAuditLog(ctx context.Context, q pgExecer, in AuditLogInput) (protocol.AuditLogEntry, error) {
 	id := in.ID
 	if id == "" {
 		id = NewID("aud")
@@ -1198,7 +1208,7 @@ func (s *PGStore) AppendAuditLog(ctx context.Context, in AuditLogInput) (protoco
 		hostIDParam = &h
 	}
 
-	_, err := s.pool.Exec(ctx, `
+	_, err := q.Exec(ctx, `
 		INSERT INTO audit_logs (
 			id, created_at, actor, host_id, target_type, target_label,
 			action, result, detail, via_confirmation
@@ -2445,6 +2455,32 @@ func (s *PGStore) GetPluginSetting(ctx context.Context, pluginID, scopeHostID st
 
 // UpsertPluginSetting inserts or updates a scoped plugin_settings row.
 func (s *PGStore) UpsertPluginSetting(ctx context.Context, rec PluginSettingsRecord, now time.Time) (*PluginSettingsRecord, error) {
+	if err := upsertPluginSetting(ctx, s.pool, rec, now); err != nil {
+		return nil, err
+	}
+	return s.GetPluginSetting(ctx, rec.PluginID, normalizePluginSettingsScope(rec.ScopeHostID))
+}
+
+// UpsertPluginSettingAudited 在同一事务内保存设置并追加审计；审计失败时设置不变。
+func (s *PGStore) UpsertPluginSettingAudited(ctx context.Context, rec PluginSettingsRecord, now time.Time, audit AuditLogInput) (*PluginSettingsRecord, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin plugin setting tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := upsertPluginSetting(ctx, tx, rec, now); err != nil {
+		return nil, err
+	}
+	if _, err := insertAuditLog(ctx, tx, audit); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit plugin setting: %w", err)
+	}
+	return s.GetPluginSetting(ctx, rec.PluginID, normalizePluginSettingsScope(rec.ScopeHostID))
+}
+
+func upsertPluginSetting(ctx context.Context, q pgExecer, rec PluginSettingsRecord, now time.Time) error {
 	scope := normalizePluginSettingsScope(rec.ScopeHostID)
 	if rec.Config == nil {
 		rec.Config = map[string]string{}
@@ -2457,19 +2493,19 @@ func (s *PGStore) UpsertPluginSetting(ctx context.Context, rec PluginSettingsRec
 	}
 	cfgBytes, err := json.Marshal(rec.Config)
 	if err != nil {
-		return nil, fmt.Errorf("marshal plugin config_json: %w", err)
+		return fmt.Errorf("marshal plugin config_json: %w", err)
 	}
 	encBytes, err := json.Marshal(rec.SecretsEnc)
 	if err != nil {
-		return nil, fmt.Errorf("marshal plugin secrets_enc_json: %w", err)
+		return fmt.Errorf("marshal plugin secrets_enc_json: %w", err)
 	}
 	maskedBytes, err := json.Marshal(rec.SecretsMasked)
 	if err != nil {
-		return nil, fmt.Errorf("marshal plugin secrets_masked_json: %w", err)
+		return fmt.Errorf("marshal plugin secrets_masked_json: %w", err)
 	}
 
 	ts := now.UTC()
-	_, err = s.pool.Exec(ctx, `
+	_, err = q.Exec(ctx, `
 		INSERT INTO plugin_settings (
 			plugin_id, scope_host_id, encrypted_config,
 			config_json, secrets_enc_json, secrets_masked_json,
@@ -2484,26 +2520,52 @@ func (s *PGStore) UpsertPluginSetting(ctx context.Context, rec PluginSettingsRec
 			updated_at = EXCLUDED.updated_at
 	`, rec.PluginID, scope, rec.EncryptedConfig, string(cfgBytes), string(encBytes), string(maskedBytes), rec.UpdatedBy, ts)
 	if err != nil {
-		return nil, fmt.Errorf("upsert plugin setting %s (%s): %w", rec.PluginID, scope, err)
+		return fmt.Errorf("upsert plugin setting %s (%s): %w", rec.PluginID, scope, err)
 	}
-
-	return s.GetPluginSetting(ctx, rec.PluginID, scope)
+	return nil
 }
 
 // DeletePluginSetting removes a scoped plugin_settings row.
 func (s *PGStore) DeletePluginSetting(ctx context.Context, pluginID, scopeHostID string) error {
+	removed, err := deletePluginSetting(ctx, s.pool, pluginID, scopeHostID)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeletePluginSettingAudited 在同一事务内清除设置并追加审计；没有设置时仍记录本次清除。
+func (s *PGStore) DeletePluginSettingAudited(ctx context.Context, pluginID, scopeHostID string, audit AuditLogInput) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin plugin setting delete tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := deletePluginSetting(ctx, tx, pluginID, scopeHostID); err != nil {
+		return err
+	}
+	if _, err := insertAuditLog(ctx, tx, audit); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit plugin setting delete: %w", err)
+	}
+	return nil
+}
+
+func deletePluginSetting(ctx context.Context, q pgExecer, pluginID, scopeHostID string) (bool, error) {
 	scope := normalizePluginSettingsScope(scopeHostID)
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := q.Exec(ctx, `
 		DELETE FROM plugin_settings
 		WHERE plugin_id = $1 AND scope_host_id = $2
 	`, pluginID, scope)
 	if err != nil {
-		return fmt.Errorf("delete plugin setting %s (%s): %w", pluginID, scope, err)
+		return false, fmt.Errorf("delete plugin setting %s (%s): %w", pluginID, scope, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return tag.RowsAffected() > 0, nil
 }
 
 // ListPluginSettings returns all scoped plugin_settings rows for pluginID

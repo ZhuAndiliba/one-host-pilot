@@ -3,6 +3,7 @@ package ohpd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -313,6 +314,30 @@ func TestPGStore_Integration(t *testing.T) {
 	}
 	if stillEn, err := store.IsPluginEnabled(ctx, testPluginID); err != nil || !stillEn {
 		t.Fatalf("PG EnsurePluginConfig must preserve user enabled=true, got %v err=%v", stillEn, err)
+	}
+
+	// 设置与审计同事务：审计被数据库拒绝时，保存和清除都必须回滚。
+	rejected := AuditLogInput{CreatedAt: clock, Actor: "ohpd-pg-test", HostID: hostID, TargetType: "plugin", TargetLabel: testPluginID, Action: "plugin_settings_save", Result: "not-a-result"}
+	if _, err := store.UpsertPluginSettingAudited(ctx, PluginSettingsRecord{PluginID: testPluginID, ScopeHostID: hostID, Config: map[string]string{"mode": "audited"}}, clock, rejected); err == nil {
+		t.Fatal("PG UpsertPluginSettingAudited accepted a rejected audit")
+	}
+	if _, err := store.GetPluginSetting(ctx, testPluginID, hostID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("PG setting survived a rejected audit: %v", err)
+	}
+	accepted := rejected
+	accepted.Result = protocol.AuditResultSuccess
+	if _, err := store.UpsertPluginSettingAudited(ctx, PluginSettingsRecord{PluginID: testPluginID, ScopeHostID: hostID, Config: map[string]string{"mode": "audited"}}, clock, accepted); err != nil {
+		t.Fatalf("PG UpsertPluginSettingAudited: %v", err)
+	}
+	if err := store.DeletePluginSettingAudited(ctx, testPluginID, hostID, rejected); err == nil {
+		t.Fatal("PG DeletePluginSettingAudited accepted a rejected audit")
+	}
+	if kept, err := store.GetPluginSetting(ctx, testPluginID, hostID); err != nil || kept.Config["mode"] != "audited" {
+		t.Fatalf("PG delete was kept without an audit: %+v %v", kept, err)
+	}
+	accepted.Action = "plugin_settings_delete"
+	if err := store.DeletePluginSettingAudited(ctx, testPluginID, hostID, accepted); err != nil {
+		t.Fatalf("PG DeletePluginSettingAudited: %v", err)
 	}
 
 	if _, err := store.UpsertPluginSetting(ctx, PluginSettingsRecord{
