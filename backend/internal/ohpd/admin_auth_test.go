@@ -298,10 +298,37 @@ func TestProbeOnlyHandler_IsolatesAdminRoutes(t *testing.T) {
 	}
 
 	// Admin routes MUST return 404 (not registered at all on ProbeOnlyHandler).
-	for _, adminPath := range []string{"/api/v1/hosts", "/api/v1/plugins", "/api/v1/kernel/info", "/api/v1/auth/login"} {
+	for _, adminPath := range []string{"/api/v1/hosts", "/api/v1/plugins", "/api/v1/kernel/info", "/api/v1/auth/login", "/api/v1/onboarding/status"} {
 		rec := doReqWithCookie(t, h, http.MethodGet, adminPath, nil, nil)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 for %s on ProbeOnlyHandler, got %d", adminPath, rec.Code)
 		}
+	}
+}
+
+func TestAdminKeyHash_PBKDF2FormatAndVerify(t *testing.T) {
+	h1, err := hashAdminKey("ohp_SecretKey_Alpha99")
+	if err != nil {
+		t.Fatalf("hashAdminKey: %v", err)
+	}
+	h2, err := hashAdminKey("ohp_SecretKey_Alpha99")
+	if err != nil {
+		t.Fatalf("hashAdminKey 2: %v", err)
+	}
+	if h1 == h2 {
+		t.Fatal("expected distinct random salts for identical keys")
+	}
+	parts := strings.Split(h1, "$")
+	if len(parts) != 4 || parts[0] != "pbkdf2-sha256-v1" || parts[1] != "210000" || len(parts[2]) != 32 || len(parts[3]) != 64 {
+		t.Fatalf("unexpected PBKDF2 hash format: %q", h1)
+	}
+	if !verifyAdminKeyHash(h1, "ohp_SecretKey_Alpha99") {
+		t.Fatal("expected valid key to verify")
+	}
+	if verifyAdminKeyHash(h1, "ohp_SecretKey_Wrong99") {
+		t.Fatal("expected wrong key to fail verification")
+	}
+	if verifyAdminKeyHash("invalid-hash", "ohp_SecretKey_Alpha99") {
+		t.Fatal("expected malformed hash to fail verification")
 	}
 }

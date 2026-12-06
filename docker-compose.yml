@@ -12,7 +12,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-ohp}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - ohp-pgdata:/var/lib/postgresql
+      - ./data/postgres:/var/lib/postgresql
     networks:
       - ohp-net
     healthcheck:
@@ -37,7 +37,7 @@ services:
       OHP_SECRET_KEY: ${OHP_SECRET_KEY}
       OHP_ADMIN_KEY: ${OHP_ADMIN_KEY:-}
       OHP_DEFAULT_PROBE_SERVER_URL: ${OHP_DEFAULT_PROBE_SERVER_URL:-}
-      OHP_CORS_ORIGINS: ${OHP_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      OHP_CORS_ORIGINS: ${OHP_CORS_ORIGINS:-http://localhost:19113,http://127.0.0.1:19113}
       OHP_CLAUDE_RUNNER_SECRET: ${OHP_CLAUDE_RUNNER_SECRET:-}
       OHP_LISTEN_ADDR: 0.0.0.0:18090
       OHP_PROBE_LISTEN_ADDR: 0.0.0.0:19114
@@ -51,7 +51,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - /etc/ohp/ssh:/etc/ohp/ssh:rw
+      - ./data/ssh:/etc/ohp/ssh
     ports:
       - "127.0.0.1:18090:18090"
       - "0.0.0.0:19114:19114"
@@ -79,7 +79,7 @@ services:
     image: ohp-web:local
     container_name: ohp-web
     ports:
-      - "${OHP_WEB_PORT:-5173}:80"
+      - "${OHP_WEB_PORT:-19113}:80"
     depends_on:
       ohp-api:
         condition: service_healthy
@@ -112,7 +112,7 @@ services:
       CLAUDE_WORKDIR: /workspace
       OHP_CLAUDE_RUNNER_SECRET: ${OHP_CLAUDE_RUNNER_SECRET}
     volumes:
-      - ohp-claude-data:/home/claude/.claude
+      - ./data/claude:/home/claude/.claude
     cap_drop:
       - ALL
     security_opt:
@@ -130,7 +130,3 @@ services:
 networks:
   ohp-net:
     driver: bridge
-
-volumes:
-  ohp-pgdata:
-  ohp-claude-data:

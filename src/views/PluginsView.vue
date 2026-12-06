@@ -10,14 +10,19 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
+  Loader2,
   RefreshCw,
+  Rocket,
   RotateCcw,
   ScrollText,
   Search,
   SearchX,
   Server,
   Settings2,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -36,6 +41,7 @@ import {
 import PluginDetailSheet from '@/components/plugins/PluginDetailSheet.vue'
 import PluginSettingsSheet from '@/components/plugins/PluginSettingsSheet.vue'
 import { useClaudeStore } from '@/stores/claude'
+import { useOnboardingStore } from '@/stores/onboarding'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore, type PluginWithState } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
@@ -58,6 +64,119 @@ const pluginStore = usePluginStore()
 const opsStore = useOpsStore()
 const themeStore = useThemeStore()
 const claudeStore = useClaudeStore()
+const onboardingStore = useOnboardingStore()
+
+// 系统基础配置与初始化引导（探针默认地址 / 管理密钥轮换 / 重新浏览引导）
+const onboardingStatus = onboardingStore.status
+const probeUrlDraft = ref('')
+const probeUrlSaving = ref(false)
+const probeUrlError = ref<string | null>(null)
+const probeUrlSavedMsg = ref<string | null>(null)
+
+const adminKeyFormOpen = ref(false)
+const currentAdminKeyDraft = ref('')
+const newAdminKeyDraft = ref('')
+const confirmAdminKeyDraft = ref('')
+const showCurrentAdminKey = ref(false)
+const showNewAdminKey = ref(false)
+const adminKeySaving = ref(false)
+const adminKeyError = ref<string | null>(null)
+const adminKeySavedMsg = ref<string | null>(null)
+
+const adminKeySourceLabel = computed(() => {
+  const src = onboardingStatus.value?.adminKeySource
+  if (src === 'db') return '数据库自定义密钥'
+  if (src === 'none') return '未启用鉴权'
+  return '初始 .env 密钥'
+})
+
+function openOnboardingRevisit() {
+  void router.push({ path: '/onboarding', query: { revisit: '1' } })
+}
+
+async function handleSaveProbeServerUrl() {
+  probeUrlError.value = null
+  probeUrlSavedMsg.value = null
+  const clean = probeUrlDraft.value.trim().replace(/\/+$/, '')
+  if (!clean) {
+    probeUrlError.value = '请填写默认探针上报地址（如 http://203.0.113.10:19114）。'
+    return
+  }
+  if (clean.toLowerCase().includes('your-master-ip')) {
+    probeUrlError.value = '请将占位地址 your-master-ip 替换为实际可访问的主控 IP 或域名。'
+    return
+  }
+  try {
+    const parsed = new URL(clean)
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      probeUrlError.value = '探针上报地址需以 http:// 或 https:// 开头且包含有效主机名。'
+      return
+    }
+  } catch {
+    probeUrlError.value = '探针上报地址格式无效，请检查协议与端口。'
+    return
+  }
+
+  probeUrlSaving.value = true
+  try {
+    const updated = await onboardingStore.updateConfig({ probeServerUrl: clean })
+    probeUrlDraft.value = updated.probeServerUrl || clean
+    probeUrlSavedMsg.value = '默认探针上报地址已保存，新增主机时将自动带入该地址。'
+    opsStore.setFeedback('success', '默认探针上报地址已更新')
+    try {
+      kernelInfo.value = await opsStore.getKernelInfo()
+    } catch {
+      // ignore optional refresh
+    }
+  } catch (err) {
+    probeUrlError.value = err instanceof Error ? err.message : '保存探针上报地址失败'
+  } finally {
+    probeUrlSaving.value = false
+  }
+}
+
+async function handleRotateAdminKey() {
+  adminKeyError.value = null
+  adminKeySavedMsg.value = null
+  const cur = currentAdminKeyDraft.value.trim()
+  const next = newAdminKeyDraft.value.trim()
+  const confirm = confirmAdminKeyDraft.value.trim()
+
+  if (onboardingStatus.value?.adminKeySource !== 'none' && !cur) {
+    adminKeyError.value = '请输入当前生效的管理密钥以验证身份。'
+    return
+  }
+  if (next.length < 8) {
+    adminKeyError.value = '新管理密钥长度不能少于 8 位。'
+    return
+  }
+  if (next.length > 256) {
+    adminKeyError.value = '新管理密钥长度不能超过 256 位。'
+    return
+  }
+  if (next !== confirm) {
+    adminKeyError.value = '两次输入的新管理密钥不一致，请重新核对。'
+    return
+  }
+
+  adminKeySaving.value = true
+  try {
+    await onboardingStore.updateConfig({
+      ...(cur ? { currentAdminKey: cur } : {}),
+      newAdminKey: next,
+    })
+    currentAdminKeyDraft.value = ''
+    newAdminKeyDraft.value = ''
+    confirmAdminKeyDraft.value = ''
+    adminKeyFormOpen.value = false
+    adminKeySavedMsg.value = '管理密钥已加密存入数据库，当前浏览器会话已自动刷新。'
+    opsStore.setFeedback('success', '管理密钥已更新，当前浏览器会话已自动刷新。')
+  } catch (err) {
+    adminKeyError.value = err instanceof Error ? err.message : '修改管理密钥失败'
+  } finally {
+    adminKeySaving.value = false
+  }
+}
 
 const activeThemeChoice = themeStore.activeThemeChoice
 
@@ -213,10 +332,19 @@ watch(
 
 onMounted(async () => {
   void claudeStore.loadConfig()
-  try {
-    kernelInfo.value = await opsStore.getKernelInfo()
-  } catch {
-    kernelInfo.value = null
+  const [onboardingRes] = await Promise.all([
+    onboardingStore.fetchStatus(true).catch(() => null),
+    opsStore
+      .getKernelInfo()
+      .then((info) => {
+        kernelInfo.value = info
+      })
+      .catch(() => {
+        kernelInfo.value = null
+      }),
+  ])
+  if (onboardingRes) {
+    probeUrlDraft.value = onboardingRes.probeServerUrl || onboardingRes.envProbeServerUrl || ''
   }
 })
 
@@ -521,6 +649,16 @@ function goHostAudit(hostId: string) {
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <Button
+          size="xs"
+          variant="outline"
+          title="重新打开 4 步初始化引导（浏览模式，不影响现有数据）"
+          @click="openOnboardingRevisit"
+        >
+          <Rocket class="h-3 w-3" />
+          <span>初始化引导</span>
+        </Button>
+
         <Button
           v-if="kernelInfo?.addPubkeyCommand"
           size="xs"
@@ -889,6 +1027,226 @@ function goHostAudit(hostId: string) {
 
       <!-- ==================== Tab 2: 系统设置 ==================== -->
       <TabsContent value="settings" class="space-y-5">
+        <!-- 系统基础配置与初始化引导 -->
+        <section aria-labelledby="onboarding-base-heading" class="space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2
+                id="onboarding-base-heading"
+                class="font-hand text-[15px] font-semibold tracking-tight text-ink"
+              >
+                系统基础配置与初始化引导
+              </h2>
+              <Badge
+                :variant="onboardingStatus?.completed ? 'ok' : 'warn'"
+                size="xs"
+              >
+                {{ onboardingStatus?.completed ? '已完成初始化' : '待完成初始化' }}
+              </Badge>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              @click="openOnboardingRevisit"
+            >
+              <Rocket class="h-3 w-3" />
+              <span>重新打开初始化引导</span>
+            </Button>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <!-- 默认探针上报地址 -->
+            <InkCard seed="settings-probe-server-url" density="crisp" padding="sm">
+              <div class="space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span
+                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
+                      aria-hidden="true"
+                    >
+                      <Server class="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <h3 class="text-[13px] font-semibold text-ink">默认探针上报地址</h3>
+                      <p class="text-[11px] text-ink-muted">
+                        覆盖 .env 默认值，用于新增远端主机的一键探针安装命令
+                      </p>
+                    </div>
+                  </div>
+                  <Badge
+                    v-if="onboardingStatus?.probeServerUrlIsPlaceholder"
+                    variant="warn"
+                    size="xs"
+                  >
+                    待配置
+                  </Badge>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <Input
+                    v-model="probeUrlDraft"
+                    size="sm"
+                    class="font-mono-num min-w-[200px] flex-1"
+                    placeholder="http://203.0.113.10:19114"
+                  />
+                  <Button
+                    size="xs"
+                    :disabled="probeUrlSaving"
+                    @click="handleSaveProbeServerUrl"
+                  >
+                    <Loader2 v-if="probeUrlSaving" class="h-3 w-3 animate-spin" />
+                    <span>{{ probeUrlSaving ? '保存中…' : '保存地址' }}</span>
+                  </Button>
+                </div>
+
+                <p v-if="probeUrlError" class="text-[11px] text-status-danger">
+                  {{ probeUrlError }}
+                </p>
+                <p v-else-if="probeUrlSavedMsg" class="text-[11px] text-status-ok">
+                  {{ probeUrlSavedMsg }}
+                </p>
+                <p v-else class="text-[11px] text-ink-faint">
+                  当前生效地址：
+                  <span class="font-mono-num text-ink-muted">
+                    {{ onboardingStatus?.probeServerUrl || onboardingStatus?.envProbeServerUrl || '未设置' }}
+                  </span>
+                </p>
+              </div>
+            </InkCard>
+
+            <!-- 管理密钥安全与轮换 -->
+            <InkCard seed="settings-admin-key" density="crisp" padding="sm">
+              <div class="space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span
+                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
+                      aria-hidden="true"
+                    >
+                      <ShieldCheck class="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <h3 class="text-[13px] font-semibold text-ink">管理密钥管理</h3>
+                      <p class="text-[11px] text-ink-muted">
+                        自定义密钥以 PBKDF2-SHA256 哈希存于数据库并覆盖 .env 默认密钥
+                      </p>
+                    </div>
+                  </div>
+                  <Badge
+                    :variant="onboardingStatus?.adminKeySource === 'db' ? 'ok' : 'secondary'"
+                    size="xs"
+                  >
+                    {{ adminKeySourceLabel }}
+                  </Badge>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                  <span>
+                    <template v-if="onboardingStatus?.adminKeyUpdatedAt">
+                      最近更新：{{ formatFullLocalTime(onboardingStatus.adminKeyUpdatedAt) }}
+                    </template>
+                    <template v-else>
+                      当前沿用主控环境变量 OHP_ADMIN_KEY
+                    </template>
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    @click="adminKeyFormOpen = !adminKeyFormOpen"
+                  >
+                    <KeyRound class="h-3 w-3" />
+                    <span>{{ adminKeyFormOpen ? '收起表单' : '修改管理密钥' }}</span>
+                  </Button>
+                </div>
+
+                <div
+                  v-if="adminKeyFormOpen"
+                  class="space-y-2.5 border-t border-border/70 pt-2.5"
+                >
+                  <div v-if="onboardingStatus?.adminKeySource !== 'none'" class="space-y-1">
+                    <label class="block text-[11px] font-medium text-ink">当前管理密钥</label>
+                    <div class="relative">
+                      <Input
+                        v-model="currentAdminKeyDraft"
+                        size="sm"
+                        :type="showCurrentAdminKey ? 'text' : 'password'"
+                        class="font-mono-num pr-8"
+                        autocomplete="current-password"
+                        placeholder="输入当前生效的管理密钥"
+                      />
+                      <button
+                        type="button"
+                        class="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-muted-foreground hover:text-foreground"
+                        @click="showCurrentAdminKey = !showCurrentAdminKey"
+                      >
+                        <EyeOff v-if="showCurrentAdminKey" class="h-3.5 w-3.5" />
+                        <Eye v-else class="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div class="space-y-1">
+                      <label class="block text-[11px] font-medium text-ink">新管理密钥（≥ 8 位）</label>
+                      <div class="relative">
+                        <Input
+                          v-model="newAdminKeyDraft"
+                          size="sm"
+                          :type="showNewAdminKey ? 'text' : 'password'"
+                          class="font-mono-num pr-8"
+                          autocomplete="new-password"
+                          placeholder="输入新管理密钥"
+                        />
+                        <button
+                          type="button"
+                          class="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-muted-foreground hover:text-foreground"
+                          @click="showNewAdminKey = !showNewAdminKey"
+                        >
+                          <EyeOff v-if="showNewAdminKey" class="h-3.5 w-3.5" />
+                          <Eye v-else class="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="space-y-1">
+                      <label class="block text-[11px] font-medium text-ink">确认新管理密钥</label>
+                      <Input
+                        v-model="confirmAdminKeyDraft"
+                        size="sm"
+                        :type="showNewAdminKey ? 'text' : 'password'"
+                        class="font-mono-num"
+                        autocomplete="new-password"
+                        placeholder="再次输入新密钥"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-[10.5px] text-ink-faint">
+                      遗忘时可在 .env 设置 OHP_FORCE_ENV_ADMIN_KEY=true 紧急回退
+                    </span>
+                    <Button
+                      size="xs"
+                      :disabled="adminKeySaving"
+                      @click="handleRotateAdminKey"
+                    >
+                      <Loader2 v-if="adminKeySaving" class="h-3 w-3 animate-spin" />
+                      <span>{{ adminKeySaving ? '保存中…' : '保存新密钥' }}</span>
+                    </Button>
+                  </div>
+                </div>
+
+                <p v-if="adminKeyError" class="text-[11px] text-status-danger">
+                  {{ adminKeyError }}
+                </p>
+                <p v-else-if="adminKeySavedMsg" class="text-[11px] text-status-ok">
+                  {{ adminKeySavedMsg }}
+                </p>
+              </div>
+            </InkCard>
+          </div>
+        </section>
+
         <!-- 外观主题（Geist 默认极简 & 纸墨手绘外观插件） -->
         <section aria-labelledby="theme-heading" class="space-y-2.5">
           <h2 id="theme-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">

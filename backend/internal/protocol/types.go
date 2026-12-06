@@ -1616,3 +1616,43 @@ type ClaudeApprovalDecisionResponse struct {
 	OK       bool              `json:"ok"`
 	Approval ClaudeApprovalDTO `json:"approval"`
 }
+
+// ============================================================================
+// First-Run System Onboarding & Runtime Control-Plane Overrides
+// ============================================================================
+
+type OnboardingChecksDTO struct {
+	Database     bool `json:"database"`
+	MasterSSHKey bool `json:"masterSshKey"`
+	ClaudeRunner bool `json:"claudeRunner"`
+}
+
+type OnboardingStatusResponse struct {
+	Completed                   bool                `json:"completed"`
+	CompletedAt                 *string             `json:"completedAt"`
+	CurrentStep                 int                 `json:"currentStep"`
+	ProbeServerURL              string              `json:"probeServerUrl"`
+	EnvProbeServerURL           string              `json:"envProbeServerUrl"`
+	ProbeServerURLIsPlaceholder bool                `json:"probeServerUrlIsPlaceholder"`
+	AdminKeySource              string              `json:"adminKeySource"` // "db" | "env" | "none"
+	AdminKeyUpdatedAt           *string             `json:"adminKeyUpdatedAt"`
+	SkippedSteps                []string            `json:"skippedSteps"`
+	HostCount                   int                 `json:"hostCount"`
+	OnlineHostCount             int                 `json:"onlineHostCount"`
+	MasterSSHPubkey             string              `json:"masterSshPubkey"`
+	Checks                      OnboardingChecksDTO `json:"checks"`
+	UpdatedAt                   string              `json:"updatedAt"`
+}
+
+type UpdateOnboardingConfigRequest struct {
+	ProbeServerURL  *string   `json:"probeServerUrl,omitempty"`
+	CurrentStep     *int      `json:"currentStep,omitempty"`
+	SkippedSteps    *[]string `json:"skippedSteps,omitempty"`
+	NewAdminKey     *string   `json:"newAdminKey,omitempty"`
+	CurrentAdminKey *string   `json:"currentAdminKey,omitempty"`
+}
+
+type CompleteOnboardingRequest struct {
+	ProbeServerURL *string   `json:"probeServerUrl,omitempty"`
+	SkippedSteps   *[]string `json:"skippedSteps,omitempty"`
+}

@@ -14,9 +14,10 @@ site/node_modules
 site/.vitepress/dist
 site/.vitepress/cache
 
-# Local secrets & environment files (never bake into images)
+# Local secrets, runtime data & environment files (never bake into images)
 .env
 .env.*
+data/
 *.pem
 *.key
 *.p12

@@ -33,7 +33,7 @@ ohp-api 经过主机权限校验与底层安全检查后执行，并实时回传
 | :--- | :--- | :--- |
 | **工作方式** | 在 `ohp-claude` 容器内运行官方 Claude Code CLI，内置容器内零端口本地协议桥 | `ohp-api` 直接调用 Anthropic `/v1/messages` 或 OpenAI 兼容 `/v1/chat/completions` |
 | **多模型支持** | 同时支持 **Anthropic** 与 **OpenAI 兼容**；切 OpenAI 协议时自动走容器内回环桥，全部 19 项工具、实时终端与 Diff 审批完整保留 | 同时支持 **Anthropic** 与 **OpenAI 兼容**（含流式工具调用与推理过程展示） |
-| **长会话体验** | 支持原生会话续聊（`--resume`，数据持久化在 `ohp-claude-data` 卷）和一键上下文压缩（`/compact`） | 按历史消息列表重放 |
+| **长会话体验** | 支持原生会话续聊（`--resume`，数据持久化在 `./data/claude` 目录）和一键上下文压缩（`/compact`） | 按历史消息列表重放 |
 | **内存占用** | 建议主控宿主机 2 GB+ 内存 | 极低，适合 1 GB 小内存主机（可停掉 `ohp-claude` 容器） |
 
 ---

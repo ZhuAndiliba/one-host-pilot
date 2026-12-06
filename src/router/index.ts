@@ -6,6 +6,7 @@ import {
 } from 'vue-router'
 import ServersOverviewView from '@/views/ServersOverviewView.vue'
 import PluginsView from '@/views/PluginsView.vue'
+import { useOnboardingStore } from '@/stores/onboarding'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -46,6 +47,16 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/onboarding',
+    name: 'onboarding',
+    component: () => import('@/views/OnboardingView.vue'),
+    meta: {
+      title: '初始化引导',
+      navKey: 'onboarding',
+      fullscreen: true,
+    },
+  },
+  {
     path: '/plugins',
     name: 'plugins',
     component: PluginsView,
@@ -72,6 +83,35 @@ export const router = createRouter({
     }
     return false
   },
+})
+
+router.beforeEach((to) => {
+  const revisitRaw = to.query.revisit
+  const isRevisit = (Array.isArray(revisitRaw) ? revisitRaw[0] : revisitRaw) === '1'
+
+  if (import.meta.env.VITE_DEMO_MODE === 'true') {
+    if (to.path === '/onboarding' && !isRevisit) {
+      return { path: '/', replace: true }
+    }
+    return true
+  }
+
+  const onboardingStore = useOnboardingStore()
+  if (!onboardingStore.loaded.value) {
+    return true
+  }
+
+  if (!onboardingStore.completed.value) {
+    if (to.path !== '/onboarding') {
+      return { path: '/onboarding', replace: true }
+    }
+    return true
+  }
+
+  if (to.path === '/onboarding' && !isRevisit) {
+    return { path: '/', replace: true }
+  }
+  return true
 })
 
 router.afterEach((to) => {

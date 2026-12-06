@@ -13,7 +13,7 @@ import (
 
 const (
 	// Version is the control-plane binary version reported by /api/v1/health.
-	Version = "0.2.0"
+	Version = "0.1.0"
 
 	DefaultListenAddr          = "127.0.0.1:18080"
 	DefaultStaleThreshold      = 120 * time.Second
@@ -76,6 +76,8 @@ func DefaultConfig() Config {
 		SweepInterval:       10 * time.Second,
 		ReportIntervalSec:   DefaultReportIntervalSec,
 		CORSAllowedOrigins: []string{
+			"http://localhost:19113",
+			"http://127.0.0.1:19113",
 			"http://localhost:5173",
 			"http://127.0.0.1:5173",
 		},
@@ -98,7 +100,7 @@ func DefaultConfig() Config {
 //   - OHP_DISCONNECT_THRESHOLD_SEC or OHP_DISCONNECT_THRESHOLD (default 180s)
 //   - OHP_SWEEP_INTERVAL_SEC or OHP_SWEEP_INTERVAL (auto-derived if unset)
 //   - OHP_REPORT_INTERVAL_SEC (default 15)
-//   - OHP_CORS_ORIGINS (comma-separated, default http://localhost:5173,http://127.0.0.1:5173)
+//   - OHP_CORS_ORIGINS (comma-separated, default http://localhost:19113,http://127.0.0.1:19113,http://localhost:5173,http://127.0.0.1:5173)
 func LoadConfigFromEnv() (Config, error) {
 	cfg := DefaultConfig()
 

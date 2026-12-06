@@ -459,3 +459,42 @@ html {
   border-color: var(--lp-border-strong) !important;
   background-color: var(--vp-c-bg-soft) !important;
 }
+
+/* Landing Page Progressive Scroll-Reveal (SSR-safe & immune to Vue :class patching) */
+.ohp-lp[data-reveal-armed] [data-reveal]:not([data-reveal-in]) {
+  opacity: 0;
+  transform: translateY(18px);
+}
+
+.ohp-lp[data-reveal-armed] [data-reveal='hero']:not([data-reveal-in]) {
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+.ohp-lp[data-reveal-armed] [data-reveal]:not([data-reveal-done]) {
+  transition:
+    opacity 0.62s cubic-bezier(0.22, 1, 0.36, 1) var(--rv-d, 0ms),
+    transform 0.62s cubic-bezier(0.22, 1, 0.36, 1) var(--rv-d, 0ms);
+  will-change: opacity, transform;
+}
+
+.ohp-lp[data-reveal-armed] [data-reveal][data-reveal-in] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ohp-lp[data-reveal-armed] [data-reveal][data-reveal-done] {
+  transform: none;
+  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ohp-lp[data-reveal-armed] [data-reveal],
+  .ohp-lp[data-reveal-armed] [data-reveal]:not([data-reveal-in]),
+  .ohp-lp[data-reveal-armed] [data-reveal]:not([data-reveal-done]) {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+    will-change: auto !important;
+  }
+}

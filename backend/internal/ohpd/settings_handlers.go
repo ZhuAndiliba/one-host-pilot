@@ -245,7 +245,7 @@ func (s *Server) handleKernelInfo(w http.ResponseWriter, r *http.Request) {
 		ReportIntervalSec:      s.cfg.ReportIntervalSec,
 		AvailableArtifacts:     s.listAvailableArtifacts(),
 		ListenAddr:             listenAddr,
-		DefaultProbeServerURL:  strings.TrimSpace(s.cfg.DefaultProbeServerURL),
+		DefaultProbeServerURL:  s.effectiveProbeServerURL(),
 	})
 }
 

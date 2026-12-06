@@ -403,6 +403,30 @@ type Store interface {
 	GetClaudeApproval(ctx context.Context, id string) (*protocol.ClaudeApprovalDTO, error)
 	DecideClaudeApproval(ctx context.Context, id, status string, now time.Time) (*protocol.ClaudeApprovalDTO, error)
 	ReconcileOrphanedClaudeRuns(ctx context.Context, now time.Time) (int, int, error)
+
+	// System Onboarding & Runtime Auth/Probe Overrides
+	GetSystemOnboarding(ctx context.Context) (*SystemOnboardingRecord, error)
+	UpsertSystemOnboarding(ctx context.Context, rec SystemOnboardingRecord, now time.Time) (*SystemOnboardingRecord, error)
+}
+
+// SystemOnboardingRecord stores the singleton row in system_onboarding.
+// Security invariant: NEVER serialize AdminKeyHash to HTTP responses or logs.
+type SystemOnboardingRecord struct {
+	CompletedAt       *time.Time
+	CurrentStep       int
+	ProbeServerURL    string
+	AdminKeyHash      string
+	AdminKeyUpdatedAt *time.Time
+	SkippedSteps      []string
+	UpdatedAt         time.Time
+}
+
+// DefaultSystemOnboardingRecord returns the default incomplete onboarding record.
+func DefaultSystemOnboardingRecord() SystemOnboardingRecord {
+	return SystemOnboardingRecord{
+		CurrentStep:  1,
+		SkippedSteps: []string{},
+	}
 }
 
 // DeletedClaudeSession identifies a deleted session and its optional CLI session ID
