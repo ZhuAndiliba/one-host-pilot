@@ -22,18 +22,43 @@ export interface DomainDnsStatus {
   vendor: DnsVendorInfo | null
 }
 
+export function isManagedDnsProvider(provider?: DNSProviderKind | string | null): provider is DNSProviderKind {
+  return (
+    provider === 'cloudflare' ||
+    provider === 'aliyun' ||
+    provider === 'tencentcloud' ||
+    provider === 'dnspod'
+  )
+}
+
 export function getDnsProviderLabel(provider?: DNSProviderKind | string | null): string {
   if (provider === 'cloudflare') return 'Cloudflare'
   if (provider === 'aliyun') return '阿里云'
+  if (provider === 'tencentcloud') return '腾讯云 DNS'
+  if (provider === 'dnspod') return 'DNSPod'
   return ''
 }
 
-export function getDnsProviderBadgeClass(dom: RegisteredDomain): string {
+export function getDnsProviderShortLabel(provider?: DNSProviderKind | string | null): string {
+  if (provider === 'cloudflare') return 'CF'
+  if (provider === 'aliyun') return '阿里云'
+  if (provider === 'tencentcloud') return '腾讯云'
+  if (provider === 'dnspod') return 'DNSPod'
+  return ''
+}
+
+export function getDnsProviderBadgeClass(dom: Pick<RegisteredDomain, 'provider'>): string {
   if (dom.provider === 'cloudflare') {
     return 'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]'
   }
   if (dom.provider === 'aliyun') {
     return 'border-[var(--ds-green-400)] bg-[var(--ds-green-100)] text-[var(--ds-green-900)]'
+  }
+  if (dom.provider === 'tencentcloud') {
+    return 'border-[var(--ds-blue-400)] bg-[var(--ds-blue-100)] text-[var(--ds-blue-900)]'
+  }
+  if (dom.provider === 'dnspod') {
+    return 'border-[var(--ds-teal-400)] bg-[var(--ds-teal-100)] text-[var(--ds-teal-900)]'
   }
   return 'border-border bg-[var(--ds-gray-100)] text-ink-muted'
 }
@@ -76,8 +101,25 @@ export function detectDnsVendorFromNS(nameservers?: string[] | null): DnsVendorI
   ) {
     return { key: 'aliyun', label: '阿里云' }
   }
-  if (normalized.some((ns) => ns.endsWith('.dnspod.net') || ns.endsWith('.dnspod.com'))) {
-    return { key: 'dnspod', label: 'DNSPod' }
+  if (
+    normalized.some(
+      (ns) =>
+        ns.endsWith('.dnspod.net') ||
+        ns.endsWith('.dnspod.com') ||
+        ns.endsWith('.dnsv1.com') ||
+        ns.endsWith('.dnsv2.com') ||
+        ns.endsWith('.dnsv3.com') ||
+        ns.endsWith('.dnsv4.com') ||
+        ns.endsWith('.dnsv5.com') ||
+        ns.endsWith('.tdnsv1.com') ||
+        ns.endsWith('.tdnsv2.com') ||
+        ns.endsWith('.tdnsv3.com') ||
+        ns.endsWith('.tdnsv4.com') ||
+        ns.endsWith('.tdnsv5.com') ||
+        ns.endsWith('.tencentyun.com'),
+    )
+  ) {
+    return { key: 'dnspod', label: '腾讯云 / DNSPod' }
   }
   if (normalized.some((ns) => ns.includes('.awsdns-'))) {
     return { key: 'route53', label: 'Route 53' }
@@ -122,6 +164,24 @@ export function getDomainDnsStatus(dom: RegisteredDomain): DomainDnsStatus {
       tone: dom.syncError ? 'warn' : 'ok',
       hint: '',
       vendor: vendor ?? { key: 'cloudflare', label: 'Cloudflare' },
+    }
+  }
+  if (dom.provider === 'tencentcloud') {
+    return {
+      managed: true,
+      badge: '腾讯云 DNS',
+      tone: dom.syncError ? 'warn' : 'ok',
+      hint: '',
+      vendor: vendor ?? { key: 'dnspod', label: '腾讯云 / DNSPod' },
+    }
+  }
+  if (dom.provider === 'dnspod') {
+    return {
+      managed: true,
+      badge: 'DNSPod',
+      tone: dom.syncError ? 'warn' : 'ok',
+      hint: '',
+      vendor: vendor ?? { key: 'dnspod', label: 'DNSPod' },
     }
   }
   if (vendor) {

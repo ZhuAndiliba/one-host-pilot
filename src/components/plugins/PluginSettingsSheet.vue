@@ -25,6 +25,7 @@ import { useOpsStore } from '@/stores/ops'
 import { InkCard } from '@/components/looseleaf'
 import { Badge, Button, Input, Sheet, Switch } from '@/components/ui'
 import { formatTimeShort } from '@/components/host/hostFormat'
+import { getDnsProviderBadgeClass, getDnsProviderLabel } from '@/components/domains/domainFormat'
 
 const props = defineProps<{
   open: boolean
@@ -53,6 +54,10 @@ const formEnabled = ref(true)
 const formCfToken = ref('')
 const formAliyunAkId = ref('')
 const formAliyunAkSecret = ref('')
+const formTencentSecretId = ref('')
+const formTencentSecretKey = ref('')
+const formDnspodTokenId = ref('')
+const formDnspodToken = ref('')
 const formError = ref<string | null>(null)
 const formSaving = ref(false)
 const formTesting = ref(false)
@@ -73,9 +78,22 @@ const title = computed(() =>
 
 const description = computed(() => {
   if (props.pluginId === 'domains') {
-    return '支持同时接入多个 Cloudflare 与阿里云账号，保存后自动同步域名与解析。'
+    return '支持同时接入多个 Cloudflare、阿里云、腾讯云 DNS 与 DNSPod 账号，保存后自动同步域名与解析。'
   }
   return '保存插件参数与加密凭据。'
+})
+
+const accountNamePlaceholder = computed(() => {
+  switch (formProvider.value) {
+    case 'cloudflare':
+      return '例如：账号邮箱或 CF-主号（无需填 Account ID）'
+    case 'aliyun':
+      return '例如：阿里云-主账号'
+    case 'tencentcloud':
+      return '例如：腾讯云-主账号'
+    case 'dnspod':
+      return '例如：DNSPod-老账号'
+  }
 })
 
 function handleSheetOpenChange(next: boolean) {
@@ -91,6 +109,16 @@ function closeAccountForm() {
   formTestError.value = null
 }
 
+function resetSecretFields() {
+  formCfToken.value = ''
+  formAliyunAkId.value = ''
+  formAliyunAkSecret.value = ''
+  formTencentSecretId.value = ''
+  formTencentSecretKey.value = ''
+  formDnspodTokenId.value = ''
+  formDnspodToken.value = ''
+}
+
 function openCreateAccountForm(defaultProvider: DNSProviderKind = 'cloudflare') {
   formMode.value = 'create'
   editingAccount.value = null
@@ -98,9 +126,7 @@ function openCreateAccountForm(defaultProvider: DNSProviderKind = 'cloudflare') 
   formName.value = ''
   formNote.value = ''
   formEnabled.value = true
-  formCfToken.value = ''
-  formAliyunAkId.value = ''
-  formAliyunAkSecret.value = ''
+  resetSecretFields()
   formError.value = null
   formTestResult.value = null
   formTestError.value = null
@@ -113,9 +139,7 @@ function openEditAccountForm(acct: DNSProviderAccountDTO) {
   formName.value = acct.name
   formNote.value = acct.note ?? ''
   formEnabled.value = acct.enabled
-  formCfToken.value = ''
-  formAliyunAkId.value = ''
-  formAliyunAkSecret.value = ''
+  resetSecretFields()
   formError.value = null
   formTestResult.value = null
   formTestError.value = null
@@ -164,12 +188,26 @@ async function handleTestFormDraft() {
       if (formCfToken.value.trim()) {
         payload.cloudflareApiToken = formCfToken.value.trim()
       }
-    } else {
+    } else if (formProvider.value === 'aliyun') {
       if (formAliyunAkId.value.trim()) {
         payload.aliyunAccessKeyId = formAliyunAkId.value.trim()
       }
       if (formAliyunAkSecret.value.trim()) {
         payload.aliyunAccessKeySecret = formAliyunAkSecret.value.trim()
+      }
+    } else if (formProvider.value === 'tencentcloud') {
+      if (formTencentSecretId.value.trim()) {
+        payload.tencentCloudSecretId = formTencentSecretId.value.trim()
+      }
+      if (formTencentSecretKey.value.trim()) {
+        payload.tencentCloudSecretKey = formTencentSecretKey.value.trim()
+      }
+    } else if (formProvider.value === 'dnspod') {
+      if (formDnspodTokenId.value.trim()) {
+        payload.dnspodTokenId = formDnspodTokenId.value.trim()
+      }
+      if (formDnspodToken.value.trim()) {
+        payload.dnspodToken = formDnspodToken.value.trim()
       }
     }
 
@@ -186,6 +224,17 @@ async function handleTestFormDraft() {
         (!payload.aliyunAccessKeyId || !payload.aliyunAccessKeySecret)
       ) {
         formTestError.value = '请先填写阿里云 AccessKey ID 与 Secret。'
+        return
+      }
+      if (
+        formProvider.value === 'tencentcloud' &&
+        (!payload.tencentCloudSecretId || !payload.tencentCloudSecretKey)
+      ) {
+        formTestError.value = '请先填写腾讯云 SecretId 与 SecretKey。'
+        return
+      }
+      if (formProvider.value === 'dnspod' && (!payload.dnspodTokenId || !payload.dnspodToken)) {
+        formTestError.value = '请先填写 DNSPod Token ID 与 Token。'
         return
       }
       resp = await opsStore.testDnsProviders(payload)
@@ -209,7 +258,7 @@ async function handleSaveAccount() {
   formError.value = null
   const cleanName = formName.value.trim()
   if (!cleanName) {
-    formError.value = '请填写账号名称（例如 CF-主号 / 阿里云-主账号）。'
+    formError.value = '请填写账号名称（例如 CF-主号 / 阿里云-主账号 / 腾讯云-主账号）。'
     return
   }
 
@@ -217,6 +266,10 @@ async function handleSaveAccount() {
   const cfToken = formCfToken.value.trim()
   const akId = formAliyunAkId.value.trim()
   const akSecret = formAliyunAkSecret.value.trim()
+  const tcSecretId = formTencentSecretId.value.trim()
+  const tcSecretKey = formTencentSecretKey.value.trim()
+  const dpTokenId = formDnspodTokenId.value.trim()
+  const dpToken = formDnspodToken.value.trim()
 
   if (isCreate) {
     if (formProvider.value === 'cloudflare' && !cfToken) {
@@ -227,8 +280,22 @@ async function handleSaveAccount() {
       formError.value = '请完整填写阿里云 AccessKey ID 与 AccessKey Secret。'
       return
     }
+    if (formProvider.value === 'tencentcloud' && (!tcSecretId || !tcSecretKey)) {
+      formError.value = '请完整填写腾讯云 SecretId 与 SecretKey。'
+      return
+    }
+    if (formProvider.value === 'dnspod' && (!dpTokenId || !dpToken)) {
+      formError.value = '请完整填写 DNSPod Token ID 与 Token。'
+      return
+    }
   } else if (formProvider.value === 'aliyun' && Boolean(akId) !== Boolean(akSecret)) {
     formError.value = '更新阿里云密钥时，请同时填写新的 AccessKey ID 与 Secret（或均留空保持不变）。'
+    return
+  } else if (formProvider.value === 'tencentcloud' && Boolean(tcSecretId) !== Boolean(tcSecretKey)) {
+    formError.value = '更新腾讯云密钥时，请同时填写新的 SecretId 与 SecretKey（或均留空保持不变）。'
+    return
+  } else if (formProvider.value === 'dnspod' && Boolean(dpTokenId) !== Boolean(dpToken)) {
+    formError.value = '更新 DNSPod Token 时，请同时填写新的 Token ID 与 Token（或均留空保持不变）。'
     return
   }
 
@@ -242,6 +309,10 @@ async function handleSaveAccount() {
       ...(formProvider.value === 'cloudflare' && cfToken ? { cloudflareApiToken: cfToken } : {}),
       ...(formProvider.value === 'aliyun' && akId ? { aliyunAccessKeyId: akId } : {}),
       ...(formProvider.value === 'aliyun' && akSecret ? { aliyunAccessKeySecret: akSecret } : {}),
+      ...(formProvider.value === 'tencentcloud' && tcSecretId ? { tencentCloudSecretId: tcSecretId } : {}),
+      ...(formProvider.value === 'tencentcloud' && tcSecretKey ? { tencentCloudSecretKey: tcSecretKey } : {}),
+      ...(formProvider.value === 'dnspod' && dpTokenId ? { dnspodTokenId: dpTokenId } : {}),
+      ...(formProvider.value === 'dnspod' && dpToken ? { dnspodToken: dpToken } : {}),
     }
 
     const resp = isCreate
@@ -310,13 +381,20 @@ function formatMaskedSummary(acct: DNSProviderAccountDTO): string {
   if (acct.provider === 'cloudflare') {
     return acct.secretsMasked.cloudflareApiToken || '已配置 Token'
   }
-  return acct.secretsMasked.aliyunAccessKeyId || '已配置 AccessKey'
+  if (acct.provider === 'aliyun') {
+    return acct.secretsMasked.aliyunAccessKeyId || '已配置 AccessKey'
+  }
+  if (acct.provider === 'tencentcloud') {
+    return acct.secretsMasked.tencentCloudSecretId || '已配置 SecretId'
+  }
+  return acct.secretsMasked.dnspodTokenId || '已配置 Token'
 }
 
-function providerPillClass(provider: DNSProviderKind): string {
-  return provider === 'cloudflare'
-    ? 'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]'
-    : 'border-[var(--ds-green-400)] bg-[var(--ds-green-100)] text-[var(--ds-green-900)]'
+function selectFormProvider(provider: DNSProviderKind) {
+  formProvider.value = provider
+  formTestResult.value = null
+  formTestError.value = null
+  formError.value = null
 }
 </script>
 
@@ -412,7 +490,7 @@ function providerPillClass(provider: DNSProviderKind): string {
                     ? 'bg-card text-[var(--ds-amber-900)] shadow-[var(--ds-shadow-small)]'
                     : 'text-ink-muted hover:text-ink'
                 "
-                @click="formProvider = 'cloudflare'; formTestResult = null; formTestError = null"
+                @click="selectFormProvider('cloudflare')"
               >
                 <span class="h-2 w-2 rounded-full bg-[var(--ds-amber-700)]" />
                 <span>Cloudflare</span>
@@ -426,10 +504,38 @@ function providerPillClass(provider: DNSProviderKind): string {
                     ? 'bg-card text-[var(--ds-green-900)] shadow-[var(--ds-shadow-small)]'
                     : 'text-ink-muted hover:text-ink'
                 "
-                @click="formProvider = 'aliyun'; formTestResult = null; formTestError = null"
+                @click="selectFormProvider('aliyun')"
               >
                 <span class="h-2 w-2 rounded-full bg-[var(--ds-green-700)]" />
                 <span>阿里云</span>
+              </button>
+              <button
+                type="button"
+                :disabled="formMode === 'edit'"
+                class="flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-[4px] text-xs font-medium transition-all disabled:cursor-not-allowed disabled:opacity-65"
+                :class="
+                  formProvider === 'tencentcloud'
+                    ? 'bg-card text-[var(--ds-blue-900)] shadow-[var(--ds-shadow-small)]'
+                    : 'text-ink-muted hover:text-ink'
+                "
+                @click="selectFormProvider('tencentcloud')"
+              >
+                <span class="h-2 w-2 rounded-full bg-[var(--ds-blue-700)]" />
+                <span>腾讯云 API 3.0</span>
+              </button>
+              <button
+                type="button"
+                :disabled="formMode === 'edit'"
+                class="flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-[4px] text-xs font-medium transition-all disabled:cursor-not-allowed disabled:opacity-65"
+                :class="
+                  formProvider === 'dnspod'
+                    ? 'bg-card text-[var(--ds-teal-900)] shadow-[var(--ds-shadow-small)]'
+                    : 'text-ink-muted hover:text-ink'
+                "
+                @click="selectFormProvider('dnspod')"
+              >
+                <span class="h-2 w-2 rounded-full bg-[var(--ds-teal-700)]" />
+                <span>DNSPod (Token)</span>
               </button>
             </div>
           </div>
@@ -440,7 +546,7 @@ function providerPillClass(provider: DNSProviderKind): string {
             <Input
               v-model="formName"
               size="sm"
-              :placeholder="formProvider === 'cloudflare' ? '例如：账号邮箱或 CF-主号（无需填 Account ID）' : '例如：阿里云-主账号'"
+              :placeholder="accountNamePlaceholder"
             />
           </label>
 
@@ -495,7 +601,7 @@ function providerPillClass(provider: DNSProviderKind): string {
           </div>
 
           <!-- Aliyun Credentials -->
-          <div v-else class="space-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5">
+          <div v-else-if="formProvider === 'aliyun'" class="space-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5">
             <div class="space-y-1">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="text-[11px] font-medium text-ink">AccessKey ID</span>
@@ -535,6 +641,96 @@ function providerPillClass(provider: DNSProviderKind): string {
                 size="sm"
                 mono
                 :placeholder="formMode === 'edit' ? '留空保持原密钥不变' : '输入阿里云 AccessKey Secret'"
+              />
+            </div>
+          </div>
+
+          <!-- Tencent Cloud API 3.0 Credentials -->
+          <div v-else-if="formProvider === 'tencentcloud'" class="space-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] font-medium text-ink">SecretId</span>
+                <Badge
+                  v-if="formMode === 'edit' && editingAccount?.secretsMasked?.tencentCloudSecretId"
+                  variant="secondary"
+                  size="xs"
+                  mono
+                >
+                  已保存 {{ editingAccount.secretsMasked.tencentCloudSecretId }}
+                </Badge>
+              </div>
+              <Input
+                v-model="formTencentSecretId"
+                type="password"
+                size="sm"
+                mono
+                :placeholder="formMode === 'edit' ? '留空保持原密钥不变' : '输入腾讯云 API 3.0 SecretId'"
+              />
+            </div>
+
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] font-medium text-ink">SecretKey</span>
+                <Badge
+                  v-if="formMode === 'edit' && editingAccount?.secretsMasked?.tencentCloudSecretKey"
+                  variant="secondary"
+                  size="xs"
+                  mono
+                >
+                  已保存 {{ editingAccount.secretsMasked.tencentCloudSecretKey }}
+                </Badge>
+              </div>
+              <Input
+                v-model="formTencentSecretKey"
+                type="password"
+                size="sm"
+                mono
+                :placeholder="formMode === 'edit' ? '留空保持原密钥不变' : '输入腾讯云 API 3.0 SecretKey'"
+              />
+            </div>
+          </div>
+
+          <!-- Legacy DNSPod Token Credentials -->
+          <div v-else class="space-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] font-medium text-ink">Token ID</span>
+                <Badge
+                  v-if="formMode === 'edit' && editingAccount?.secretsMasked?.dnspodTokenId"
+                  variant="secondary"
+                  size="xs"
+                  mono
+                >
+                  已保存 {{ editingAccount.secretsMasked.dnspodTokenId }}
+                </Badge>
+              </div>
+              <Input
+                v-model="formDnspodTokenId"
+                type="password"
+                size="sm"
+                mono
+                :placeholder="formMode === 'edit' ? '留空保持原密钥不变' : '输入旧版 DNSPod Token ID'"
+              />
+            </div>
+
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] font-medium text-ink">Token</span>
+                <Badge
+                  v-if="formMode === 'edit' && editingAccount?.secretsMasked?.dnspodToken"
+                  variant="secondary"
+                  size="xs"
+                  mono
+                >
+                  已保存 {{ editingAccount.secretsMasked.dnspodToken }}
+                </Badge>
+              </div>
+              <Input
+                v-model="formDnspodToken"
+                type="password"
+                size="sm"
+                mono
+                :placeholder="formMode === 'edit' ? '留空保持原密钥不变' : '输入旧版 DNSPod Token'"
               />
             </div>
           </div>
@@ -628,9 +824,9 @@ function providerPillClass(provider: DNSProviderKind): string {
                   <div class="flex min-w-0 items-center gap-1.5">
                     <span
                       class="inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
-                      :class="providerPillClass(acct.provider)"
+                      :class="getDnsProviderBadgeClass(acct)"
                     >
-                      {{ acct.provider === 'cloudflare' ? 'Cloudflare' : '阿里云' }}
+                      {{ getDnsProviderLabel(acct.provider) }}
                     </span>
                     <span
                       class="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink"

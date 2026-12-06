@@ -39,18 +39,22 @@ func TestPGStore_Integration(t *testing.T) {
 	hostID := "test-pg-" + NewID("h")
 	testPluginID := "test-pg-plugin-" + NewID("p")
 	testDomainName := "test-pg-" + strings.ToLower(NewID("d")) + ".example.com"
+	testTCDomainName := "test-pg-tc-" + strings.ToLower(NewID("d")) + ".cn"
+	testDPDomainName := "test-pg-dp-" + strings.ToLower(NewID("d")) + ".cn"
 	testAccountID := "test-pg-acc-" + NewID("a")
+	testTCAccountID := "test-pg-tc-" + NewID("a")
+	testDPAccountID := "test-pg-dp-" + NewID("a")
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanCancel()
 		if _, err := pool.Exec(cleanCtx, `DELETE FROM hosts WHERE id = $1`, hostID); err != nil {
 			t.Errorf("cleanup test host %s: %v", hostID, err)
 		}
-		if _, err := pool.Exec(cleanCtx, `DELETE FROM registered_domains WHERE domain = $1`, testDomainName); err != nil {
-			t.Errorf("cleanup test domain %s: %v", testDomainName, err)
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM registered_domains WHERE domain IN ($1, $2, $3)`, testDomainName, testTCDomainName, testDPDomainName); err != nil {
+			t.Errorf("cleanup test domains: %v", err)
 		}
-		if _, err := pool.Exec(cleanCtx, `DELETE FROM dns_provider_accounts WHERE id = $1`, testAccountID); err != nil {
-			t.Errorf("cleanup test dns_provider_accounts %s: %v", testAccountID, err)
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM dns_provider_accounts WHERE id IN ($1, $2, $3)`, testAccountID, testTCAccountID, testDPAccountID); err != nil {
+			t.Errorf("cleanup test dns_provider_accounts %s/%s/%s: %v", testAccountID, testTCAccountID, testDPAccountID, err)
 		}
 		if _, err := pool.Exec(cleanCtx, `DELETE FROM plugin_settings WHERE plugin_id = $1`, testPluginID); err != nil {
 			t.Errorf("cleanup test plugin_settings %s: %v", testPluginID, err)
@@ -447,5 +451,102 @@ func TestPGStore_Integration(t *testing.T) {
 	detachedDom, err := store.GetRegisteredDomain(ctx, syncedDom.ID, clock)
 	if err != nil || detachedDom.Provider != "" || detachedDom.ProviderAccountID != "" || detachedDom.RecordCount != 0 {
 		t.Fatalf("PG detached domain mismatch: %+v err=%v", detachedDom, err)
+	}
+
+	// Verify TencentCloud API 3.0 & legacy DNSPod Token accounts + synced domains + records
+	// persist cleanly in PostgreSQL (migration 021), paused status normalizes to 'active',
+	// and DNS-only registrar labels never clobber real registrars.
+	for _, tc := range []struct {
+		id        string
+		provider  string
+		name      string
+		domain    string
+		registrar string
+		status    string
+		enc       map[string]string
+		masked    map[string]string
+	}{
+		{
+			id:        testTCAccountID,
+			provider:  "tencentcloud",
+			name:      "PG Test TencentCloud",
+			domain:    testTCDomainName,
+			registrar: "腾讯云 DNS",
+			status:    "paused", // must clamp safely to 'active' against PG CHECK constraint
+			enc:       map[string]string{"tencentCloudSecretId": "v1:pg-tc-id", "tencentCloudSecretKey": "v1:pg-tc-key"},
+			masked:    map[string]string{"tencentCloudSecretId": "AKID...1234", "tencentCloudSecretKey": "tcSk...5678"},
+		},
+		{
+			id:        testDPAccountID,
+			provider:  "dnspod",
+			name:      "PG Test DNSPod",
+			domain:    testDPDomainName,
+			registrar: "DNSPod",
+			status:    "active",
+			enc:       map[string]string{"dnspodTokenId": "v1:pg-dp-id", "dnspodToken": "v1:pg-dp-tok"},
+			masked:    map[string]string{"dnspodTokenId": "12...56", "dnspodToken": "dpTk...9999"},
+		},
+	} {
+		saved, err := store.UpsertDNSProviderAccount(ctx, DNSProviderAccountRecord{
+			ID:            tc.id,
+			Provider:      tc.provider,
+			Name:          tc.name,
+			Enabled:       true,
+			SecretsEnc:    tc.enc,
+			SecretsMasked: tc.masked,
+		}, clock)
+		if err != nil || saved.Provider != tc.provider || saved.Name != tc.name {
+			t.Fatalf("PG UpsertDNSProviderAccount(%s) failed: %+v err=%v", tc.provider, saved, err)
+		}
+
+		// Seed real registrar first, then sync with DNS-only registrar to verify preservation.
+		if _, err := store.UpsertSyncedDomain(ctx, SyncedDomainUpsert{
+			Domain:    tc.domain,
+			Registrar: "阿里云（万网）",
+			Status:    "active",
+			SyncedAt:  clock,
+		}, clock); err != nil {
+			t.Fatalf("PG seed real registrar for %s failed: %v", tc.domain, err)
+		}
+		dom, err := store.UpsertSyncedDomain(ctx, SyncedDomainUpsert{
+			Domain:              tc.domain,
+			Provider:            tc.provider,
+			ProviderAccountID:   tc.id,
+			ProviderAccountName: tc.name,
+			ProviderZoneID:      "pg-zone-" + tc.provider,
+			Registrar:           tc.registrar,
+			Nameservers:         []string{"f1g1ns1.dnspod.net", "f1g1ns2.dnspod.net"},
+			Status:              tc.status,
+			SyncedAt:            clock,
+		}, clock)
+		if err != nil {
+			t.Fatalf("PG UpsertSyncedDomain(%s) failed: %v", tc.provider, err)
+		}
+		if dom.Provider != tc.provider || dom.Status != "active" || dom.Registrar != "阿里云（万网）" || dom.ExpiresAt != "" {
+			t.Fatalf("PG synced domain mismatch for %s: %+v", tc.provider, dom)
+		}
+		if _, err := store.ReplaceDomainDNSRecords(ctx, dom.ID, tc.provider, []protocol.DNSRecord{
+			{
+				RegisteredDomainID: dom.ID,
+				Provider:           tc.provider,
+				ProviderRecordID:   "pg-txt-1",
+				FQDN:               "_acme-challenge." + tc.domain,
+				RR:                 "_acme-challenge",
+				Type:               "TXT",
+				Content:            "pg-acme-token",
+				TTL:                600,
+				Line:               "默认",
+				Status:             "active",
+			},
+		}, clock); err != nil {
+			t.Fatalf("PG ReplaceDomainDNSRecords(%s) failed: %v", tc.provider, err)
+		}
+		if err := store.DeleteDNSProviderAccount(ctx, tc.id, clock); err != nil {
+			t.Fatalf("PG DeleteDNSProviderAccount(%s) failed: %v", tc.provider, err)
+		}
+		detached, err := store.GetRegisteredDomain(ctx, dom.ID, clock)
+		if err != nil || detached.Provider != "" || detached.RecordCount != 0 {
+			t.Fatalf("PG detached %s domain mismatch: %+v err=%v", tc.provider, detached, err)
+		}
 	}
 }

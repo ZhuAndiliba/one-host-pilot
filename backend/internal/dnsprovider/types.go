@@ -1,5 +1,5 @@
 // Package dnsprovider implements zero-dependency Go standard library clients
-// for Cloudflare DNS/Registrar and Aliyun DNS/Domain APIs.
+// for Cloudflare, Aliyun DNS, Tencent Cloud DNS (API 3.0), and legacy DNSPod APIs.
 package dnsprovider
 
 import (
@@ -21,8 +21,10 @@ const (
 type ProviderKind string
 
 const (
-	ProviderCloudflare ProviderKind = "cloudflare"
-	ProviderAliyun     ProviderKind = "aliyun"
+	ProviderCloudflare   ProviderKind = "cloudflare"
+	ProviderAliyun       ProviderKind = "aliyun"
+	ProviderTencentCloud ProviderKind = "tencentcloud"
+	ProviderDNSPod       ProviderKind = "dnspod"
 )
 
 var (
@@ -60,7 +62,7 @@ func newHTTPClient(timeout time.Duration) *http.Client {
 }
 
 // ZoneInfo describes a single authoritative DNS zone / registered domain fetched
-// from Cloudflare or Aliyun. Nullable fields remain nil when not available from
+// from an upstream DNS provider. Nullable fields remain nil when not available from
 // the provider (honest missing data — NEVER fabricated).
 type ZoneInfo struct {
 	Provider     ProviderKind
@@ -125,7 +127,7 @@ type ListZonesResult struct {
 	Warnings []string
 }
 
-// Provider defines the common interface implemented by Cloudflare and Aliyun clients.
+// Provider defines the common interface implemented by upstream DNS provider clients.
 type Provider interface {
 	Kind() ProviderKind
 	VerifyCredentials(ctx context.Context) VerifyResult

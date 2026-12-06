@@ -437,7 +437,7 @@ export interface BusinessService {
  * 5. 域名资产（注册域 vs 主机名入口分离）
  * ========================================================================== */
 
-export type DNSProviderKind = 'cloudflare' | 'aliyun'
+export type DNSProviderKind = 'cloudflare' | 'aliyun' | 'tencentcloud' | 'dnspod'
 
 export type DNSRecordType = 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX' | 'SRV' | 'CAA' | 'NS'
 
@@ -811,7 +811,7 @@ export interface AuthLoginResponse {
 }
 
 /* ============================================================================
- * 10. DNS 服务商同步与解析记录管理（Cloudflare / 阿里云 DNS）
+ * 10. DNS 服务商同步与解析记录管理（Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod）
  * ========================================================================== */
 
 export interface DNSRecord {
@@ -848,6 +848,10 @@ export interface TestDNSProvidersRequest {
   cloudflareApiToken?: string
   aliyunAccessKeyId?: string
   aliyunAccessKeySecret?: string
+  tencentCloudSecretId?: string
+  tencentCloudSecretKey?: string
+  dnspodTokenId?: string
+  dnspodToken?: string
 }
 
 export interface DNSProviderTestItem {
@@ -912,6 +916,10 @@ export interface UpsertDNSProviderAccountRequest {
   cloudflareApiToken?: string
   aliyunAccessKeyId?: string
   aliyunAccessKeySecret?: string
+  tencentCloudSecretId?: string
+  tencentCloudSecretKey?: string
+  dnspodTokenId?: string
+  dnspodToken?: string
   actor?: string
 }
 

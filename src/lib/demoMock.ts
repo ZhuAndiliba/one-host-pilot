@@ -7,6 +7,7 @@ import type {
   BusinessService,
   ComposeFileResponse,
   DNSProviderAccountDTO,
+  DNSProviderKind,
   DNSRecord,
   DockerInspectSummary,
   DockerLogsResponse,
@@ -1478,6 +1479,34 @@ function createInitialDemoState(): DemoState {
       createdAt: nowIso(-86400 * 30),
       updatedAt: nowIso(-1800),
     },
+    {
+      id: 'acct-tc-demo',
+      provider: 'tencentcloud',
+      name: '腾讯云 · demo-tc',
+      note: 'API 3.0 CAM 子账号（仅 DNS 权限）',
+      enabled: true,
+      secretsMasked: { tencentCloudSecretId: 'AKID...tc01', tencentCloudSecretKey: '****' },
+      lastTestedAt: nowIso(-1800),
+      lastTestOk: true,
+      lastTestMessage: '腾讯云 DNS 已连通（1 个域名，64ms）',
+      domainCount: 1,
+      createdAt: nowIso(-86400 * 14),
+      updatedAt: nowIso(-1800),
+    },
+    {
+      id: 'acct-dp-demo',
+      provider: 'dnspod',
+      name: 'DNSPod · demo-legacy',
+      note: '旧版 Token 存量老账号',
+      enabled: true,
+      secretsMasked: { dnspodTokenId: '34...78', dnspodToken: '****' },
+      lastTestedAt: nowIso(-1800),
+      lastTestOk: true,
+      lastTestMessage: 'DNSPod Token 已连通（1 个域名，78ms）',
+      domainCount: 1,
+      createdAt: nowIso(-86400 * 90),
+      updatedAt: nowIso(-1800),
+    },
   ]
 
   const domains: RegisteredDomain[] = [
@@ -1516,6 +1545,44 @@ function createInitialDemoState(): DemoState {
       providerZoneId: 'zone-demo-ali-01',
       providerAccountId: 'acct-ali-demo',
       providerAccountName: 'Aliyun · demo-cn',
+      lastSyncedAt: nowIso(-1200),
+      recordCount: 2,
+    },
+    {
+      id: 'dom-tc-demo',
+      domain: 'tc-demo.cn',
+      registrar: '腾讯云 DNS',
+      autoRenew: false,
+      registeredAt: '',
+      expiresAt: '',
+      daysUntilExpiry: 0,
+      nameservers: ['f1g1ns1.dnspod.net', 'f1g1ns2.dnspod.net'],
+      dnssec: false,
+      status: 'active',
+      ownerNote: '腾讯云 API 3.0 托管演示域（注册与到期日缺测不伪造）',
+      provider: 'tencentcloud',
+      providerZoneId: '5001001',
+      providerAccountId: 'acct-tc-demo',
+      providerAccountName: '腾讯云 · demo-tc',
+      lastSyncedAt: nowIso(-1200),
+      recordCount: 2,
+    },
+    {
+      id: 'dom-dp-legacy',
+      domain: 'dp-legacy.cn',
+      registrar: 'DNSPod',
+      autoRenew: false,
+      registeredAt: '',
+      expiresAt: '',
+      daysUntilExpiry: 0,
+      nameservers: ['ns3.dnsv3.com', 'ns4.dnsv3.com'],
+      dnssec: false,
+      status: 'active',
+      ownerNote: '旧版 DNSPod Token 存量域演示',
+      provider: 'dnspod',
+      providerZoneId: '7001002',
+      providerAccountId: 'acct-dp-demo',
+      providerAccountName: 'DNSPod · demo-legacy',
       lastSyncedAt: nowIso(-1200),
       recordCount: 2,
     },
@@ -1611,6 +1678,69 @@ function createInitialDemoState(): DemoState {
         ttl: 600,
         line: 'default',
         status: 'ENABLE',
+        syncedAt: nowIso(-1200),
+      },
+    ],
+    'dom-tc-demo': [
+      {
+        id: 'rec-tc-1',
+        registeredDomainId: 'dom-tc-demo',
+        provider: 'tencentcloud',
+        providerRecordId: 'tc-rec-101',
+        fqdn: 'app.tc-demo.cn',
+        rr: 'app',
+        type: 'A',
+        content: '198.51.100.42',
+        ttl: 600,
+        line: '默认',
+        status: 'active',
+        remark: '腾讯云 API 3.0 业务入口',
+        syncedAt: nowIso(-1200),
+      },
+      {
+        id: 'rec-tc-2',
+        registeredDomainId: 'dom-tc-demo',
+        provider: 'tencentcloud',
+        providerRecordId: 'tc-rec-102',
+        fqdn: '_acme-challenge.tc-demo.cn',
+        rr: '_acme-challenge',
+        type: 'TXT',
+        content: 'demo-acme-validation-tc01',
+        ttl: 600,
+        line: '默认',
+        status: 'active',
+        remark: '证书 TXT 验证示例',
+        syncedAt: nowIso(-1200),
+      },
+    ],
+    'dom-dp-legacy': [
+      {
+        id: 'rec-dp-1',
+        registeredDomainId: 'dom-dp-legacy',
+        provider: 'dnspod',
+        providerRecordId: 'dp-rec-201',
+        fqdn: 'portal.dp-legacy.cn',
+        rr: 'portal',
+        type: 'A',
+        content: '203.0.113.88',
+        ttl: 600,
+        line: '默认',
+        status: 'active',
+        remark: '旧版 DNSPod 业务入口',
+        syncedAt: nowIso(-1200),
+      },
+      {
+        id: 'rec-dp-2',
+        registeredDomainId: 'dom-dp-legacy',
+        provider: 'dnspod',
+        providerRecordId: 'dp-rec-202',
+        fqdn: 'dp-legacy.cn',
+        rr: '@',
+        type: 'TXT',
+        content: 'v=spf1 ~all',
+        ttl: 600,
+        line: '默认',
+        status: 'active',
         syncedAt: nowIso(-1200),
       },
     ],
@@ -1764,7 +1894,7 @@ function createInitialDemoState(): DemoState {
       targetLabel: 'ops-demo.dev',
       action: 'dns_sync',
       result: 'success',
-      detail: '从 Cloudflare · demo-edge 与 Aliyun · demo-cn 同步 2 个注册域与 6 条权威解析记录。',
+      detail: '从 Cloudflare · demo-edge、Aliyun · demo-cn、腾讯云 · demo-tc 与 DNSPod · demo-legacy 同步 4 个注册域与 10 条权威解析记录。',
       viaConfirmation: false,
     },
   ]
@@ -3242,17 +3372,26 @@ export async function handleDemoApiRequest<T>(
       return makeResponse(200, { accounts: state.dnsAccounts }, rawUrl, accept)
     }
     if (method === 'POST') {
-      const provider = body.provider === 'aliyun' ? 'aliyun' : 'cloudflare'
+      const rawProv = String(body.provider || 'cloudflare')
+      const provider: DNSProviderKind =
+        rawProv === 'aliyun' || rawProv === 'tencentcloud' || rawProv === 'dnspod'
+          ? rawProv
+          : 'cloudflare'
+      const secretsMasked: Record<string, string> =
+        provider === 'aliyun'
+          ? { aliyunAccessKeyId: 'LTAI-demo-...new', aliyunAccessKeySecret: '****' }
+          : provider === 'tencentcloud'
+            ? { tencentCloudSecretId: 'AKID-demo-...new', tencentCloudSecretKey: '****' }
+            : provider === 'dnspod'
+              ? { dnspodTokenId: '34...new', dnspodToken: '****' }
+              : { cloudflareApiToken: 'cf-demo-...new' }
       const acct: DNSProviderAccountDTO = {
         id: nextId('acct'),
         provider,
         name: String(body.name || `${provider} · demo`),
         note: typeof body.note === 'string' ? body.note : '',
         enabled: body.enabled !== false,
-        secretsMasked:
-          provider === 'aliyun'
-            ? { aliyunAccessKeyId: 'LTAI-demo-...new' }
-            : { cloudflareApiToken: 'cf-demo-...new' },
+        secretsMasked,
         lastTestedAt: nowIso(),
         lastTestOk: true,
         lastTestMessage: '演示账号已保存',
@@ -3289,11 +3428,26 @@ export async function handleDemoApiRequest<T>(
         updatedAt: nowIso(),
       }
       state.dnsAccounts[idx] = updated
+      for (const dom of state.domains) {
+        if (dom.providerAccountId === updated.id) {
+          dom.providerAccountName = updated.name
+        }
+      }
       return makeResponse(200, { ok: true, account: updated, message: '已更新 DNS 账号。' }, rawUrl, accept)
     }
     if (method === 'DELETE') {
       const removed = state.dnsAccounts[idx]!
       state.dnsAccounts = state.dnsAccounts.filter((a) => a.id !== id)
+      for (const dom of state.domains) {
+        if (dom.providerAccountId === id) {
+          dom.provider = ''
+          dom.providerZoneId = ''
+          dom.providerAccountId = ''
+          dom.providerAccountName = ''
+          dom.recordCount = 0
+          state.dnsRecordsByDomain[dom.id] = []
+        }
+      }
       const auditLog = recordAudit({
         actor: String(body.actor || DEMO_ACTOR),
         targetType: 'domain',
@@ -3311,19 +3465,20 @@ export async function handleDemoApiRequest<T>(
   if (dnsAcctTestMatch && method === 'POST') {
     const id = decodeURIComponent(dnsAcctTestMatch[1]!)
     const acct = state.dnsAccounts.find((a) => a.id === id)
+    const prov = acct?.provider ?? 'cloudflare'
     return makeResponse(
       200,
       {
         ok: true,
         results: [
           {
-            provider: acct?.provider ?? 'cloudflare',
+            provider: prov,
             accountId: id,
             accountName: acct?.name ?? id,
             configured: true,
             ok: true,
             zoneCount: acct?.domainCount ?? 1,
-            domainApiOk: true,
+            ...(prov === 'aliyun' ? { domainApiOk: true } : {}),
             latencyMs: 92,
             message: '演示模式 DNS 服务商连通校验成功。',
           },
@@ -3335,6 +3490,42 @@ export async function handleDemoApiRequest<T>(
   }
 
   if (pathname === '/api/v1/domains/providers/test' && method === 'POST') {
+    const rawProv = typeof body.provider === 'string' ? body.provider.trim() : ''
+    const isDraftProvider =
+      rawProv === 'cloudflare' ||
+      rawProv === 'aliyun' ||
+      rawProv === 'tencentcloud' ||
+      rawProv === 'dnspod'
+    const hasInlineDraft = Boolean(
+      body.cloudflareApiToken ||
+        body.aliyunAccessKeyId ||
+        body.aliyunAccessKeySecret ||
+        body.tencentCloudSecretId ||
+        body.tencentCloudSecretKey ||
+        body.dnspodTokenId ||
+        body.dnspodToken,
+    )
+    if (isDraftProvider && hasInlineDraft) {
+      return makeResponse(
+        200,
+        {
+          ok: true,
+          results: [
+            {
+              provider: rawProv,
+              configured: true,
+              ok: true,
+              zoneCount: 1,
+              ...(rawProv === 'aliyun' ? { domainApiOk: true } : {}),
+              latencyMs: 76,
+              message: '演示模式草稿凭据连通校验成功。',
+            },
+          ],
+        },
+        rawUrl,
+        accept,
+      )
+    }
     return makeResponse(
       200,
       {
@@ -3346,7 +3537,7 @@ export async function handleDemoApiRequest<T>(
           configured: true,
           ok: true,
           zoneCount: a.domainCount,
-          domainApiOk: true,
+          ...(a.provider === 'aliyun' ? { domainApiOk: true } : {}),
           latencyMs: 88,
           message: '演示模式连通正常',
         })),
@@ -3360,6 +3551,9 @@ export async function handleDemoApiRequest<T>(
     const now = nowIso()
     for (const d of state.domains) d.lastSyncedAt = now
     const totalRecs = Object.values(state.dnsRecordsByDomain).reduce((s, r) => s + r.length, 0)
+    const providersSynced = Array.from(
+      new Set(state.dnsAccounts.filter((a) => a.enabled).map((a) => a.provider)),
+    )
     const auditLog = recordAudit({
       actor: String(body.actor || DEMO_ACTOR),
       targetType: 'domain',
@@ -3373,8 +3567,8 @@ export async function handleDemoApiRequest<T>(
       200,
       {
         ok: true,
-        providersSynced: ['cloudflare', 'aliyun'],
-        accountsSynced: state.dnsAccounts.length,
+        providersSynced,
+        accountsSynced: state.dnsAccounts.filter((a) => a.enabled).length,
         domainsSynced: state.domains.length,
         recordsSynced: totalRecs,
         endpointsUpdated: state.endpoints.length,
@@ -3384,6 +3578,22 @@ export async function handleDemoApiRequest<T>(
       rawUrl,
       accept,
     )
+  }
+
+  const normalizeDemoDnsLine = (
+    provider: DNSProviderKind | '' | undefined,
+    rawLine: unknown,
+    fallback?: string,
+  ): string | undefined => {
+    const trimmed = typeof rawLine === 'string' ? rawLine.trim() : ''
+    const isDnspodFamily = provider === 'tencentcloud' || provider === 'dnspod'
+    if (trimmed) {
+      return isDnspodFamily && trimmed.toLowerCase() === 'default' ? '默认' : trimmed
+    }
+    if (fallback !== undefined) return fallback
+    if (isDnspodFamily) return '默认'
+    if (provider === 'aliyun') return 'default'
+    return undefined
   }
 
   const domainRecordsMatch = pathname.match(/^\/api\/v1\/domains\/([^/]+)\/records$/)
@@ -3419,9 +3629,10 @@ export async function handleDemoApiRequest<T>(
         rr,
         type: String(body.type || 'A'),
         content: String(body.content || '203.0.113.10'),
-        ttl: Number(body.ttl || 300),
-        proxied: typeof body.proxied === 'boolean' ? body.proxied : false,
+        ttl: Number(body.ttl || (dom.provider === 'cloudflare' ? 1 : 600)),
+        proxied: dom.provider === 'cloudflare' ? Boolean(body.proxied) : undefined,
         priority: typeof body.priority === 'number' ? body.priority : null,
+        line: normalizeDemoDnsLine(dom.provider, body.line),
         status: 'active',
         remark: typeof body.remark === 'string' ? body.remark : undefined,
         syncedAt: nowIso(),
@@ -3460,6 +3671,7 @@ export async function handleDemoApiRequest<T>(
         content: typeof body.content === 'string' ? body.content : prev.content,
         ttl: typeof body.ttl === 'number' ? body.ttl : prev.ttl,
         proxied: typeof body.proxied === 'boolean' ? body.proxied : prev.proxied,
+        line: normalizeDemoDnsLine(dom.provider, body.line, prev.line),
         remark: typeof body.remark === 'string' ? body.remark : prev.remark,
         syncedAt: nowIso(),
       }

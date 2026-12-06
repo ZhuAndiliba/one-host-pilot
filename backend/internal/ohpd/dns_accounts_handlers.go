@@ -165,10 +165,30 @@ func (s *Server) decryptDNSAccountCreds(rec *DNSProviderAccountRecord) (dnsProvi
 	if err != nil {
 		return dnsProviderCreds{}, fmt.Errorf("decrypt aliyunAccessKeySecret: %w", err)
 	}
+	tcSID, err := decryptField("tencentCloudSecretId")
+	if err != nil {
+		return dnsProviderCreds{}, fmt.Errorf("decrypt tencentCloudSecretId: %w", err)
+	}
+	tcSKey, err := decryptField("tencentCloudSecretKey")
+	if err != nil {
+		return dnsProviderCreds{}, fmt.Errorf("decrypt tencentCloudSecretKey: %w", err)
+	}
+	dpID, err := decryptField("dnspodTokenId")
+	if err != nil {
+		return dnsProviderCreds{}, fmt.Errorf("decrypt dnspodTokenId: %w", err)
+	}
+	dpTok, err := decryptField("dnspodToken")
+	if err != nil {
+		return dnsProviderCreds{}, fmt.Errorf("decrypt dnspodToken: %w", err)
+	}
 	return dnsProviderCreds{
 		CloudflareAPIToken:    strings.TrimSpace(cfTok),
 		AliyunAccessKeyID:     strings.TrimSpace(aliAK),
 		AliyunAccessKeySecret: strings.TrimSpace(aliSK),
+		TencentCloudSecretID:  strings.TrimSpace(tcSID),
+		TencentCloudSecretKey: strings.TrimSpace(tcSKey),
+		DNSPodTokenID:         strings.TrimSpace(dpID),
+		DNSPodToken:           strings.TrimSpace(dpTok),
 	}, nil
 }
 
@@ -216,8 +236,8 @@ func (s *Server) handleCreateDNSProviderAccount(w http.ResponseWriter, r *http.R
 	}
 
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
-	if provider != string(dnsprovider.ProviderCloudflare) && provider != string(dnsprovider.ProviderAliyun) {
-		writeError(w, http.StatusBadRequest, "provider must be cloudflare or aliyun")
+	if !isSupportedDNSProvider(provider) {
+		writeError(w, http.StatusBadRequest, "provider must be cloudflare, aliyun, tencentcloud, or dnspod")
 		return
 	}
 	name := strings.TrimSpace(req.Name)
@@ -279,6 +299,50 @@ func (s *Server) handleCreateDNSProviderAccount(w http.ResponseWriter, r *http.R
 		encMap["aliyunAccessKeySecret"] = encSK
 		maskedMap["aliyunAccessKeyId"] = btpanel.MaskAPIKey(ak)
 		maskedMap["aliyunAccessKeySecret"] = btpanel.MaskAPIKey(sk)
+
+	case string(dnsprovider.ProviderTencentCloud):
+		sid := strings.TrimSpace(req.TencentCloudSecretID)
+		skey := strings.TrimSpace(req.TencentCloudSecretKey)
+		if sid == "" || skey == "" {
+			writeError(w, http.StatusBadRequest, "请填写腾讯云 SecretId 与 SecretKey")
+			return
+		}
+		encSID, err := btpanel.EncryptAPIKey(key, sid)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "加密腾讯云 SecretId 失败")
+			return
+		}
+		encSKey, err := btpanel.EncryptAPIKey(key, skey)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "加密腾讯云 SecretKey 失败")
+			return
+		}
+		encMap["tencentCloudSecretId"] = encSID
+		encMap["tencentCloudSecretKey"] = encSKey
+		maskedMap["tencentCloudSecretId"] = btpanel.MaskAPIKey(sid)
+		maskedMap["tencentCloudSecretKey"] = btpanel.MaskAPIKey(skey)
+
+	case string(dnsprovider.ProviderDNSPod):
+		tid := strings.TrimSpace(req.DNSPodTokenID)
+		tok := strings.TrimSpace(req.DNSPodToken)
+		if tid == "" || tok == "" {
+			writeError(w, http.StatusBadRequest, "请填写 DNSPod Token ID 与 Token")
+			return
+		}
+		encTID, err := btpanel.EncryptAPIKey(key, tid)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "加密 DNSPod Token ID 失败")
+			return
+		}
+		encTok, err := btpanel.EncryptAPIKey(key, tok)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "加密 DNSPod Token 失败")
+			return
+		}
+		encMap["dnspodTokenId"] = encTID
+		encMap["dnspodToken"] = encTok
+		maskedMap["dnspodTokenId"] = btpanel.MaskAPIKey(tid)
+		maskedMap["dnspodToken"] = btpanel.MaskAPIKey(tok)
 	}
 
 	enabled := true
@@ -307,10 +371,15 @@ func (s *Server) handleCreateDNSProviderAccount(w http.ResponseWriter, r *http.R
 
 	dto := saved.ToDTO(0)
 	var maskedPreview string
-	if provider == string(dnsprovider.ProviderCloudflare) {
+	switch provider {
+	case string(dnsprovider.ProviderCloudflare):
 		maskedPreview = dto.SecretsMasked["cloudflareApiToken"]
-	} else {
+	case string(dnsprovider.ProviderAliyun):
 		maskedPreview = dto.SecretsMasked["aliyunAccessKeyId"]
+	case string(dnsprovider.ProviderTencentCloud):
+		maskedPreview = dto.SecretsMasked["tencentCloudSecretId"]
+	case string(dnsprovider.ProviderDNSPod):
+		maskedPreview = dto.SecretsMasked["dnspodTokenId"]
 	}
 	auditEntry, _ := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		ID:              NewID("aud"),
@@ -432,6 +501,36 @@ func (s *Server) handleUpdateDNSProviderAccount(w http.ResponseWriter, r *http.R
 				return
 			}
 			rotated = append(rotated, "aliyunAccessKeySecret")
+		}
+	case string(dnsprovider.ProviderTencentCloud):
+		if sid := strings.TrimSpace(req.TencentCloudSecretID); sid != "" {
+			if err := encryptInto("tencentCloudSecretId", sid); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			rotated = append(rotated, "tencentCloudSecretId")
+		}
+		if skey := strings.TrimSpace(req.TencentCloudSecretKey); skey != "" {
+			if err := encryptInto("tencentCloudSecretKey", skey); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			rotated = append(rotated, "tencentCloudSecretKey")
+		}
+	case string(dnsprovider.ProviderDNSPod):
+		if tid := strings.TrimSpace(req.DNSPodTokenID); tid != "" {
+			if err := encryptInto("dnspodTokenId", tid); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			rotated = append(rotated, "dnspodTokenId")
+		}
+		if tok := strings.TrimSpace(req.DNSPodToken); tok != "" {
+			if err := encryptInto("dnspodToken", tok); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			rotated = append(rotated, "dnspodToken")
 		}
 	}
 
@@ -630,6 +729,22 @@ func (s *Server) testSavedDNSAccount(ctx context.Context, acct *DNSProviderAccou
 	}
 	if v := strings.TrimSpace(overrides.AliyunAccessKeySecret); v != "" {
 		creds.AliyunAccessKeySecret = v
+		hasOverride = true
+	}
+	if v := strings.TrimSpace(overrides.TencentCloudSecretID); v != "" {
+		creds.TencentCloudSecretID = v
+		hasOverride = true
+	}
+	if v := strings.TrimSpace(overrides.TencentCloudSecretKey); v != "" {
+		creds.TencentCloudSecretKey = v
+		hasOverride = true
+	}
+	if v := strings.TrimSpace(overrides.DNSPodTokenID); v != "" {
+		creds.DNSPodTokenID = v
+		hasOverride = true
+	}
+	if v := strings.TrimSpace(overrides.DNSPodToken); v != "" {
+		creds.DNSPodToken = v
 		hasOverride = true
 	}
 

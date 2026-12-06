@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { ApiError, ohpApi } from '@/lib/api'
+import { getDnsProviderLabel } from '@/components/domains/domainFormat'
 import type {
   BtTestConnectionRequest,
   UpsertBtBindingRequest,
@@ -1889,7 +1890,7 @@ async function savePluginSettings(
 }
 
 /* ============================================================================
- * 域名商（Cloudflare / 阿里云）同步、权威 DNS 解析记录 CRUD 与单点探活
+ * 域名商（Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod）同步、权威 DNS 解析记录 CRUD 与单点探活
  * ========================================================================== */
 
 function buildRecordFqdn(rr: string, rootDomain: string): string {
@@ -1905,9 +1906,7 @@ function buildRecordFqdn(rr: string, rootDomain: string): string {
 }
 
 function formatProviderName(provider?: DNSProviderKind | string): string {
-  if (provider === 'cloudflare') return 'Cloudflare'
-  if (provider === 'aliyun') return '阿里云'
-  return provider || '域名商'
+  return getDnsProviderLabel(provider) || provider || '域名商'
 }
 
 async function createDnsAccount(
@@ -2113,7 +2112,12 @@ function requestCreateDnsRecord(
   if (input.priority !== undefined && input.priority !== null) {
     extraParts.push(`优先级=${input.priority}`)
   }
-  if (domain.provider === 'aliyun' && input.line?.trim()) {
+  if (
+    (domain.provider === 'aliyun' ||
+      domain.provider === 'tencentcloud' ||
+      domain.provider === 'dnspod') &&
+    input.line?.trim()
+  ) {
     extraParts.push(`线路=${input.line.trim()}`)
   }
 

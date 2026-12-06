@@ -1093,7 +1093,7 @@ type AuthLoginResponse struct {
 }
 
 // ============================================================================
-// 9. DNS Provider & Domain Record Management DTOs (Cloudflare / Aliyun)
+// 9. DNS Provider & Domain Record Management DTOs (Cloudflare / Aliyun / TencentCloud / DNSPod)
 // ============================================================================
 
 type DNSRecord struct {
@@ -1130,6 +1130,10 @@ type TestDNSProvidersRequest struct {
 	CloudflareAPIToken    string `json:"cloudflareApiToken,omitempty"`
 	AliyunAccessKeyID     string `json:"aliyunAccessKeyId,omitempty"`
 	AliyunAccessKeySecret string `json:"aliyunAccessKeySecret,omitempty"`
+	TencentCloudSecretID  string `json:"tencentCloudSecretId,omitempty"`
+	TencentCloudSecretKey string `json:"tencentCloudSecretKey,omitempty"`
+	DNSPodTokenID         string `json:"dnspodTokenId,omitempty"`
+	DNSPodToken           string `json:"dnspodToken,omitempty"`
 }
 
 type DNSProviderTestItem struct {
@@ -1167,7 +1171,8 @@ type SyncDomainsResponse struct {
 	AuditLog         *AuditLogEntry `json:"auditLog,omitempty"`
 }
 
-// DNSProviderAccountDTO describes a named Cloudflare or Aliyun provider account.
+// DNSProviderAccountDTO describes a named DNS provider account
+// (Cloudflare, Aliyun, TencentCloud API 3.0, or legacy DNSPod Token).
 // Security invariant: NEVER include raw plaintext secret values.
 type DNSProviderAccountDTO struct {
 	ID              string            `json:"id"`
@@ -1196,6 +1201,10 @@ type UpsertDNSProviderAccountRequest struct {
 	CloudflareAPIToken    string `json:"cloudflareApiToken,omitempty"`
 	AliyunAccessKeyID     string `json:"aliyunAccessKeyId,omitempty"`
 	AliyunAccessKeySecret string `json:"aliyunAccessKeySecret,omitempty"`
+	TencentCloudSecretID  string `json:"tencentCloudSecretId,omitempty"`
+	TencentCloudSecretKey string `json:"tencentCloudSecretKey,omitempty"`
+	DNSPodTokenID         string `json:"dnspodTokenId,omitempty"`
+	DNSPodToken           string `json:"dnspodToken,omitempty"`
 	Actor                 string `json:"actor,omitempty"`
 }
 
