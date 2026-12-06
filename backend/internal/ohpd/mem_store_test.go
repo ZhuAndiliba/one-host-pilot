@@ -1365,7 +1365,12 @@ func (m *MemStore) UpsertSyncedDomain(_ context.Context, in SyncedDomainUpsert, 
 		existing.ProviderAccountName = ""
 	}
 	isGenericRegistrar := func(r string) bool {
-		return r == "" || r == "Cloudflare DNS" || r == "阿里云 DNS" || strings.HasPrefix(r, "待接入（")
+		return r == "" ||
+			r == "Cloudflare DNS" ||
+			r == "阿里云 DNS" ||
+			r == "腾讯云 DNS" ||
+			r == "DNSPod" ||
+			strings.HasPrefix(r, "待接入（")
 	}
 	if in.Registrar != "" {
 		if !isGenericRegistrar(in.Registrar) || isGenericRegistrar(existing.Registrar) {

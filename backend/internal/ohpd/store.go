@@ -147,8 +147,9 @@ type SyncedDomainUpsert struct {
 	SyncedAt            time.Time
 }
 
-// DNSProviderAccountRecord represents a named Cloudflare or Aliyun provider account
-// stored in dns_provider_accounts.
+// DNSProviderAccountRecord represents a named DNS provider account
+// (Cloudflare, Aliyun, Tencent Cloud API 3.0, or legacy DNSPod) stored in
+// dns_provider_accounts.
 // Security invariant: NEVER serialize DNSProviderAccountRecord directly to HTTP;
 // always convert via ToDTO() so only SecretsMasked is returned.
 type DNSProviderAccountRecord struct {

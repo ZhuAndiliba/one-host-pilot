@@ -26,6 +26,22 @@ type dnsProviderCreds struct {
 	CloudflareAPIToken    string
 	AliyunAccessKeyID     string
 	AliyunAccessKeySecret string
+	TencentCloudSecretID  string
+	TencentCloudSecretKey string
+	DNSPodTokenID         string
+	DNSPodToken           string
+}
+
+func isSupportedDNSProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case string(dnsprovider.ProviderCloudflare),
+		string(dnsprovider.ProviderAliyun),
+		string(dnsprovider.ProviderTencentCloud),
+		string(dnsprovider.ProviderDNSPod):
+		return true
+	default:
+		return false
+	}
 }
 
 // DNSProviderFactory constructs an upstream Cloudflare or Aliyun provider client.
@@ -142,9 +158,29 @@ func isProviderAuthoritativeForNS(provider string, liveNS []string, zoneNS []str
 			if strings.HasSuffix(norm, ".ns.cloudflare.com") {
 				return true
 			}
+		case string(dnsprovider.ProviderTencentCloud), string(dnsprovider.ProviderDNSPod):
+			if isDNSPodNameserver(norm) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func isDNSPodNameserver(norm string) bool {
+	return strings.HasSuffix(norm, ".dnspod.net") ||
+		strings.HasSuffix(norm, ".dnspod.com") ||
+		strings.HasSuffix(norm, ".dnsv1.com") ||
+		strings.HasSuffix(norm, ".dnsv2.com") ||
+		strings.HasSuffix(norm, ".dnsv3.com") ||
+		strings.HasSuffix(norm, ".dnsv4.com") ||
+		strings.HasSuffix(norm, ".dnsv5.com") ||
+		strings.HasSuffix(norm, ".tdnsv1.com") ||
+		strings.HasSuffix(norm, ".tdnsv2.com") ||
+		strings.HasSuffix(norm, ".tdnsv3.com") ||
+		strings.HasSuffix(norm, ".tdnsv4.com") ||
+		strings.HasSuffix(norm, ".tdnsv5.com") ||
+		strings.HasSuffix(norm, ".tencentyun.com")
 }
 
 var sharedProbeTransport = &http.Transport{
@@ -167,6 +203,10 @@ func defaultDNSProviderFactory(kind dnsprovider.ProviderKind, creds dnsProviderC
 		return dnsprovider.NewCloudflareClient(creds.CloudflareAPIToken)
 	case dnsprovider.ProviderAliyun:
 		return dnsprovider.NewAliyunClient(creds.AliyunAccessKeyID, creds.AliyunAccessKeySecret)
+	case dnsprovider.ProviderTencentCloud:
+		return dnsprovider.NewTencentCloudClient(creds.TencentCloudSecretID, creds.TencentCloudSecretKey)
+	case dnsprovider.ProviderDNSPod:
+		return dnsprovider.NewDNSPodClient(creds.DNSPodTokenID, creds.DNSPodToken)
 	default:
 		return nil, fmt.Errorf("unsupported DNS provider %q", kind)
 	}
@@ -299,15 +339,21 @@ func requestedProviderKinds(raw string) []dnsprovider.ProviderKind {
 		return []dnsprovider.ProviderKind{dnsprovider.ProviderCloudflare}
 	case "aliyun":
 		return []dnsprovider.ProviderKind{dnsprovider.ProviderAliyun}
+	case "tencentcloud":
+		return []dnsprovider.ProviderKind{dnsprovider.ProviderTencentCloud}
+	case "dnspod":
+		return []dnsprovider.ProviderKind{dnsprovider.ProviderDNSPod}
 	default:
-		return []dnsprovider.ProviderKind{dnsprovider.ProviderCloudflare, dnsprovider.ProviderAliyun}
+		return []dnsprovider.ProviderKind{
+			dnsprovider.ProviderCloudflare,
+			dnsprovider.ProviderAliyun,
+			dnsprovider.ProviderTencentCloud,
+			dnsprovider.ProviderDNSPod,
+		}
 	}
 }
 
 func computeSyncedDomainStatus(z dnsprovider.ZoneInfo, now time.Time) string {
-	if strings.EqualFold(z.Status, "redemption") {
-		return "redemption"
-	}
 	if z.ExpiresAt != nil {
 		daysLeft := int(math.Floor(z.ExpiresAt.Sub(now).Hours() / 24.0))
 		if daysLeft <= 30 {
@@ -318,10 +364,14 @@ func computeSyncedDomainStatus(z dnsprovider.ZoneInfo, now time.Time) string {
 		}
 		return "active"
 	}
-	if strings.TrimSpace(z.Status) != "" {
-		return strings.TrimSpace(z.Status)
+	switch strings.ToLower(strings.TrimSpace(z.Status)) {
+	case "expiring", "expiring_soon", "redemption":
+		return "expiring_soon"
+	case "manual_renew":
+		return "manual_renew"
+	default:
+		return "active"
 	}
-	return "active"
 }
 
 func toProtocolDNSRecord(domainID string, r dnsprovider.DNSRecord, syncedAt time.Time) protocol.DNSRecord {
@@ -351,7 +401,20 @@ func scrubCredsFromError(err error, creds dnsProviderCreds) string {
 		return ""
 	}
 	s := err.Error()
-	for _, secret := range []string{creds.CloudflareAPIToken, creds.AliyunAccessKeySecret} {
+	dpLoginToken := ""
+	if creds.DNSPodTokenID != "" && creds.DNSPodToken != "" {
+		dpLoginToken = creds.DNSPodTokenID + "," + creds.DNSPodToken
+	}
+	for _, secret := range []string{
+		creds.CloudflareAPIToken,
+		creds.AliyunAccessKeySecret,
+		creds.AliyunAccessKeyID,
+		creds.TencentCloudSecretKey,
+		creds.TencentCloudSecretID,
+		dpLoginToken,
+		creds.DNSPodToken,
+		creds.DNSPodTokenID,
+	} {
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "[REDACTED]")
 		}
@@ -399,11 +462,17 @@ func (s *Server) handleTestDNSProviders(w http.ResponseWriter, r *http.Request) 
 	// 2. Inline draft credentials provided -> test draft directly (used before saving a new account).
 	hasInlineCF := strings.TrimSpace(req.CloudflareAPIToken) != ""
 	hasInlineAli := strings.TrimSpace(req.AliyunAccessKeyID) != "" || strings.TrimSpace(req.AliyunAccessKeySecret) != ""
-	if hasInlineCF || hasInlineAli {
+	hasInlineTC := strings.TrimSpace(req.TencentCloudSecretID) != "" || strings.TrimSpace(req.TencentCloudSecretKey) != ""
+	hasInlineDP := strings.TrimSpace(req.DNSPodTokenID) != "" || strings.TrimSpace(req.DNSPodToken) != ""
+	if hasInlineCF || hasInlineAli || hasInlineTC || hasInlineDP {
 		creds := dnsProviderCreds{
 			CloudflareAPIToken:    strings.TrimSpace(req.CloudflareAPIToken),
 			AliyunAccessKeyID:     strings.TrimSpace(req.AliyunAccessKeyID),
 			AliyunAccessKeySecret: strings.TrimSpace(req.AliyunAccessKeySecret),
+			TencentCloudSecretID:  strings.TrimSpace(req.TencentCloudSecretID),
+			TencentCloudSecretKey: strings.TrimSpace(req.TencentCloudSecretKey),
+			DNSPodTokenID:         strings.TrimSpace(req.DNSPodTokenID),
+			DNSPodToken:           strings.TrimSpace(req.DNSPodToken),
 		}
 		kinds := requestedProviderKinds(req.Provider)
 		if strings.TrimSpace(req.Provider) == "" {
@@ -413,6 +482,12 @@ func (s *Server) handleTestDNSProviders(w http.ResponseWriter, r *http.Request) 
 			}
 			if hasInlineAli {
 				kinds = append(kinds, dnsprovider.ProviderAliyun)
+			}
+			if hasInlineTC {
+				kinds = append(kinds, dnsprovider.ProviderTencentCloud)
+			}
+			if hasInlineDP {
+				kinds = append(kinds, dnsprovider.ProviderDNSPod)
 			}
 		}
 		results := make([]protocol.DNSProviderTestItem, 0, len(kinds))
@@ -597,7 +672,7 @@ func (s *Server) handleSyncDomains(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(targetAccounts) == 0 {
-		writeError(w, http.StatusBadRequest, "尚未配置已启用的 Cloudflare 或阿里云账号，请先在「配置域名商」中添加账号")
+		writeError(w, http.StatusBadRequest, "尚未配置已启用的域名商账号，请先在「配置域名商」中添加账号")
 		return
 	}
 
@@ -921,8 +996,8 @@ func validateUpsertDNSRecordRequest(req *protocol.UpsertDNSRecordRequest, provid
 func (s *Server) resolveDomainProviderClient(ctx context.Context, dom *protocol.RegisteredDomain) (dnsprovider.Provider, dnsProviderCreds, int, string) {
 	_ = s.ensureLegacyDNSAccountsMigrated(ctx)
 
-	if dom.Provider != string(dnsprovider.ProviderCloudflare) && dom.Provider != string(dnsprovider.ProviderAliyun) {
-		return nil, dnsProviderCreds{}, http.StatusBadRequest, "该域名尚未关联 Cloudflare 或阿里云托管区域，请先点击「同步域名商」"
+	if !isSupportedDNSProvider(dom.Provider) {
+		return nil, dnsProviderCreds{}, http.StatusBadRequest, "该域名尚未关联已支持的域名商托管区域，请先点击「同步域名商」"
 	}
 	if strings.TrimSpace(dom.ProviderZoneID) == "" {
 		return nil, dnsProviderCreds{}, http.StatusBadRequest, "该域名缺少服务商 Zone ID，请先点击「同步域名商」"

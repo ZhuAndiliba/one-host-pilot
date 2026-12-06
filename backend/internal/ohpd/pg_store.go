@@ -2653,8 +2653,10 @@ func (s *PGStore) UpsertSyncedDomain(ctx context.Context, in SyncedDomainUpsert,
 	if in.DNSSEC != nil {
 		dnssecInsert = *in.DNSSEC
 	}
-	status := strings.TrimSpace(in.Status)
-	if status == "" {
+	status := strings.ToLower(strings.TrimSpace(in.Status))
+	switch status {
+	case "active", "expiring_soon", "manual_renew":
+	default:
 		status = "active"
 	}
 
@@ -2703,8 +2705,8 @@ func (s *PGStore) UpsertSyncedDomain(ctx context.Context, in SyncedDomainUpsert,
 				ELSE registered_domains.provider_account_name
 			END,
 			registrar = CASE
-				WHEN EXCLUDED.registrar IN ('', 'Cloudflare DNS', '阿里云 DNS')
-				     AND registered_domains.registrar NOT IN ('', 'Cloudflare DNS', '阿里云 DNS')
+				WHEN EXCLUDED.registrar IN ('', 'Cloudflare DNS', '阿里云 DNS', '腾讯云 DNS', 'DNSPod')
+				     AND registered_domains.registrar NOT IN ('', 'Cloudflare DNS', '阿里云 DNS', '腾讯云 DNS', 'DNSPod')
 				     AND registered_domains.registrar NOT LIKE '待接入（%'
 					THEN registered_domains.registrar
 				WHEN EXCLUDED.registrar <> '' THEN EXCLUDED.registrar

@@ -6,7 +6,7 @@ export default definePlugin({
   name: '域名资产',
   shortDesc: '域名到期、权威 DNS 解析与站点探活',
   longDesc:
-    '集中管理多账号 Cloudflare 与阿里云 DNS 域名资产，提供域名到期提醒、权威解析记录增删改查、解析一致性核验与 HTTPS 站点单点探活。',
+    '集中管理多账号 Cloudflare、阿里云、腾讯云 DNS 与 DNSPod 域名资产，提供域名到期提醒、权威解析记录增删改查、解析一致性核验与 HTTPS 站点单点探活。',
   category: 'edge',
   categoryLabel: '网络',
   scope: 'global',
@@ -19,8 +19,8 @@ export default definePlugin({
   icon: Globe,
   iconTileClass:
     'border-[var(--ds-amber-400)] bg-[var(--ds-amber-100)] text-[var(--ds-amber-900)]',
-  tags: ['DNS', 'Cloudflare', '阿里云', '域名', 'TLS'],
-  prerequisites: ['可选配置 Cloudflare API Token 或阿里云 AccessKey 以同步权威 DNS 记录'],
+  tags: ['DNS', 'Cloudflare', '阿里云', '腾讯云', 'DNSPod', '域名', 'TLS'],
+  prerequisites: ['可选配置 Cloudflare、阿里云、腾讯云 API 3.0 或 DNSPod Token 凭据以同步权威 DNS 记录'],
   contributes: {
     navItems: ['域名资产'],
   },

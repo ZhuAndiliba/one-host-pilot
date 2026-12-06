@@ -25,6 +25,7 @@ import {
   formatObservedTime,
   formatTlsDaysLeft,
   getDnsProviderBadgeClass,
+  getDnsProviderShortLabel,
   getDomainDnsStatus,
   getEndpointAlertReason,
   getEndpointDnsStatusMeta,
@@ -473,7 +474,8 @@ async function handleSyncProviders() {
   syncNeedsConfigHint.value = null
   const res = await opsStore.syncDomainsFromProviders()
   if (!res.ok && res.needsConfig) {
-    syncNeedsConfigHint.value = res.error ?? '尚未配置域名商凭据，请先配置 Cloudflare 或阿里云。'
+    syncNeedsConfigHint.value =
+      res.error ?? '尚未配置域名商凭据，请先配置 Cloudflare、阿里云或腾讯云 / DNSPod。'
   }
 }
 
@@ -673,7 +675,7 @@ function formatNsCompact(nameservers: string[]): string {
                     { value: 'all', label: `全部账号 (${dnsAccounts.length})` },
                     ...dnsAccounts.map((acct) => ({
                       value: acct.id,
-                      label: `${acct.name} (${acct.provider === 'cloudflare' ? 'CF' : '阿里云'})`,
+                      label: `${acct.name} (${getDnsProviderShortLabel(acct.provider) || acct.provider})`,
                     })),
                   ]"
                   aria-label="按域名商账号筛选"
@@ -696,7 +698,9 @@ function formatNsCompact(nameservers: string[]): string {
             <InkCard v-if="allDomains.length === 0" seed="domains-empty-live" density="crisp" padding="md">
               <div class="flex flex-col items-center justify-center gap-2.5 py-8 text-center">
                 <p class="text-sm font-semibold text-ink">暂无域名记录</p>
-                <p class="text-xs text-ink-muted">配置 Cloudflare / 阿里云凭据后一键同步域名与解析。</p>
+                <p class="text-xs text-ink-muted">
+                  配置 Cloudflare / 阿里云 / 腾讯云 / DNSPod 凭据后一键同步域名与解析。
+                </p>
                 <div class="flex items-center gap-2">
                   <Button size="xs" variant="default" @click="handleOpenProviderConfig">
                     <Settings2 class="h-3 w-3" />

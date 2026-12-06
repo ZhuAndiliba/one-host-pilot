@@ -40,6 +40,7 @@ import {
   hasKnownDomainExpiry,
   isAliyunRegistrar,
   isDomainExpiringSoon,
+  isManagedDnsProvider,
   PENDING_REGISTRAR_HINT,
 } from './domainFormat'
 
@@ -85,9 +86,7 @@ const dnsStatus = computed(() => getDomainDnsStatus(props.domain))
 const hasExpiry = computed(() => hasKnownDomainExpiry(props.domain))
 const isExpiringUrgent = computed(() => isDomainExpiringSoon(props.domain))
 const providerLabel = computed(() => getDnsProviderLabel(props.domain.provider))
-const hasProvider = computed(
-  () => props.domain.provider === 'cloudflare' || props.domain.provider === 'aliyun',
-)
+const hasProvider = computed(() => isManagedDnsProvider(props.domain.provider))
 const displayRegistrar = computed(() => cleanRegistrarDisplay(props.domain.registrar))
 const displayOwnerNote = computed(() => cleanOwnerNote(props.domain.ownerNote))
 
@@ -99,13 +98,14 @@ const externalDnsNotice = computed(() => {
     }
     return `当前权威 NS 指向 ${vendor.label}，尚未接入该 DNS 服务商`
   }
-  return '尚未接入 DNS 服务商，请先配置 Cloudflare 或阿里云凭据'
+  return '尚未接入 DNS 服务商，请先配置 Cloudflare、阿里云或腾讯云 / DNSPod 凭据'
 })
 
 const configButtonLabel = computed(() => {
   const vendor = dnsStatus.value.vendor
   if (vendor?.key === 'cloudflare') return '配置 Cloudflare'
   if (vendor?.key === 'aliyun') return '配置阿里云'
+  if (vendor?.key === 'dnspod') return '配置腾讯云 / DNSPod'
   return '配置域名商'
 })
 
@@ -154,6 +154,11 @@ const formError = ref<string | null>(null)
 
 const isCloudflare = computed(() => props.domain.provider === 'cloudflare')
 const isAliyun = computed(() => props.domain.provider === 'aliyun')
+const isDNSPodFamily = computed(
+  () => props.domain.provider === 'tencentcloud' || props.domain.provider === 'dnspod',
+)
+const supportsLine = computed(() => isAliyun.value || isDNSPodFamily.value)
+const defaultLine = computed(() => (isAliyun.value ? 'default' : '默认'))
 const supportsProxy = computed(
   () => isCloudflare.value && (formType.value === 'A' || formType.value === 'AAAA' || formType.value === 'CNAME'),
 )
@@ -185,7 +190,7 @@ function openCreateForm() {
   formTtl.value = isCloudflare.value ? 1 : 600
   formProxied.value = false
   formPriority.value = ''
-  formLine.value = 'default'
+  formLine.value = defaultLine.value
   formRemark.value = ''
   formError.value = null
 }
@@ -200,7 +205,7 @@ function openEditForm(rec: DNSRecord) {
   formTtl.value = rec.ttl || (isCloudflare.value ? 1 : 600)
   formProxied.value = Boolean(rec.proxied)
   formPriority.value = rec.priority !== null && rec.priority !== undefined ? String(rec.priority) : ''
-  formLine.value = rec.line || 'default'
+  formLine.value = rec.line || defaultLine.value
   formRemark.value = rec.remark || ''
   formError.value = null
 }
@@ -241,7 +246,7 @@ function submitRecordForm() {
     ttl: Math.round(ttlNum),
     proxied: supportsProxy.value ? formProxied.value : undefined,
     priority: priorityVal,
-    line: isAliyun.value ? formLine.value.trim() || 'default' : undefined,
+    line: supportsLine.value ? formLine.value.trim() || defaultLine.value : undefined,
     remark: formRemark.value.trim() || undefined,
   }
 
@@ -271,7 +276,7 @@ async function handleSyncThisDomain() {
     await opsStore.syncDomainsFromProviders({
       domainId: props.domain.id,
       accountId: props.domain.providerAccountId || undefined,
-      provider: hasProvider.value ? (props.domain.provider as 'cloudflare' | 'aliyun') : undefined,
+      provider: isManagedDnsProvider(props.domain.provider) ? props.domain.provider : undefined,
     })
   } finally {
     isSyncingThisDomain.value = false
@@ -288,7 +293,7 @@ async function handleLiveRefreshRecords() {
   }
 }
 
-function formatAliyunLine(line?: string): string {
+function formatDnsLine(line?: string): string {
   if (!line || line === 'default') return '默认'
   return line
 }
@@ -299,7 +304,7 @@ watch(
     recordSearch.value = ''
     recordTypeFilter.value = 'all'
     closeEditor()
-    if (newId && (prov === 'cloudflare' || prov === 'aliyun')) {
+    if (newId && isManagedDnsProvider(prov)) {
       void opsStore.fetchDomainRecords(newId)
     }
   },
@@ -431,7 +436,11 @@ function openClaudeForDomain() {
               <Badge v-if="hasExpiry" :variant="domain.autoRenew ? 'ok' : 'danger'" size="xs">
                 {{ domain.autoRenew ? '自动' : '手动' }}
               </Badge>
-              <Badge v-if="hasExpiry || hasProvider" :variant="domain.dnssec ? 'outline' : 'secondary'" size="xs">
+              <Badge
+                v-if="domain.dnssec || domain.provider === 'cloudflare' || hasExpiry"
+                :variant="domain.dnssec ? 'outline' : 'secondary'"
+                size="xs"
+              >
                 <ShieldCheck v-if="domain.dnssec" class="h-3 w-3 text-status-ok" />
                 DNSSEC {{ domain.dnssec ? '开' : '关' }}
               </Badge>
@@ -484,7 +493,7 @@ function openClaudeForDomain() {
                 class="inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-medium leading-none"
                 :class="getDnsProviderBadgeClass(domain)"
               >
-                {{ providerLabel }} DNS
+                {{ dnsStatus.badge }}
               </span>
               <span class="font-mono-num">{{ records.length }} 条</span>
               <span v-if="recordsResponse?.lastSyncedAt" class="font-mono-num text-ink-faint">
@@ -596,9 +605,9 @@ function openClaudeForDomain() {
                 <Input v-model="formPriority" type="number" size="sm" mono placeholder="10" />
               </label>
 
-              <label v-if="isAliyun" class="block space-y-1">
+              <label v-if="supportsLine" class="block space-y-1">
                 <span class="text-[11px] font-medium text-ink-muted">线路</span>
-                <Input v-model="formLine" size="sm" mono placeholder="default" />
+                <Input v-model="formLine" size="sm" mono :placeholder="defaultLine" />
               </label>
 
               <div
@@ -746,10 +755,10 @@ function openClaudeForDomain() {
                       <span>{{ rec.proxied ? '代理' : '仅 DNS' }}</span>
                     </Badge>
                     <span
-                      v-else-if="isAliyun"
+                      v-else-if="supportsLine"
                       class="text-[11px] text-ink-muted"
                     >
-                      {{ formatAliyunLine(rec.line) }}
+                      {{ formatDnsLine(rec.line) }}
                     </span>
                     <span v-else class="text-[11px] text-ink-faint">—</span>
                   </td>
