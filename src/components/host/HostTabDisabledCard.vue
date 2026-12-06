@@ -9,7 +9,7 @@ import { InkCard, InkBadge } from '@/components/looseleaf'
 import { Button } from '@/components/ui'
 
 const props = defineProps<{
-  pluginId: PluginId
+  pluginIds: readonly PluginId[]
   tabLabel: string
 }>()
 
@@ -21,16 +21,18 @@ const router = useRouter()
 const pluginStore = usePluginStore()
 const { isLooseleaf } = useThemeStore()
 
-const notice = computed(() => pluginStore.getDisabledNotice(props.pluginId))
+const singlePluginId = computed(() => props.pluginIds.length === 1 ? props.pluginIds[0] : undefined)
+const notice = computed(() => singlePluginId.value ? pluginStore.getDisabledNotice(singlePluginId.value) : null)
+const pluginNames = computed(() => props.pluginIds.map((id) => pluginStore.getPlugin(id)?.name ?? id).join('、'))
 
 function goToPlugins() {
-  router.push({ path: '/plugins', query: { highlight: props.pluginId } })
+  router.push({ path: '/plugins', query: singlePluginId.value ? { highlight: singlePluginId.value } : {} })
 }
 </script>
 
 <template>
   <InkCard
-    :seed="`disabled-tab-${pluginId}`"
+    :seed="`disabled-tab-${pluginIds.join('-')}`"
     status="muted"
     status-position="left"
     density="crisp"
@@ -51,12 +53,13 @@ function goToPlugins() {
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
             <h3 class="font-hand text-[15px] font-semibold text-ink">
-              {{ notice.title }}
+              {{ notice?.title ?? `${tabLabel}来源已停用` }}
             </h3>
             <InkBadge status="muted" label="插件已停用" size="xs" />
           </div>
           <p class="mt-0.5 text-xs text-ink-muted">
-            当前链接指向「{{ tabLabel }}」栏目（由插件「{{ notice.pluginName }}」提供）
+            <template v-if="notice">当前链接指向「{{ tabLabel }}」栏目（由插件「{{ notice.pluginName }}」提供）</template>
+            <template v-else>启用 {{ pluginNames }} 中的任一插件，即可查看「{{ tabLabel }}」。</template>
           </p>
         </div>
       </div>

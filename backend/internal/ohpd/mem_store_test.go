@@ -109,6 +109,7 @@ type MemStore struct {
 	anomalies       []*memAnomaly
 	plugins        []protocol.PluginConfig
 	audits         []protocol.AuditLogEntry
+	auditErr       error
 	pingErr        error
 }
 
@@ -786,7 +787,20 @@ func (m *MemStore) SetPluginEnabled(_ context.Context, pluginID string, enabled 
 func (m *MemStore) AppendAuditLog(_ context.Context, in AuditLogInput) (protocol.AuditLogEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.appendAuditLocked(in)
+}
 
+// failAuditsWith 让后续审计写入失败，用于验证调用方不会在无审计时保留变更。
+func (m *MemStore) failAuditsWith(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.auditErr = err
+}
+
+func (m *MemStore) appendAuditLocked(in AuditLogInput) (protocol.AuditLogEntry, error) {
+	if m.auditErr != nil {
+		return protocol.AuditLogEntry{}, m.auditErr
+	}
 	id := in.ID
 	if id == "" {
 		id = NewID("aud")
@@ -1241,6 +1255,30 @@ func (m *MemStore) UpsertPluginSetting(_ context.Context, rec PluginSettingsReco
 	cp.UpdatedAt = &ts
 	m.pluginSettings[memPluginSettingKey(rec.PluginID, rec.ScopeHostID)] = cp
 	return clonePluginSettingsRecord(cp), nil
+}
+
+func (m *MemStore) UpsertPluginSettingAudited(_ context.Context, rec PluginSettingsRecord, now time.Time, audit AuditLogInput) (*PluginSettingsRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.appendAuditLocked(audit); err != nil {
+		return nil, err
+	}
+	ts := now.UTC()
+	rec.ScopeHostID = normalizePluginSettingsScope(rec.ScopeHostID)
+	cp := clonePluginSettingsRecord(&rec)
+	cp.UpdatedAt = &ts
+	m.pluginSettings[memPluginSettingKey(rec.PluginID, rec.ScopeHostID)] = cp
+	return clonePluginSettingsRecord(cp), nil
+}
+
+func (m *MemStore) DeletePluginSettingAudited(_ context.Context, pluginID, scopeHostID string, audit AuditLogInput) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.appendAuditLocked(audit); err != nil {
+		return err
+	}
+	delete(m.pluginSettings, memPluginSettingKey(pluginID, scopeHostID))
+	return nil
 }
 
 func (m *MemStore) DeletePluginSetting(_ context.Context, pluginID, scopeHostID string) error {

@@ -10,7 +10,7 @@ export type BuiltinHostDetailTabId =
   | 'systemd'
   | 'docker'
   | 'network'
-  | 'nginx'
+  | 'sites'
   | 'ssh'
   | 'terminal'
   | 'bt-panel'
@@ -38,8 +38,8 @@ export interface HostTabDefinition {
   label: string
   shortLabel: string
   group: HostTabGroupId
-  /** null 表示核心常驻栏目，不可停用 */
-  pluginId: PluginId | null
+  /** 有任一来源插件启用即显示；空数组表示核心常驻栏目。 */
+  pluginIds: readonly PluginId[]
   description: string
 }
 
@@ -78,7 +78,7 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
     shortLabel: '项目',
     group: 'overview',
     order: 10,
-    pluginId: null,
+    pluginIds: [],
     description: '本机承载的业务项目与部署实例',
   },
   {
@@ -87,8 +87,17 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
     shortLabel: '进程',
     group: 'overview',
     order: 30,
-    pluginId: null,
+    pluginIds: [],
     description: '实时进程资源占用、监听端口映射、详情查看与信号操作',
+  },
+  {
+    id: 'sites',
+    label: '站点',
+    shortLabel: '站点',
+    group: 'runtime',
+    order: 30,
+    pluginIds: ['nginx'],
+    description: '查看本机 Nginx 站点、TLS 证书与关联域名',
   },
   {
     id: 'audit',
@@ -96,7 +105,7 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
     shortLabel: '审计',
     group: 'extensions',
     order: 90,
-    pluginId: null,
+    pluginIds: [],
     description: '本机操作确认与执行审计记录',
   },
   {
@@ -105,7 +114,7 @@ const CORE_HOST_TAB_DEFINITIONS: readonly OrderedHostTabDefinition[] = [
     shortLabel: '设置',
     group: 'extensions',
     order: 100,
-    pluginId: null,
+    pluginIds: [],
     description: '基础信息、探针凭据轮换、主控 SSH 接入与单机生态插件配置',
   },
 ]
@@ -119,7 +128,7 @@ function buildHostTabDefinitions(): readonly HostTabDefinition[] {
     shortLabel: tab.shortLabel ?? tab.label,
     group: mapPluginTabGroupToNavGroup(tab.group),
     order: tab.order ?? 50 + idx,
-    pluginId: tab.pluginId,
+    pluginIds: [tab.pluginId],
     description: tab.description ?? '',
   }))
 
@@ -142,6 +151,8 @@ export function normalizeHostTab(raw: unknown): HostDetailTabId | null {
   if (typeof raw !== 'string') return null
   const value = raw.trim().toLowerCase()
   if (!value) return null
+  // 原 Nginx 页签并入「站点」，旧链接继续可用。
+  if (value === 'nginx') return 'sites'
   if (CORE_TAB_IDS.has(value)) return value
   const pluginTab = getRegisteredHostTabByIdOrAlias(value)
   if (pluginTab) return pluginTab.id
