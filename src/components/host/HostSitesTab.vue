@@ -28,6 +28,7 @@ const props = defineProps<{
   focusId: string | null
   defaultSource?: typeof ONE_PANEL_ID
 }>()
+const emit = defineEmits<{ 'source-change': [source: string] }>()
 
 const plugins = usePluginStore()
 const ops = useOpsStore()
@@ -87,9 +88,12 @@ function reloadNginx() {
 }
 
 watch([() => props.host.id, panelEnabled], refreshPanelSites, { immediate: true })
-watch([() => props.host.id, () => props.focusId, () => props.defaultSource, nginxEnabled, panelEnabled], () => {
-  selectedSource.value = props.defaultSource ?? 'all'
+watch(() => props.defaultSource, (next) => {
+  if (next) selectedSource.value = next
 }, { immediate: true })
+watch([() => props.host.id, () => props.focusId, nginxEnabled, panelEnabled], () => {
+  selectedSource.value = props.defaultSource ?? 'all'
+})
 onBeforeUnmount(() => { settingsRequest++ })
 </script>
 
@@ -101,7 +105,14 @@ onBeforeUnmount(() => { settingsRequest++ })
         站点
       </h2>
       <div class="flex flex-wrap items-center gap-1.5">
-        <Select v-if="nginxEnabled && panelEnabled" v-model="selectedSource" :options="sources" aria-label="站点来源" size="xs" />
+        <Select
+          v-if="nginxEnabled && panelEnabled"
+          v-model="selectedSource"
+          :options="sources"
+          aria-label="站点来源"
+          size="xs"
+          @update:model-value="(val) => emit('source-change', String(val ?? 'all'))"
+        />
         <Button
           v-if="showPanel && (bindingStatus === 'ready' || bindingStatus === 'error')"
           size="xs"

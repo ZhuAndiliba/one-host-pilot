@@ -40,13 +40,16 @@ func (g *onePanelDispatchGate) beginHost(hostID string, dispatch bool) (release 
 	if dispatch {
 		g.dispatches++
 	}
+	var once sync.Once
 	return func() {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		delete(g.hosts, hostID)
-		if dispatch {
-			g.dispatches--
-		}
+		once.Do(func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			delete(g.hosts, hostID)
+			if dispatch {
+				g.dispatches--
+			}
+		})
 	}, true
 }
 
@@ -57,10 +60,13 @@ func (g *onePanelDispatchGate) beginToggle() (release func(), ok bool) {
 		return nil, false
 	}
 	g.toggling = true
+	var once sync.Once
 	return func() {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		g.toggling = false
+		once.Do(func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.toggling = false
+		})
 	}, true
 }
 

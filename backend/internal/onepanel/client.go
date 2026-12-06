@@ -77,6 +77,9 @@ func NewClient(address, apiVersion, apiKey, keyID string, now func() time.Time) 
 	}) {
 		return nil, ErrCredentials
 	}
+	if now == nil {
+		now = time.Now
+	}
 	return &Client{origin: origin, prefix: prefix, apiKey: apiKey, keyID: keyID, now: now}, nil
 }
 
@@ -144,6 +147,9 @@ func (c *Client) installedApps(ctx context.Context) ([]installedApp, error) {
 }
 
 func (c *Client) ListApps(ctx context.Context, page int) (Page[App], error) {
+	if page < 1 || page > 10000 {
+		return Page[App]{}, ErrQuery
+	}
 	ctx, cancel := context.WithTimeout(ctx, panelHTTP.Timeout)
 	defer cancel()
 	apps, err := c.installedApps(ctx)
@@ -201,6 +207,9 @@ type WebsitePage struct {
 }
 
 func (c *Client) ListWebsites(ctx context.Context, page int) (WebsitePage, error) {
+	if page < 1 || page > 10000 {
+		return WebsitePage{}, ErrQuery
+	}
 	// 站点查询与 v1 的空态复核共用一个超时。
 	ctx, cancel := context.WithTimeout(ctx, panelHTTP.Timeout)
 	defer cancel()

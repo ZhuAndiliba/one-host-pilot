@@ -171,8 +171,13 @@ func (s *Server) handleOnePanelAction(w http.ResponseWriter, r *http.Request) {
 		send(onePanelActionResult{http.StatusBadRequest, protocol.AuditResultBlocked, "", "执行 1Panel 操作前需二次确认。"})
 		return
 	}
-	session := s.openOnePanelSession(w, r, host.ID)
+	var expectedRev []string
+	if req.BindingRevision != "" {
+		expectedRev = []string{req.BindingRevision}
+	}
+	session, status, errCode, errMsg := s.loadOnePanelSession(ctx, host.ID, expectedRev)
 	if session == nil {
+		send(onePanelActionResult{status, protocol.AuditResultBlocked, errCode, errMsg})
 		return
 	}
 	if session.revision != req.BindingRevision {
@@ -191,20 +196,24 @@ func (s *Server) handleOnePanelAction(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return nil, errOnePanelBusy
 		}
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				release()
+			}
+		}()
 		if err := s.verifyOnePanelDispatchBinding(ctx, host.ID, session.revision); err != nil {
-			release()
 			return nil, err
 		}
 		// 在实际写出前留下确认记录。审计不可用时不得提交。
 		if _, err := audit(ctx, code+"_confirmed", protocol.AuditResultConfirmed, "已收到操作确认，尚未向 1Panel 提交。"); err != nil {
-			release()
 			return nil, errOnePanelAuditBeforeWrite
 		}
 		if err := s.verifyOnePanelDispatchHost(ctx, host.ID); err != nil {
-			release()
 			return nil, err
 		}
 		submitted = true
+		handedOff = true
 		return release, nil
 	})
 	err := action.run(ctx, client)

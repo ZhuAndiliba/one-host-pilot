@@ -98,13 +98,14 @@ func (c *Client) AllowFirewallPort(ctx context.Context, port int, protocol, sour
 		return ErrOperationInProgress
 	}
 	defer firewallChanges.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, panelHTTP.Timeout)
-	defer cancel()
 	if c.prefix == "/api/v1" {
 		var base struct {
 			Name string `json:"name"`
 		}
-		if err := c.read(ctx, http.MethodGet, firewallPath+"/base", nil, &base); err != nil {
+		readCtx, cancel := context.WithTimeout(ctx, panelHTTP.Timeout)
+		err := c.read(readCtx, http.MethodGet, firewallPath+"/base", nil, &base)
+		cancel()
+		if err != nil {
 			return err
 		}
 		// v1 firewalld 每次写入都会全局 reload，可能覆盖无关的 runtime-only 规则。
@@ -119,7 +120,9 @@ func (c *Client) AllowFirewallPort(ctx context.Context, port int, protocol, sour
 			Strategy  string `json:"strategy"`
 		}{"add", source, strconv.Itoa(port), protocol, "accept"})
 	}
-	settings, err := c.firewallSettingsV2(ctx)
+	readCtx, cancel := context.WithTimeout(ctx, panelHTTP.Timeout)
+	settings, err := c.firewallSettingsV2(readCtx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -158,9 +161,9 @@ func (c *Client) DeleteFirewallRule(ctx context.Context, id string) error {
 		return ErrOperationInProgress
 	}
 	defer firewallChanges.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, panelHTTP.Timeout)
-	defer cancel()
-	entries, err := c.listFirewallV2(ctx)
+	readCtx, cancel := context.WithTimeout(ctx, panelHTTP.Timeout)
+	entries, err := c.listFirewallV2(readCtx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -351,13 +354,14 @@ func (c *Client) listFirewallV2(ctx context.Context) ([]firewallV2Entry, error) 
 	} else if *settings.IPv6Enabled {
 		scopes = append(scopes, firewallScope(provider, "ipv6"))
 	}
+	type firewallV2InventoryItem struct {
+		Rule        firewallV2Rule  `json:"rule"`
+		Observed    json.RawMessage `json:"observed"`
+		IsWhitelist *bool           `json:"isWhitelist"`
+	}
 	var inventory struct {
-		Total *int64 `json:"total"`
-		Items []struct {
-			Rule        firewallV2Rule  `json:"rule"`
-			Observed    json.RawMessage `json:"observed"`
-			IsWhitelist *bool           `json:"isWhitelist"`
-		} `json:"items"`
+		Total   *int64            `json:"total"`
+		Items   json.RawMessage   `json:"items"`
 		Notices []json.RawMessage `json:"notices"`
 	}
 	// 原生删除不一定用 instanceKey 选规则。读取整个受控入站范围以排除跨页重复选择条件。
@@ -368,10 +372,11 @@ func (c *Client) listFirewallV2(ctx context.Context) ([]firewallV2Entry, error) 
 	}{historyPageRequest{1, PageSize}, scopes, true}, &inventory); err != nil {
 		return nil, err
 	}
-	if inventory.Total == nil || inventory.Items == nil || *inventory.Total != int64(len(inventory.Items)) {
+	var items []firewallV2InventoryItem
+	if inventory.Total == nil || *inventory.Total < 0 || json.Unmarshal(inventory.Items, &items) != nil || *inventory.Total != int64(len(items)) {
 		return nil, ErrResponse
 	}
-	observations := make([]firewallV2Observed, len(inventory.Items))
+	observations := make([]firewallV2Observed, len(items))
 	keys, selectors := map[string]int{}, map[string]int{}
 	panelPort, originPort := firewallPort(settings.PanelPort), c.firewallOriginPort()
 	// 未知 SSH 端口时保留只读清单；不能假定仍使用 22。
@@ -379,7 +384,7 @@ func (c *Client) listFirewallV2(ctx context.Context) ([]firewallV2Entry, error) 
 	_ = json.Unmarshal(settings.SSHPort, &configuredSSHPort) // 缺失、null 或非字符串保留空值。
 	sshPort := firewallPort(configuredSSHPort)
 	complete := len(inventory.Notices) == 0 && panelPort != 0 && originPort != 0 && sshPort != 0
-	for i, item := range inventory.Items {
+	for i, item := range items {
 		o := &observations[i]
 		if json.Unmarshal(item.Observed, o) != nil || !firewallDigest(o.InstanceKey, "sha256:") ||
 			o.Rule.Scope.Provider != provider || o.Locator.Provider != provider ||
@@ -391,8 +396,8 @@ func (c *Client) listFirewallV2(ctx context.Context) ([]firewallV2Entry, error) 
 		selectors[o.selector()]++
 	}
 
-	entries := make([]firewallV2Entry, 0, len(inventory.Items))
-	for i, item := range inventory.Items {
+	entries := make([]firewallV2Entry, 0, len(items))
+	for i, item := range items {
 		r, o := item.Rule, observations[i]
 		if r.DestinationPort == "" {
 			continue // 不投影地址规则或没有目的端口的原生对象。

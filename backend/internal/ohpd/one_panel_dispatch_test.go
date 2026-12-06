@@ -297,3 +297,74 @@ func checkOnePanelBindingConflict(t *testing.T, res *httptest.ResponseRecorder) 
 		t.Fatalf("expected typed binding conflict: %d %s (%v)", res.Code, res.Body, err)
 	}
 }
+
+func TestOnePanelActionAfterBindingDeletedReturnsBindingChangedAndAudits(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer panel.Close()
+
+	f := setupOnePanelDispatchTest(t, panel.URL)
+	if res := onePanelAdminRequest(t, f.server, http.MethodDelete, onePanelTestConfig, nil); res.Code != http.StatusOK {
+		t.Fatalf("delete binding: %d %s", res.Code, res.Body)
+	}
+
+	res := onePanelAdminRequest(t, f.server, http.MethodPost, onePanelTestHost+"actions", map[string]any{
+		"action":          "app_restart",
+		"id":              1,
+		"bindingRevision": f.rev,
+		"viaConfirmation": true,
+	})
+	var body struct {
+		OK       bool                   `json:"ok"`
+		Result   protocol.AuditResult   `json:"result"`
+		Error    string                 `json:"error"`
+		Message  string                 `json:"message"`
+		AuditLog protocol.AuditLogEntry `json:"auditLog"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v (%s)", err, res.Body)
+	}
+	if res.Code != http.StatusConflict || body.Error != onePanelBindingChangedCode || body.Result != protocol.AuditResultBlocked || body.Message == "" {
+		t.Fatalf("expected audited 409 binding_changed, got %d %+v", res.Code, body)
+	}
+	if body.AuditLog.Action != "one_panel_app_restart" || body.AuditLog.Result != protocol.AuditResultBlocked {
+		t.Fatalf("unexpected audit log: %+v", body.AuditLog)
+	}
+	if upstreamCalls.Load() != 0 {
+		t.Fatalf("action after deleted binding must not reach upstream, got %d calls", upstreamCalls.Load())
+	}
+}
+
+func TestOnePanelDispatchGateReleaseIdempotent(t *testing.T) {
+	var gate onePanelDispatchGate
+	rel1, ok := gate.beginHost("host-a", true)
+	if !ok {
+		t.Fatal("first beginHost should succeed")
+	}
+	rel1()
+	rel2, ok := gate.beginHost("host-a", true)
+	if !ok {
+		t.Fatal("second beginHost after release should succeed")
+	}
+	// Double-calling rel1 must NOT release rel2 or decrement dispatches negative.
+	rel1()
+	if _, busyOK := gate.beginToggle(); busyOK {
+		t.Fatal("stale release must not clear active dispatch held by rel2")
+	}
+	rel2()
+	rel2()
+	relToggle, ok := gate.beginToggle()
+	if !ok {
+		t.Fatal("beginToggle should succeed after rel2 released")
+	}
+	relToggle()
+	relToggle()
+	if rel3, ok := gate.beginHost("host-a", true); !ok {
+		t.Fatal("beginHost should succeed after toggle released")
+	} else {
+		rel3()
+	}
+}

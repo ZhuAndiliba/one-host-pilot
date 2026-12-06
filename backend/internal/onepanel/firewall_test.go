@@ -463,3 +463,60 @@ func TestFirewallChangesDoNotOverlap(t *testing.T) {
 		t.Fatalf("allow during another change = %v", err)
 	}
 }
+
+func TestFirewallV2EmptyNullItemsAccepted(t *testing.T) {
+	settings := firewallMockV2Settings("ufw", "12345", false)
+	nullEmpty := firewallMockStep{"POST", "/hosts/firewall/rules/search", "", json.RawMessage(`{"total":0,"items":null}`)}
+	sliceEmpty := firewallMockStep{"POST", "/hosts/firewall/rules/search", "", json.RawMessage(`{"total":0,"items":[]}`)}
+	badTotal := firewallMockStep{"POST", "/hosts/firewall/rules/search", "", json.RawMessage(`{"total":1,"items":null}`)}
+
+	c := mockFirewall(t, APIV2, settings, nullEmpty, settings, sliceEmpty, settings, badTotal)
+	for _, label := range []string{"null items", "empty slice"} {
+		page, err := c.ListFirewallRules(t.Context(), 1)
+		if err != nil || page.Total != 0 || len(page.Items) != 0 {
+			t.Fatalf("%s: page = %+v, err = %v", label, page, err)
+		}
+	}
+	if _, err := c.ListFirewallRules(t.Context(), 1); !errors.Is(err, ErrResponse) {
+		t.Fatalf("total=1 with null items = %v, want ErrResponse", err)
+	}
+}
+
+func TestFirewallWriteDoesNotInheritReadTimeout(t *testing.T) {
+	item := firewallMockV2Rule("ufw", "8444", 6)
+	settings := firewallMockV2Settings("ufw", "12345", false)
+	inventory := firewallMockV2Inventory("ufw", item)
+	allowOK := firewallMockStep{"POST", "/hosts/firewall/rules", "", json.RawMessage(`{"queued":true}`)}
+	deleteOK := firewallMockStep{"POST", "/hosts/firewall/rules/delete", "", json.RawMessage(`{"queued":true}`)}
+
+	c := mockFirewall(t, APIV2, settings, inventory, settings, allowOK, settings, inventory, deleteOK)
+	page, err := c.ListFirewallRules(t.Context(), 1)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("list = %+v, %v", page, err)
+	}
+	// Caller context carries a 30s deadline; writeGuard must NOT see it clipped to panelHTTP.Timeout (8s).
+	checkWriteDeadline := func(label string, run func(context.Context, *Client) error) {
+		t.Helper()
+		callerCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var guardRemaining time.Duration
+		guarded := c.WithWriteGuard(func(gctx context.Context) (func(), error) {
+			if dl, ok := gctx.Deadline(); ok {
+				guardRemaining = time.Until(dl)
+			}
+			return func() {}, nil
+		})
+		if err := run(callerCtx, guarded); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		if guardRemaining <= panelHTTP.Timeout+5*time.Second {
+			t.Fatalf("%s: writeGuard deadline was clipped to %v (panelHTTP.Timeout=%v)", label, guardRemaining, panelHTTP.Timeout)
+		}
+	}
+	checkWriteDeadline("allow", func(ctx context.Context, client *Client) error {
+		return client.AllowFirewallPort(ctx, 8445, "tcp", "192.0.2.10")
+	})
+	checkWriteDeadline("delete", func(ctx context.Context, client *Client) error {
+		return client.DeleteFirewallRule(ctx, page.Items[0].ID)
+	})
+}

@@ -23,10 +23,11 @@ const { available, request } = useOnePanelActions(() => props.hostId, () => prop
 watch(() => props.hostId, () => { port.value = ''; source.value = ''; protocol.value = 'tcp'; error.value = '' })
 
 function allow() {
-  const value = Number(port.value)
+  const trimmedPort = port.value.trim()
+  const value = Number(trimmedPort)
   const address = source.value.trim()
   const proto = protocol.value
-  if (!/^\d{1,5}$/.test(port.value) || value < 1 || value > 65535 || !address || (proto !== 'tcp' && proto !== 'udp')) {
+  if (!/^\d{1,5}$/.test(trimmedPort) || value < 1 || value > 65535 || !address || (proto !== 'tcp' && proto !== 'udp')) {
     error.value = '请填写 1–65535 的单个端口、协议和明确的 IP/CIDR 来源。'
     return
   }
@@ -96,7 +97,7 @@ function remove(rule: OnePanelFirewallRule) {
           <tr v-for="rule in state.data?.items" :key="rule.id" class="hover:bg-surface-hover">
             <th scope="row" class="px-3 py-1.5 font-mono-num font-medium text-ink">{{ rule.port || '—' }} / {{ rule.protocol || '—' }}</th>
             <td class="px-3 py-1.5 font-mono-num text-ink-2">{{ rule.address || '—' }}</td>
-            <td class="px-3 py-1.5 text-ink-2">{{ rule.action === 'accept' ? '放行' : rule.action === 'drop' ? '拒绝' : rule.action || '—' }}</td>
+            <td class="px-3 py-1.5 text-ink-2">{{ rule.action === 'accept' ? '放行' : rule.action === 'drop' ? '拒绝' : rule.action === 'reject' ? '拒收' : rule.action || '—' }}</td>
             <td class="px-3 py-1.5 text-ink-muted wrap-anywhere">{{ rule.comment || '—' }}</td>
             <td class="px-3 py-1.5 text-right whitespace-nowrap">
               <Button v-if="apiVersion === 'v2' && rule.canDelete" size="xs" :disabled="!available" @click="remove(rule)">删除规则</Button>

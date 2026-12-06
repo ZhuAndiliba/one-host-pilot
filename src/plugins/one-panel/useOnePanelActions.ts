@@ -3,7 +3,13 @@ import { ApiError } from '@/lib/http'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
 import type { AuditTargetType, ConfirmRiskLevel } from '@/types/domain'
-import { ONE_PANEL_ID, isOnePanelBindingChanged, onePanelApi, type OnePanelOperation } from './api'
+import {
+  ONE_PANEL_BINDING_CHANGED,
+  ONE_PANEL_ID,
+  isOnePanelBindingChanged,
+  onePanelApi,
+  type OnePanelOperation,
+} from './api'
 
 interface ActionCopy {
   label: string
@@ -56,8 +62,12 @@ export function useOnePanelActions(
         } catch (error) {
           // 只采用控制面定制的反馈，不显示代理/上游的原始响应，不自动重试写请求。
           if (isOnePanelBindingChanged(error) && stillCurrent()) onBindingChanged?.()
-          const body = error instanceof ApiError ? error.body as { message?: string; error?: string } | null : null
-          const message = typeof body?.message === 'string' ? body.message
+          const body = error instanceof ApiError ? error.body as { message?: string; error?: string; result?: string } | null : null
+          const isControlPlaneFeedback =
+            typeof body?.result === 'string' || body?.error === ONE_PANEL_BINDING_CHANGED
+          const trimmedMessage = typeof body?.message === 'string' ? body.message.trim() : ''
+          const message = isControlPlaneFeedback && trimmedMessage
+            ? trimmedMessage
             : body?.error === 'plugin_disabled' ? '1Panel 插件已停用。'
             : '未确认 1Panel 操作结果，请核对状态或记录，勿直接重试。'
           ops.setFeedback('error', message)

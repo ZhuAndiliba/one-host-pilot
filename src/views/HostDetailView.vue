@@ -322,6 +322,20 @@ function handleSwitchHost(nextHostId: string) {
   })
 }
 
+function handleSitesSourceChange(next: string) {
+  if (next === 'one-panel' || !sitesSource.value) return
+  const nextQuery: Record<string, string> = {}
+  for (const [key, val] of Object.entries(route.query)) {
+    if (key === 'source' || typeof val !== 'string') continue
+    nextQuery[key] = key === 'tab' && val === 'one-panel-websites' ? 'sites' : val
+  }
+  nextQuery.tab = 'sites'
+  void router.replace({
+    path: `/hosts/${hostId.value}`,
+    query: nextQuery,
+  })
+}
+
 function clearFocus() {
   const nextQuery: Record<string, string> = {}
   if (typeof route.query.tab === 'string') {
@@ -493,6 +507,7 @@ function clearFocus() {
             :collector-state="detail.collectorStatus?.nginx"
             :focus-id="focusId"
             :default-source="sitesSource"
+            @source-change="handleSitesSourceChange"
           />
 
           <HostProcessesTab

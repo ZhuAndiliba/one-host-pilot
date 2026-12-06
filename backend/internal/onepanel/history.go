@@ -67,13 +67,16 @@ func boundWebsiteLog(text string) (string, bool) {
 	truncated := len(text) > maxWebsiteLogBytes
 	if truncated {
 		end := maxWebsiteLogBytes
-		for !utf8.RuneStart(text[end]) {
+		for end > 0 && !utf8.RuneStart(text[end]) {
 			end--
 		}
 		text = text[:end]
 	}
-	// 即使上游不遵守每页行数，也只接受本页范围内的文本。
-	if lines := strings.SplitN(text, "\n", WebsiteLogPageSize+1); len(lines) > WebsiteLogPageSize {
+	// 即使上游不遵守每页行数，也只接受本页范围内的文本；末尾单个换行不视为多出一行。
+	if lines := strings.SplitN(text, "\n", WebsiteLogPageSize+2); len(lines) > WebsiteLogPageSize {
+		if len(lines) == WebsiteLogPageSize+1 && lines[WebsiteLogPageSize] == "" {
+			return text, truncated
+		}
 		text = strings.Join(lines[:WebsiteLogPageSize], "\n")
 		truncated = true
 	}

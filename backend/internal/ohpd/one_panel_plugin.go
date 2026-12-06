@@ -1,6 +1,7 @@
 package ohpd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -213,47 +214,51 @@ func (s *Server) openOnePanelSession(w http.ResponseWriter, r *http.Request, hos
 	if r.Method == http.MethodGet {
 		expected = r.URL.Query()["bindingRevision"]
 	}
-	rec, err := s.store.GetPluginSetting(r.Context(), onePanelPluginID, hostID)
+	session, status, code, msg := s.loadOnePanelSession(r.Context(), hostID, expected)
+	if session != nil {
+		return session
+	}
+	if code == onePanelBindingChangedCode {
+		writeOnePanelBindingChanged(w)
+	} else {
+		writeError(w, status, msg)
+	}
+	return nil
+}
+
+func (s *Server) loadOnePanelSession(ctx context.Context, hostID string, expected []string) (*onePanelSession, int, string, string) {
+	rec, err := s.store.GetPluginSetting(ctx, onePanelPluginID, hostID)
 	if errors.Is(err, ErrNotFound) || (err == nil && (rec == nil || rec.SecretsEnc["apiKey"] == "")) {
 		if len(expected) != 0 {
-			writeOnePanelBindingChanged(w)
-		} else {
-			writeError(w, http.StatusBadRequest, "请先为该主机保存 1Panel 地址、API 代际和密钥。")
+			return nil, http.StatusConflict, onePanelBindingChangedCode, onePanelBindingChangedMessage
 		}
-		return nil
+		return nil, http.StatusBadRequest, "", "请先为该主机保存 1Panel 地址、API 代际和密钥。"
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "无法读取该主机的 1Panel 配置。")
-		return nil
+		return nil, http.StatusInternalServerError, "", "无法读取该主机的 1Panel 配置。"
 	}
 	revision := onePanelBindingRevision(hostID, rec)
 	if len(expected) != 0 && (len(expected) != 1 || expected[0] != revision) {
-		writeOnePanelBindingChanged(w)
-		return nil
+		return nil, http.StatusConflict, onePanelBindingChangedCode, onePanelBindingChangedMessage
 	}
 	key, err := s.btSecretKey()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "控制面未配置有效的凭据加密密钥。")
-		return nil
+		return nil, http.StatusInternalServerError, "", "控制面未配置有效的凭据加密密钥。"
 	}
 	apiKey, err := btpanel.DecryptAPIKey(key, rec.SecretsEnc["apiKey"])
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "无法解密 1Panel API 密钥，请重新保存。")
-		return nil
+		return nil, http.StatusInternalServerError, "", "无法解密 1Panel API 密钥，请重新保存。"
 	}
 	client, err := onepanel.NewClient(rec.Config["panelUrl"], onePanelAPIVersion(rec), apiKey, rec.Config["keyId"], s.now)
 	switch {
 	case errors.Is(err, onepanel.ErrVersion):
-		writeError(w, http.StatusBadRequest, "请选择 1Panel 的 API 代际（v1 或 v2）。")
+		return nil, http.StatusBadRequest, "", "请选择 1Panel 的 API 代际（v1 或 v2）。"
 	case errors.Is(err, onepanel.ErrAddress):
-		writeError(w, http.StatusBadRequest, "请输入 1Panel 的 HTTP 或 HTTPS 地址，不含登录入口、路径或账户信息。")
+		return nil, http.StatusBadRequest, "", "请输入 1Panel 的 HTTP 或 HTTPS 地址，不含登录入口、路径或账户信息。"
 	case err != nil:
-		writeError(w, http.StatusBadRequest, "1Panel API 密钥或 Key ID 无效。")
+		return nil, http.StatusBadRequest, "", "1Panel API 密钥或 Key ID 无效。"
 	}
-	if err != nil {
-		return nil
-	}
-	return &onePanelSession{client: client, revision: revision}
+	return &onePanelSession{client: client, revision: revision}, http.StatusOK, "", ""
 }
 
 func onePanelAPIVersion(rec *PluginSettingsRecord) string {
@@ -388,6 +393,8 @@ func writeOnePanelError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, onepanel.ErrQuery):
 		status, code, message = http.StatusBadRequest, "one_panel_query", "1Panel 查询参数无效。"
+	case errors.Is(err, onepanel.ErrTarget):
+		status, code, message = http.StatusConflict, "one_panel_target", "1Panel 目标不存在、已变化或无法安全识别，请刷新列表。"
 	case errors.Is(err, onepanel.ErrAuth):
 		code, message = "one_panel_auth", "1Panel 拒绝 API 鉴权，请检查密钥、来源 IP 白名单和两端时间。"
 	case errors.Is(err, onepanel.ErrTimeout):
