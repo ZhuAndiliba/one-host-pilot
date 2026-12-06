@@ -454,7 +454,7 @@ func TestPGStore_Integration(t *testing.T) {
 	}
 
 	// Verify TencentCloud API 3.0 & legacy DNSPod Token accounts + synced domains + records
-	// persist cleanly in PostgreSQL (migration 021), paused status normalizes to 'active',
+	// persist cleanly in PostgreSQL (migration 022), paused status normalizes to 'active',
 	// and DNS-only registrar labels never clobber real registrars.
 	for _, tc := range []struct {
 		id        string

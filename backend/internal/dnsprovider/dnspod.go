@@ -344,6 +344,8 @@ func (c *DNSPodClient) ListZones(ctx context.Context) (ListZonesResult, error) {
 					"domain_id": zoneID,
 				}, &infoResp); infoErr == nil {
 					ns = cleanNSList(infoResp.Domain.EffectiveDNS, infoResp.Domain.DNSPodNS)
+				} else if ctx.Err() != nil {
+					return out, ctx.Err()
 				}
 			}
 

@@ -26,7 +26,7 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	found017 := false
 	found018 := false
 	found020 := false
-	found021 := false
+	found022 := false
 	for _, f := range files {
 		if f == "012_claude_full_access.sql" {
 			found012 = true
@@ -52,8 +52,8 @@ func TestListMigrationsContainsInit(t *testing.T) {
 		if f == "020_clean_plugin_copy.sql" {
 			found020 = true
 		}
-		if f == "021_dns_tencentcloud_dnspod.sql" {
-			found021 = true
+		if f == "022_dns_tencentcloud_dnspod.sql" {
+			found022 = true
 		}
 	}
 	if !found012 {
@@ -80,8 +80,8 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	if !found020 {
 		t.Fatalf("expected 020_clean_plugin_copy.sql in migrations, got %v", files)
 	}
-	if !found021 {
-		t.Fatalf("expected 021_dns_tencentcloud_dnspod.sql in migrations, got %v", files)
+	if !found022 {
+		t.Fatalf("expected 022_dns_tencentcloud_dnspod.sql in migrations, got %v", files)
 	}
 
 	raw, err := fs.ReadFile(migrations.FS, "001_init.sql")
@@ -459,43 +459,43 @@ func TestMigrateLiveDatabase(t *testing.T) {
 		t.Fatalf("expected hostname_endpoints.single_point_disclaimer default to contain '主控单点观测', got %q", disclaimerDefault)
 	}
 
-	// Verify 021_dns_tencentcloud_dnspod.sql expands dns_provider_accounts.provider CHECK constraint.
-	var migration021Applied bool
+	// Verify 022_dns_tencentcloud_dnspod.sql expands dns_provider_accounts.provider CHECK constraint.
+	var migration022Applied bool
 	if err := pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '021_dns_tencentcloud_dnspod.sql')
-	`).Scan(&migration021Applied); err != nil {
-		t.Fatalf("check 021_dns_tencentcloud_dnspod migration: %v", err)
+		SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '022_dns_tencentcloud_dnspod.sql')
+	`).Scan(&migration022Applied); err != nil {
+		t.Fatalf("check 022_dns_tencentcloud_dnspod migration: %v", err)
 	}
-	if !migration021Applied {
-		t.Fatal("expected 021_dns_tencentcloud_dnspod.sql to be recorded in schema_migrations")
+	if !migration022Applied {
+		t.Fatal("expected 022_dns_tencentcloud_dnspod.sql to be recorded in schema_migrations")
 	}
 
-	tx021, err := pool.Begin(ctx)
+	tx022, err := pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin tx for 021 dns provider check: %v", err)
+		t.Fatalf("begin tx for 022 dns provider check: %v", err)
 	}
-	defer func() { _ = tx021.Rollback(ctx) }()
+	defer func() { _ = tx022.Rollback(ctx) }()
 	for _, allowed := range []string{"tencentcloud", "dnspod"} {
-		if _, err := tx021.Exec(ctx, `
+		if _, err := tx022.Exec(ctx, `
 			INSERT INTO dns_provider_accounts (id, provider, name)
 			VALUES ($1, $2, $3)
 		`, "test-db-dns-"+allowed, allowed, "Test "+allowed); err != nil {
 			t.Fatalf("expected dns_provider_accounts to accept provider %q, got: %v", allowed, err)
 		}
 	}
-	if _, err := tx021.Exec(ctx, `SAVEPOINT invalid_dns_provider`); err != nil {
+	if _, err := tx022.Exec(ctx, `SAVEPOINT invalid_dns_provider`); err != nil {
 		t.Fatalf("savepoint invalid_dns_provider: %v", err)
 	}
-	if _, err := tx021.Exec(ctx, `
+	if _, err := tx022.Exec(ctx, `
 		INSERT INTO dns_provider_accounts (id, provider, name)
 		VALUES ('test-db-dns-invalid', 'invalid_provider', 'Invalid')
 	`); err == nil {
 		t.Fatal("expected dns_provider_accounts CHECK constraint to reject 'invalid_provider'")
 	}
-	if _, err := tx021.Exec(ctx, `ROLLBACK TO SAVEPOINT invalid_dns_provider`); err != nil {
+	if _, err := tx022.Exec(ctx, `ROLLBACK TO SAVEPOINT invalid_dns_provider`); err != nil {
 		t.Fatalf("rollback savepoint invalid_dns_provider: %v", err)
 	}
-	if err := tx021.Rollback(ctx); err != nil {
-		t.Fatalf("rollback tx021: %v", err)
+	if err := tx022.Rollback(ctx); err != nil {
+		t.Fatalf("rollback tx022: %v", err)
 	}
 }
