@@ -13,7 +13,7 @@ import (
 
 const (
 	// Version is the control-plane binary version reported by /api/v1/health.
-	Version = "0.2.0"
+	Version = "0.1.0"
 
 	DefaultListenAddr          = "127.0.0.1:18080"
 	DefaultStaleThreshold      = 120 * time.Second
