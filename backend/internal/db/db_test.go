@@ -27,6 +27,7 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	found018 := false
 	found020 := false
 	found022 := false
+	found023 := false
 	for _, f := range files {
 		if f == "012_claude_full_access.sql" {
 			found012 = true
@@ -55,6 +56,9 @@ func TestListMigrationsContainsInit(t *testing.T) {
 		if f == "022_dns_tencentcloud_dnspod.sql" {
 			found022 = true
 		}
+		if f == "023_audit_operation_phases.sql" {
+			found023 = true
+		}
 	}
 	if !found012 {
 		t.Fatalf("expected 012_claude_full_access.sql in migrations, got %v", files)
@@ -82,6 +86,9 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	}
 	if !found022 {
 		t.Fatalf("expected 022_dns_tencentcloud_dnspod.sql in migrations, got %v", files)
+	}
+	if !found023 {
+		t.Fatalf("expected 023_audit_operation_phases.sql in migrations, got %v", files)
 	}
 
 	raw, err := fs.ReadFile(migrations.FS, "001_init.sql")

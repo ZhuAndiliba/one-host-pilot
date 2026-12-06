@@ -745,10 +745,10 @@ function goHostAudit(hostId: string) {
           <ScrollText class="h-3.5 w-3.5" />
           <span>操作记录</span>
           <Badge variant="secondary" size="xs" mono class="ml-0.5">
-            {{ opsStore.auditLogs.value.length }}
+            {{ audit.entries.length }}
           </Badge>
-          <Badge v-if="blockedCount > 0" variant="danger" size="xs" mono>
-            {{ blockedCount }} 拦截
+          <Badge v-if="audit.counts.blocked > 0" variant="danger" size="xs" mono>
+            {{ audit.counts.blocked }} 拦截
           </Badge>
         </TabsTrigger>
       </TabsList>
