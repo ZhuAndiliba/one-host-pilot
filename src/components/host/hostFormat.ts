@@ -311,6 +311,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   bt_crontab_run: '立即执行宝塔计划任务',
   bt_crontab_toggle: '切换宝塔计划任务状态',
   bt_database_backup: '备份宝塔托管数据库',
+  bt_create_reverse_proxy_site: '宝塔新建反代网站',
+  bt_set_site_ssl: '宝塔配置 SSL 证书',
   one_panel_app_start: '启动 1Panel 应用',
   one_panel_app_stop: '停止 1Panel 应用',
   one_panel_app_restart: '重启 1Panel 应用',
@@ -363,6 +365,14 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   claude_debug_exec: 'Claude 执行调试命令',
   claude_approval_decision: '审批 Claude 写入操作',
   claude_sessions_cleanup: '清理 Claude 会话历史',
+  claude_tool_policy_update: '更新 AI 能力权限矩阵',
+  claude_tool_policy_reset: '重置 AI 能力权限矩阵',
+  claude_command_rule_save: '更新 AI 命令/目录规则',
+  claude_command_rule_delete: '删除 AI 命令/目录规则',
+  claude_command_rule_reset: '重置 AI 命令/目录规则',
+  claude_dns_record_create: 'AI 新增 DNS 记录',
+  claude_dns_record_update: 'AI 修改 DNS 记录',
+  claude_dns_record_delete: 'AI 删除 DNS 记录',
 }
 
 /** 仅当存在中文映射时返回动作名称，未映射的原始英文 code 返回 null */

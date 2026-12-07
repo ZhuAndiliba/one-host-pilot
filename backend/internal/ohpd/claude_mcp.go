@@ -105,7 +105,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 	case "tools/list":
 		includeDebug := s.anyHostDebugShellActive(r.Context(), s.now().UTC())
-		catalog := claudeToolCatalog(includeDebug)
+		catalog := s.visibleClaudeToolCatalog(r.Context(), includeDebug)
 		mcpTools := make([]map[string]any, 0, len(catalog))
 		for _, spec := range catalog {
 			mcpTools = append(mcpTools, map[string]any{

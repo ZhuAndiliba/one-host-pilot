@@ -11,6 +11,12 @@ import {
   type ClaudeApprovalDTO,
   type ClaudeApprovalDecisionResponse,
   type ClaudeAuthHeaderMode,
+  type ClaudeBuiltinCommandItem,
+  type ClaudeCommandRuleAction,
+  type ClaudeCommandRuleDTO,
+  type ClaudeCommandRuleTestResult,
+  type ClaudeCommandRuleType,
+  type ClaudeCommandTestDecision,
   type ClaudeConfigDTO,
   type ClaudeHostPoliciesResponse,
   type ClaudeHostPolicyDTO,
@@ -21,6 +27,8 @@ import {
   type ClaudeModelInfo,
   type ClaudeOpenWebSshTarget,
   type ClaudePermissionTier,
+  type ClaudePermissionsOverviewDTO,
+  type ClaudeReadonlyRootItem,
   type ClaudeRuntimeMode,
   type ClaudeScopeType,
   type ClaudeSessionDetailDTO,
@@ -32,15 +40,21 @@ import {
   type ClaudeToolCallCategory,
   type ClaudeToolCallRecord,
   type ClaudeToolCallStatus,
+  type ClaudeToolDomainGroup,
+  type ClaudeToolPermissionItem,
+  type ClaudeToolPolicyMode,
+  type ClaudeToolPolicyUpdateItem,
   type ClaudeToolUIAction,
   type CleanupClaudeSessionsRequest,
   type CleanupClaudeSessionsResponse,
   type CompactClaudeSessionResponse,
+  type CreateClaudeCommandRuleRequest,
   type CreateClaudeSessionRequest,
   type SendClaudeMessageRequest,
   type TestClaudeConfigRequest,
   type TestClaudeConfigResponse,
   type ToggleClaudeDebugShellRequest,
+  type UpdateClaudeCommandRuleRequest,
   type UpdateClaudeConfigRequest,
   type UpdateClaudeHostPolicyRequest,
   type UpdateClaudeSessionRequest,
@@ -488,6 +502,183 @@ function parseSseEventFrame(eventType: string, rawData: string): ClaudeSseEvent 
 }
 
 /* ============================================================================
+ * Permissions Matrix & Dynamic SSH Rules Normalizers
+ * ========================================================================== */
+
+function normalizeToolPolicyMode(raw: unknown): ClaudeToolPolicyMode {
+  if (raw === 'auto' || raw === 'confirm' || raw === 'deny') return raw
+  return 'confirm'
+}
+
+function normalizeCommandRuleType(raw: unknown): ClaudeCommandRuleType {
+  if (
+    raw === 'builtin_cmd_override' ||
+    raw === 'custom_allow_cmd' ||
+    raw === 'readonly_root' ||
+    raw === 'custom_deny'
+  ) {
+    return raw
+  }
+  return 'custom_allow_cmd'
+}
+
+function normalizeCommandRuleAction(raw: unknown): ClaudeCommandRuleAction {
+  if (raw === 'allow_auto' || raw === 'require_confirm' || raw === 'deny') return raw
+  return 'allow_auto'
+}
+
+function normalizeCommandTestDecision(raw: unknown): ClaudeCommandTestDecision {
+  if (raw === 'allow_auto' || raw === 'require_confirm' || raw === 'blocked') return raw
+  return 'blocked'
+}
+
+function normalizeToolPermissionItem(
+  raw: Partial<ClaudeToolPermissionItem> | null | undefined,
+): ClaudeToolPermissionItem {
+  const allowedModes = Array.isArray(raw?.allowedModes)
+    ? raw.allowedModes.filter(
+        (m): m is ClaudeToolPolicyMode => m === 'auto' || m === 'confirm' || m === 'deny',
+      )
+    : (['auto', 'confirm', 'deny'] as ClaudeToolPolicyMode[])
+  return {
+    name: typeof raw?.name === 'string' ? raw.name : '',
+    label: typeof raw?.label === 'string' && raw.label ? raw.label : raw?.name || '',
+    description: typeof raw?.description === 'string' ? raw.description : '',
+    category: normalizeToolCategory(raw?.category),
+    executionMode: raw?.executionMode === 'ssh' ? 'ssh' : 'api',
+    defaultMode: normalizeToolPolicyMode(raw?.defaultMode),
+    effectiveMode: normalizeToolPolicyMode(raw?.effectiveMode ?? raw?.defaultMode),
+    overridden: Boolean(raw?.overridden),
+    allowedModes: allowedModes.length > 0 ? allowedModes : ['auto', 'confirm', 'deny'],
+  }
+}
+
+function normalizeCommandRule(
+  raw: Partial<ClaudeCommandRuleDTO> | null | undefined,
+): ClaudeCommandRuleDTO {
+  return {
+    id: typeof raw?.id === 'string' ? raw.id : '',
+    ruleType: normalizeCommandRuleType(raw?.ruleType),
+    pattern: typeof raw?.pattern === 'string' ? raw.pattern : '',
+    action: normalizeCommandRuleAction(raw?.action),
+    enabled: raw?.enabled !== false,
+    note: typeof raw?.note === 'string' ? raw.note : '',
+    createdAt: typeof raw?.createdAt === 'string' ? raw.createdAt : undefined,
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : undefined,
+  }
+}
+
+export function normalizePermissionsOverview(
+  raw: Partial<ClaudePermissionsOverviewDTO> | null | undefined,
+): ClaudePermissionsOverviewDTO {
+  const domains: ClaudeToolDomainGroup[] = Array.isArray(raw?.domains)
+    ? raw.domains.map((g) => ({
+        id: typeof g?.id === 'string' ? g.id : 'other',
+        label: typeof g?.label === 'string' ? g.label : g?.id || '其他能力',
+        description: typeof g?.description === 'string' ? g.description : '',
+        tools: Array.isArray(g?.tools) ? g.tools.map(normalizeToolPermissionItem) : [],
+      }))
+    : []
+
+  const builtinCommands: ClaudeBuiltinCommandItem[] = Array.isArray(raw?.builtinCommands)
+    ? raw.builtinCommands
+        .filter((c): c is ClaudeBuiltinCommandItem => Boolean(c && typeof c.name === 'string'))
+        .map((c) => ({
+          name: c.name,
+          group: typeof c.group === 'string' ? c.group : '通用',
+          description: typeof c.description === 'string' ? c.description : '',
+          enabled: c.enabled !== false,
+          overridden: Boolean(c.overridden),
+        }))
+    : []
+
+  const customCommandRules: ClaudeCommandRuleDTO[] = Array.isArray(raw?.customCommandRules)
+    ? raw.customCommandRules.map(normalizeCommandRule)
+    : []
+
+  const readonlyRoots: ClaudeReadonlyRootItem[] = Array.isArray(raw?.readonlyRoots)
+    ? raw.readonlyRoots
+        .filter((r): r is ClaudeReadonlyRootItem => Boolean(r && typeof r.path === 'string'))
+        .map((r) => ({
+          path: r.path,
+          builtin: Boolean(r.builtin),
+          enabled: r.enabled !== false,
+          id: typeof r.id === 'string' && r.id ? r.id : undefined,
+        }))
+    : []
+
+  const customDenyRules: ClaudeCommandRuleDTO[] = Array.isArray(raw?.customDenyRules)
+    ? raw.customDenyRules.map(normalizeCommandRule)
+    : []
+
+  const redlines = {
+    secretPaths: Array.isArray(raw?.redlines?.secretPaths)
+      ? raw.redlines.secretPaths.filter((s): s is string => typeof s === 'string')
+      : [],
+    dangerousCommands: Array.isArray(raw?.redlines?.dangerousCommands)
+      ? raw.redlines.dangerousCommands.filter((s): s is string => typeof s === 'string')
+      : [],
+  }
+
+  let fallbackTotal = 0
+  let fallbackAuto = 0
+  let fallbackConfirm = 0
+  let fallbackDenied = 0
+  for (const domain of domains) {
+    for (const tool of domain.tools) {
+      fallbackTotal += 1
+      if (tool.effectiveMode === 'auto') fallbackAuto += 1
+      else if (tool.effectiveMode === 'confirm') fallbackConfirm += 1
+      else fallbackDenied += 1
+    }
+  }
+
+  const rawSummary = raw?.summary
+  return {
+    domains,
+    builtinCommands,
+    customCommandRules,
+    readonlyRoots,
+    customDenyRules,
+    redlines,
+    summary: {
+      totalTools:
+        typeof rawSummary?.totalTools === 'number' ? rawSummary.totalTools : fallbackTotal,
+      autoTools: typeof rawSummary?.autoTools === 'number' ? rawSummary.autoTools : fallbackAuto,
+      confirmTools:
+        typeof rawSummary?.confirmTools === 'number' ? rawSummary.confirmTools : fallbackConfirm,
+      deniedTools:
+        typeof rawSummary?.deniedTools === 'number' ? rawSummary.deniedTools : fallbackDenied,
+      customAllowCount:
+        typeof rawSummary?.customAllowCount === 'number'
+          ? rawSummary.customAllowCount
+          : customCommandRules.filter((r) => r.enabled).length,
+      customRootCount:
+        typeof rawSummary?.customRootCount === 'number'
+          ? rawSummary.customRootCount
+          : readonlyRoots.filter((r) => !r.builtin && r.enabled).length,
+      customDenyCount:
+        typeof rawSummary?.customDenyCount === 'number'
+          ? rawSummary.customDenyCount
+          : customDenyRules.filter((r) => r.enabled).length,
+    },
+  }
+}
+
+export function normalizeCommandRuleTestResult(
+  raw: Partial<ClaudeCommandRuleTestResult> | null | undefined,
+  fallbackCommand = '',
+): ClaudeCommandRuleTestResult {
+  return {
+    command: typeof raw?.command === 'string' ? raw.command : fallbackCommand,
+    decision: normalizeCommandTestDecision(raw?.decision),
+    matchedSource: typeof raw?.matchedSource === 'string' ? raw.matchedSource : 'unmatched',
+    matchedRule: typeof raw?.matchedRule === 'string' ? raw.matchedRule : '',
+    reason: typeof raw?.reason === 'string' ? raw.reason : '',
+  }
+}
+
+/* ============================================================================
  * Public Claude Backend API Client
  * ========================================================================== */
 
@@ -804,5 +995,79 @@ export const claudeApi = {
       ok: Boolean(data?.ok),
       approval: normalizeApproval(data?.approval),
     }
+  },
+
+  // 5. Visual AI Permissions Matrix & Dynamic SSH Command/Root Rules
+  async getPermissions(): Promise<ClaudePermissionsOverviewDTO> {
+    const data = await requestClaudeJson<ClaudePermissionsOverviewDTO>('/permissions')
+    return normalizePermissionsOverview(data)
+  },
+
+  async updateToolPolicies(
+    updates: ClaudeToolPolicyUpdateItem[],
+  ): Promise<ClaudePermissionsOverviewDTO> {
+    const data = await requestClaudeJson<ClaudePermissionsOverviewDTO>('/permissions/tools', {
+      method: 'PUT',
+      body: JSON.stringify({ updates }),
+    })
+    return normalizePermissionsOverview(data)
+  },
+
+  async resetToolPolicies(): Promise<ClaudePermissionsOverviewDTO> {
+    const data = await requestClaudeJson<ClaudePermissionsOverviewDTO>('/permissions/tools/reset', {
+      method: 'POST',
+    })
+    return normalizePermissionsOverview(data)
+  },
+
+  async createCommandRule(
+    payload: CreateClaudeCommandRuleRequest,
+  ): Promise<ClaudePermissionsOverviewDTO> {
+    const data = await requestClaudeJson<ClaudePermissionsOverviewDTO>('/permissions/rules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    return normalizePermissionsOverview(data)
+  },
+
+  async updateCommandRule(
+    id: string,
+    payload: UpdateClaudeCommandRuleRequest,
+  ): Promise<ClaudePermissionsOverviewDTO> {
+    const encoded = encodeURIComponent(id)
+    const data = await requestClaudeJson<ClaudePermissionsOverviewDTO>(
+      `/permissions/rules/${encoded}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    )
+    return normalizePermissionsOverview(data)
+  },
+
+  async deleteCommandRule(id: string): Promise<ClaudePermissionsOverviewDTO> {
+    const encoded = encodeURIComponent(id)
+    const data = await requestClaudeJson<ClaudePermissionsOverviewDTO>(
+      `/permissions/rules/${encoded}`,
+      {
+        method: 'DELETE',
+      },
+    )
+    return normalizePermissionsOverview(data)
+  },
+
+  async resetCommandRules(): Promise<ClaudePermissionsOverviewDTO> {
+    const data = await requestClaudeJson<ClaudePermissionsOverviewDTO>('/permissions/rules/reset', {
+      method: 'POST',
+    })
+    return normalizePermissionsOverview(data)
+  },
+
+  async testCommandRule(command: string, hostId?: string): Promise<ClaudeCommandRuleTestResult> {
+    const data = await requestClaudeJson<ClaudeCommandRuleTestResult>('/permissions/rules/test', {
+      method: 'POST',
+      body: JSON.stringify(hostId ? { command, hostId } : { command }),
+    })
+    return normalizeCommandRuleTestResult(data, command)
   },
 }

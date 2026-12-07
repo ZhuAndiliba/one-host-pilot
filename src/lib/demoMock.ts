@@ -53,23 +53,36 @@ import {
   CLAUDE_DEFAULTS,
   type ClaudeAPIFormat,
   type ClaudeApprovalDTO,
+  type ClaudeBuiltinCommandItem,
+  type ClaudeCommandRuleAction,
+  type ClaudeCommandRuleDTO,
+  type ClaudeCommandRuleTestResult,
+  type ClaudeCommandRuleType,
   type ClaudeConfigDTO,
   type ClaudeHostPolicyDTO,
   type ClaudeMessageDTO,
   type ClaudePermissionTier,
+  type ClaudePermissionsOverviewDTO,
+  type ClaudeReadonlyRootItem,
   type ClaudeRuntimeMode,
   type ClaudeSessionDetailDTO,
   type ClaudeSessionSummaryDTO,
   type ClaudeSseEvent,
   type ClaudeThinkingEffort,
   type ClaudeToolCallRecord,
+  type ClaudeToolDomainGroup,
+  type ClaudeToolPermissionItem,
+  type ClaudeToolPolicyMode,
   type CleanupClaudeSessionsRequest,
   type CompactClaudeSessionResponse,
+  type CreateClaudeCommandRuleRequest,
   type CreateClaudeSessionRequest,
   type SendClaudeMessageRequest,
+  type UpdateClaudeCommandRuleRequest,
   type UpdateClaudeConfigRequest,
   type UpdateClaudeHostPolicyRequest,
   type UpdateClaudeSessionRequest,
+  type UpdateClaudeToolPoliciesRequest,
 } from '@/types/claude'
 
 /* ============================================================================
@@ -106,6 +119,8 @@ interface DemoState {
   auditLogs: AuditLogEntry[]
   claudeConfig: ClaudeConfigDTO
   claudePolicies: Record<string, ClaudeHostPolicyDTO>
+  claudeToolPolicyOverrides: Record<string, ClaudeToolPolicyMode>
+  claudeCommandRules: ClaudeCommandRuleDTO[]
   claudeSessions: Record<string, ClaudeSessionDetailDTO>
   composeFiles: Record<string, string>
   systemdUnitFiles: Record<string, string>
@@ -153,6 +168,667 @@ function buildSampleHistory(
     })
   }
   return pts
+}
+
+const DEMO_CLAUDE_TOOL_DOMAINS: ReadonlyArray<{
+  id: string
+  label: string
+  description: string
+  tools: ReadonlyArray<Omit<ClaudeToolPermissionItem, 'effectiveMode' | 'overridden'>>
+}> = [
+  {
+    id: 'host_read',
+    label: '主机与服务巡检',
+    description: '只读获取主机资源、容器日志、进程端口、Nginx 校验与配置文件内容',
+    tools: [
+      {
+        name: 'list_hosts',
+        label: '查询主机列表',
+        description: '列举已接入节点、在线状态与基础资源指标',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'get_host_detail',
+        label: '查看主机详情',
+        description: '读取单台主机的历史曲线、磁盘分区与容器摘要',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'list_services',
+        label: '查询业务服务',
+        description: '列举业务服务、关联主机及健康状态',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'list_domains',
+        label: '查询域名列表',
+        description: '列举托管域名、站点端点与证书状态',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'read_docker_logs',
+        label: '查看容器日志',
+        description: '拉取指定 Docker 容器的最近标准输出日志',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'inspect_docker',
+        label: '检查容器配置',
+        description: '检查容器镜像、挂载卷、端口映射与运行状态',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'read_compose_file',
+        label: '读取 Compose 配置',
+        description: '只读查看主机上的 docker-compose.yml 配置',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'read_systemd_unit',
+        label: '读取 systemd 单元',
+        description: '只读查看 systemd 服务单元配置内容',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'read_journalctl',
+        label: '查看 systemd 日志',
+        description: '查询指定 systemd 服务的近期日志条目',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'list_host_processes',
+        label: '查看主机进程',
+        description: '查看主机 Top CPU/内存占用进程快照',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'get_live_network',
+        label: '查看实时网络',
+        description: '查询网卡实时带宽、TCP 连接状态与监听端口',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'nginx_test',
+        label: '校验 Nginx 配置',
+        description: '只读执行 nginx -t 校验语法与上游健康',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'inspect_host_disk_usage',
+        label: '检查磁盘占用',
+        description: '检查分区容量、inode 水位与大目录占用',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'open_web_ssh',
+        label: '打开交互式 SSH',
+        description: '在对话中生成一键跳转 Web SSH 终端卡片',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+    ],
+  },
+  {
+    id: 'host_ops',
+    label: '服务与配置运维',
+    description: '容器/服务启停与 Compose、systemd 配置文件写入（自动备份）',
+    tools: [
+      {
+        name: 'run_host_action',
+        label: '执行主机运维动作',
+        description: '执行容器或 systemd 服务的重启、重载与停止操作',
+        category: 'write',
+        executionMode: 'api',
+        defaultMode: 'confirm',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'write_compose_file',
+        label: '修改 Compose 配置',
+        description: '修改 docker-compose.yml 并在写前生成对比 Diff 与备份',
+        category: 'write',
+        executionMode: 'api',
+        defaultMode: 'confirm',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'write_systemd_unit',
+        label: '修改 systemd 单元',
+        description: '修改 systemd unit 文件并触发 daemon-reload',
+        category: 'write',
+        executionMode: 'api',
+        defaultMode: 'confirm',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+    ],
+  },
+  {
+    id: 'dns',
+    label: '域名与 DNS',
+    description: 'Cloudflare / 阿里云 / 腾讯云权威 DNS 查询、公网探测与解析记录管理',
+    tools: [
+      {
+        name: 'list_dns_records',
+        label: '查询 DNS 解析记录',
+        description: '查询指定托管域名的权威解析记录（A/AAAA/CNAME/TXT/MX 等）',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'probe_endpoint',
+        label: '公网站点探测',
+        description: '实时探测域名公网 DNS 解析、TLS 证书与 HTTP 连通状态',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'create_dns_record',
+        label: '新增 DNS 记录',
+        description: '通过已绑定的 DNS 服务商新增解析记录并同步缓存',
+        category: 'write',
+        executionMode: 'api',
+        defaultMode: 'confirm',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'update_dns_record',
+        label: '修改 DNS 记录',
+        description: '更新已有 DNS 记录值、TTL 或云代理状态',
+        category: 'write',
+        executionMode: 'api',
+        defaultMode: 'confirm',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'delete_dns_record',
+        label: '删除 DNS 记录',
+        description: '删除指定权威 DNS 解析记录并写入系统审计',
+        category: 'write',
+        executionMode: 'api',
+        defaultMode: 'confirm',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+    ],
+  },
+  {
+    id: 'bt_panel',
+    label: '宝塔面板联动',
+    description: '查询宝塔面板网站、一键创建反向代理站点与服务端安全部署 SSL 证书',
+    tools: [
+      {
+        name: 'bt_list_sites',
+        label: '查询宝塔网站列表',
+        description: '查询目标主机绑定的宝塔网站、域名与 HTTPS 证书状态',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'bt_create_reverse_proxy_site',
+        label: '宝塔新建反代网站',
+        description: '在宝塔面板创建新站点并配置反向代理与 WebSocket 转发',
+        category: 'write',
+        executionMode: 'api',
+        defaultMode: 'confirm',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'bt_set_site_ssl',
+        label: '宝塔部署 SSL 证书',
+        description: '为宝塔网站部署或服务端复用已有站点通配符 SSL 证书（零私钥回传）',
+        category: 'write',
+        executionMode: 'api',
+        defaultMode: 'confirm',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+    ],
+  },
+  {
+    id: 'ssh',
+    label: 'SSH 命令通道',
+    description: '受白名单保护的只读 SSH 巡检与限时开启的受控自由调试通道',
+    tools: [
+      {
+        name: 'ssh_readonly_inspect',
+        label: 'SSH 白名单巡检',
+        description: '在目标主机执行白名单内的只读巡检命令与自定义放行前缀',
+        category: 'read',
+        executionMode: 'ssh',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'ssh_debug_exec',
+        label: 'SSH 自由调试执行',
+        description: '仅在主机开启临时调试或完全托管时可用的受控调试命令通道',
+        category: 'debug',
+        executionMode: 'ssh',
+        defaultMode: 'confirm',
+        allowedModes: ['confirm', 'deny'],
+      },
+    ],
+  },
+]
+
+const DEMO_BUILTIN_COMMANDS: ReadonlyArray<{ name: string; group: string; description: string }> = [
+  { name: 'uname', group: '系统与资源', description: '查看内核与主机架构信息' },
+  { name: 'uptime', group: '系统与资源', description: '查看运行时长与平均负载' },
+  { name: 'df', group: '系统与资源', description: '查看挂载分区磁盘占用' },
+  { name: 'free', group: '系统与资源', description: '查看内存与 Swap 占用' },
+  { name: 'lsblk', group: '系统与资源', description: '查看块设备挂载关系' },
+  { name: 'ps', group: '系统与资源', description: '查看进程快照' },
+  { name: 'top', group: '系统与资源', description: '查看非交互式资源排行 (top -bn1)' },
+  { name: 'ss', group: '网络与端口', description: '查看监听端口与 Socket 连接' },
+  { name: 'ip', group: '网络与端口', description: '只读查看网卡地址与路由表' },
+  { name: 'dig', group: '网络与端口', description: 'DNS 解析查询' },
+  { name: 'nslookup', group: '网络与端口', description: '域名解析排查' },
+  { name: 'curl', group: '网络与端口', description: 'HTTP 头部与健康探活（仅限只读参数）' },
+  { name: 'cat', group: '文件与日志', description: '读取可读白名单目录内的文本文件' },
+  { name: 'head', group: '文件与日志', description: '查看文件前若干行' },
+  { name: 'tail', group: '文件与日志', description: '查看日志末尾行' },
+  { name: 'grep', group: '文件与日志', description: '在可读白名单目录内检索关键字' },
+  { name: 'find', group: '文件与日志', description: '在可读白名单目录内查找文件' },
+  { name: 'ls', group: '文件与日志', description: '列出目录内容' },
+  { name: 'du', group: '文件与日志', description: '统计目录空间占用' },
+  { name: 'docker', group: '容器与服务', description: 'docker ps/logs/inspect/stats 等只读子命令' },
+  { name: 'systemctl', group: '容器与服务', description: 'systemctl status/is-active/list-units 只读检查' },
+  { name: 'journalctl', group: '容器与服务', description: '只读查询 systemd 日志' },
+  { name: 'nginx', group: '容器与服务', description: 'nginx -t / -V / -T 配置校验' },
+]
+
+const DEMO_BUILTIN_READONLY_ROOTS: ReadonlyArray<string> = [
+  '/var/log',
+  '/opt',
+  '/www',
+  '/srv',
+  '/etc/nginx',
+  '/etc/systemd/system',
+]
+
+const DEMO_REDLINE_SECRET_PATHS: ReadonlyArray<string> = [
+  '/etc/shadow',
+  '/etc/gshadow',
+  '/root/.ssh',
+  '/etc/ohp',
+  '/proc/*/environ',
+  '*.pem',
+  '*.key',
+  '.env',
+]
+
+const DEMO_REDLINE_DANGEROUS_COMMANDS: ReadonlyArray<string> = [
+  'rm',
+  'mkfs',
+  'dd',
+  'shutdown',
+  'reboot',
+  'poweroff',
+  'halt',
+  'chmod',
+  'chown',
+  'passwd',
+  'useradd',
+  'usermod',
+  'sh',
+  'bash',
+  'dash',
+  'zsh',
+  'python',
+  'python3',
+  'perl',
+  'ruby',
+  'node',
+  'nc',
+  'ncat',
+  'socat',
+  'iptables',
+  'ufw',
+]
+
+const DEMO_SHELL_META_RE = /[;&`><\r\n]|\$\(/
+const DEMO_FILE_READ_BINS = new Set(['cat', 'head', 'tail', 'grep', 'find', 'ls', 'du'])
+
+function createInitialDemoCommandRules(ts: string): ClaudeCommandRuleDTO[] {
+  return [
+    {
+      id: 'rule-demo-pm2',
+      ruleType: 'custom_allow_cmd',
+      pattern: 'pm2 list',
+      action: 'allow_auto',
+      enabled: true,
+      note: '查看 Node 业务进程状态',
+      createdAt: ts,
+      updatedAt: ts,
+    },
+    {
+      id: 'rule-demo-nginx-reload',
+      ruleType: 'custom_allow_cmd',
+      pattern: 'nginx -s reload',
+      action: 'require_confirm',
+      enabled: true,
+      note: '重载 Nginx 配置前弹出确认框',
+      createdAt: ts,
+      updatedAt: ts,
+    },
+    {
+      id: 'rule-demo-root-programs',
+      ruleType: 'readonly_root',
+      pattern: '/programs',
+      action: 'allow_auto',
+      enabled: true,
+      note: '允许只读巡检业务部署目录',
+      createdAt: ts,
+      updatedAt: ts,
+    },
+  ]
+}
+
+function isDemoSecretPath(raw: string): boolean {
+  const lower = raw.toLowerCase()
+  return (
+    lower.includes('/etc/shadow') ||
+    lower.includes('/etc/gshadow') ||
+    lower.includes('/root/.ssh') ||
+    lower.includes('/.ssh/id_') ||
+    lower.includes('/etc/ohp') ||
+    lower.includes('/environ') ||
+    lower.endsWith('.pem') ||
+    lower.endsWith('.key') ||
+    /(?:^|\/)\.env(?:\.|$|\s)/.test(lower)
+  )
+}
+
+function buildDemoPermissionsOverview(st: DemoState): ClaudePermissionsOverviewDTO {
+  const domains: ClaudeToolDomainGroup[] = []
+  let totalTools = 0
+  let autoTools = 0
+  let confirmTools = 0
+  let deniedTools = 0
+
+  for (const domain of DEMO_CLAUDE_TOOL_DOMAINS) {
+    const tools: ClaudeToolPermissionItem[] = domain.tools.map((spec) => {
+      const override = st.claudeToolPolicyOverrides[spec.name]
+      const effectiveMode: ClaudeToolPolicyMode =
+        override && spec.allowedModes.includes(override) ? override : spec.defaultMode
+      totalTools += 1
+      if (effectiveMode === 'auto') autoTools += 1
+      else if (effectiveMode === 'confirm') confirmTools += 1
+      else deniedTools += 1
+      return {
+        ...spec,
+        allowedModes: [...spec.allowedModes],
+        effectiveMode,
+        overridden: effectiveMode !== spec.defaultMode,
+      }
+    })
+    domains.push({
+      id: domain.id,
+      label: domain.label,
+      description: domain.description,
+      tools,
+    })
+  }
+
+  const builtinOverrideMap = new Map<string, ClaudeCommandRuleDTO>()
+  const rootOverrideMap = new Map<string, ClaudeCommandRuleDTO>()
+  const customCommandRules: ClaudeCommandRuleDTO[] = []
+  const customDenyRules: ClaudeCommandRuleDTO[] = []
+
+  for (const rule of st.claudeCommandRules) {
+    if (rule.ruleType === 'builtin_cmd_override') {
+      builtinOverrideMap.set(rule.pattern, rule)
+    } else if (rule.ruleType === 'readonly_root') {
+      rootOverrideMap.set(rule.pattern, rule)
+    } else if (rule.ruleType === 'custom_allow_cmd') {
+      customCommandRules.push({ ...rule })
+    } else if (rule.ruleType === 'custom_deny') {
+      customDenyRules.push({ ...rule })
+    }
+  }
+
+  const builtinCommands: ClaudeBuiltinCommandItem[] = DEMO_BUILTIN_COMMANDS.map((cmd) => {
+    const ov = builtinOverrideMap.get(cmd.name)
+    const enabled = ov ? ov.enabled && ov.action !== 'deny' : true
+    return {
+      ...cmd,
+      enabled,
+      overridden: !enabled,
+    }
+  })
+
+  const readonlyRoots: ClaudeReadonlyRootItem[] = []
+  const seenRoots = new Set<string>()
+  for (const path of DEMO_BUILTIN_READONLY_ROOTS) {
+    seenRoots.add(path)
+    const ov = rootOverrideMap.get(path)
+    readonlyRoots.push({
+      path,
+      builtin: true,
+      enabled: ov ? ov.enabled && ov.action !== 'deny' : true,
+      id: ov?.id,
+    })
+  }
+  for (const [path, rule] of rootOverrideMap.entries()) {
+    if (seenRoots.has(path)) continue
+    readonlyRoots.push({
+      path,
+      builtin: false,
+      enabled: rule.enabled,
+      id: rule.id,
+    })
+  }
+
+  return {
+    domains,
+    builtinCommands,
+    customCommandRules,
+    readonlyRoots,
+    customDenyRules,
+    redlines: {
+      secretPaths: [...DEMO_REDLINE_SECRET_PATHS],
+      dangerousCommands: [...DEMO_REDLINE_DANGEROUS_COMMANDS],
+    },
+    summary: {
+      totalTools,
+      autoTools,
+      confirmTools,
+      deniedTools,
+      customAllowCount: customCommandRules.filter((r) => r.enabled).length,
+      customRootCount: readonlyRoots.filter((r) => !r.builtin && r.enabled).length,
+      customDenyCount: customDenyRules.filter((r) => r.enabled).length,
+    },
+  }
+}
+
+function matchCommandPrefix(command: string, pattern: string): boolean {
+  const normCmd = command.trim().replace(/\s+/g, ' ')
+  const normPat = pattern.trim().replace(/\s+/g, ' ')
+  if (!normPat) return false
+  return normCmd === normPat || normCmd.startsWith(`${normPat} `)
+}
+
+function evaluateDemoCommandRule(st: DemoState, rawCommand: string): ClaudeCommandRuleTestResult {
+  const command = rawCommand.trim()
+  if (!command) {
+    return {
+      command: '',
+      decision: 'blocked',
+      matchedSource: 'unmatched',
+      matchedRule: '',
+      reason: '命令不能为空。',
+    }
+  }
+
+  // 1. L0 Redlines: shell injection metacharacters
+  if (DEMO_SHELL_META_RE.test(command)) {
+    return {
+      command,
+      decision: 'blocked',
+      matchedSource: 'redline',
+      matchedRule: 'shell_metachar',
+      reason: '命中 L0 安全红线：禁止包含重定向、命令拼接符（; && || > <）或子命令替换。',
+    }
+  }
+
+  // 2. L0 Redlines: secret paths
+  const tokens = command.split(/\s+/).filter(Boolean)
+  const firstBin = tokens[0] ?? ''
+  for (const tok of tokens) {
+    if (isDemoSecretPath(tok)) {
+      return {
+        command,
+        decision: 'blocked',
+        matchedSource: 'redline',
+        matchedRule: tok,
+        reason: `命中 L0 敏感路径红线：禁止 AI 读取敏感凭据或私钥路径「${tok}」。`,
+      }
+    }
+  }
+
+  // 3. L0 Redlines: dangerous commands
+  if (DEMO_REDLINE_DANGEROUS_COMMANDS.includes(firstBin)) {
+    return {
+      command,
+      decision: 'blocked',
+      matchedSource: 'redline',
+      matchedRule: firstBin,
+      reason: `命中 L0 高危命令红线：「${firstBin}」永久禁止通过只读/自动白名单放行。`,
+    }
+  }
+
+  const overview = buildDemoPermissionsOverview(st)
+
+  // 4. Custom deny rules
+  for (const rule of overview.customDenyRules) {
+    if (rule.enabled && matchCommandPrefix(command, rule.pattern)) {
+      return {
+        command,
+        decision: 'blocked',
+        matchedSource: 'custom_deny',
+        matchedRule: rule.pattern,
+        reason: rule.note
+          ? `命中自定义黑名单「${rule.pattern}」：${rule.note}`
+          : `命中自定义黑名单「${rule.pattern}」，已强制拦截。`,
+      }
+    }
+  }
+
+  // 5. Custom allow rules (checked alongside built-ins; custom explicit prefixes match first when specific)
+  for (const rule of overview.customCommandRules) {
+    if (rule.enabled && matchCommandPrefix(command, rule.pattern)) {
+      if (rule.action === 'allow_auto') {
+        return {
+          command,
+          decision: 'allow_auto',
+          matchedSource: 'custom_allow',
+          matchedRule: rule.pattern,
+          reason: rule.note
+            ? `命中自定义白名单「${rule.pattern}」（${rule.note}），允许免审批自动执行。`
+            : `命中自定义白名单「${rule.pattern}」，允许免审批自动执行。`,
+        }
+      }
+      return {
+        command,
+        decision: 'require_confirm',
+        matchedSource: 'custom_allow',
+        matchedRule: rule.pattern,
+        reason: rule.note
+          ? `命中自定义白名单「${rule.pattern}」（${rule.note}），执行前需由人工弹窗审批。`
+          : `命中自定义白名单「${rule.pattern}」，执行前需由人工弹窗审批。`,
+      }
+    }
+  }
+
+  // 6. Built-in read-only commands + readable roots
+  const builtinCmd = overview.builtinCommands.find((c) => c.name === firstBin)
+  if (builtinCmd) {
+    if (!builtinCmd.enabled) {
+      return {
+        command,
+        decision: 'blocked',
+        matchedSource: 'unmatched',
+        matchedRule: builtinCmd.name,
+        reason: `内置只读命令「${builtinCmd.name}」已被管理员手动停用。`,
+      }
+    }
+    if (DEMO_FILE_READ_BINS.has(firstBin)) {
+      const enabledRoots = overview.readonlyRoots.filter((r) => r.enabled).map((r) => r.path)
+      const pathArgs = tokens.slice(1).filter((t) => t.startsWith('/'))
+      for (const p of pathArgs) {
+        const ok = enabledRoots.some((root) => p === root || p.startsWith(`${root}/`))
+        if (!ok) {
+          return {
+            command,
+            decision: 'blocked',
+            matchedSource: 'unmatched',
+            matchedRule: p,
+            reason: `路径「${p}」不在已启用的可读目录白名单中，请先在「可读目录白名单」中添加该目录。`,
+          }
+        }
+      }
+    }
+    return {
+      command,
+      decision: 'allow_auto',
+      matchedSource: 'builtin_allow',
+      matchedRule: builtinCmd.name,
+      reason: `命中内置只读白名单「${builtinCmd.name}」（${builtinCmd.description}），允许自动巡检。`,
+    }
+  }
+
+  return {
+    command,
+    decision: 'blocked',
+    matchedSource: 'unmatched',
+    matchedRule: '',
+    reason: `命令「${firstBin}」未命中任何内置或自定义放行规则，需添加自定义命令白名单或开启主机临时调试。`,
+  }
 }
 
 function createInitialDemoState(): DemoState {
@@ -2105,6 +2781,8 @@ function createInitialDemoState(): DemoState {
     auditLogs,
     claudeConfig,
     claudePolicies,
+    claudeToolPolicyOverrides: {},
+    claudeCommandRules: createInitialDemoCommandRules(tsRecent),
     claudeSessions: {
       [welcomeSessionId]: welcomeSession,
     },
@@ -4246,6 +4924,188 @@ export async function handleDemoApiRequest<T>(
 
   if (pathname === '/api/v1/claude/policies' && method === 'GET') {
     return makeResponse(200, { items: Object.values(state.claudePolicies) }, rawUrl, accept)
+  }
+
+  // Visual AI Permissions Matrix & Dynamic SSH Command/Directory Allowlist
+  if (pathname === '/api/v1/claude/permissions' && method === 'GET') {
+    return makeResponse(200, buildDemoPermissionsOverview(state), rawUrl, accept)
+  }
+
+  if (pathname === '/api/v1/claude/permissions/tools' && method === 'PUT') {
+    const req = body as unknown as UpdateClaudeToolPoliciesRequest
+    const updates = Array.isArray(req?.updates) ? req.updates : []
+    const validTools = new Map<string, ReadonlyArray<ClaudeToolPolicyMode>>()
+    for (const d of DEMO_CLAUDE_TOOL_DOMAINS) {
+      for (const t of d.tools) validTools.set(t.name, t.allowedModes)
+    }
+    for (const u of updates) {
+      const allowed = validTools.get(u.toolName)
+      if (!allowed) {
+        return makeResponse(400, { error: `未知能力项：${u.toolName}` }, rawUrl, accept)
+      }
+      if (!allowed.includes(u.mode)) {
+        return makeResponse(400, { error: `能力 ${u.toolName} 不支持模式 ${u.mode}` }, rawUrl, accept)
+      }
+      state.claudeToolPolicyOverrides[u.toolName] = u.mode
+    }
+    recordAudit({
+      actor: DEMO_ACTOR,
+      targetType: 'claude',
+      targetLabel: 'AI 权限矩阵',
+      action: 'claude_tool_policy_update',
+      result: 'success',
+      detail: `演示模式已更新 ${updates.length} 项 AI 能力权限。`,
+      viaConfirmation: false,
+    })
+    return makeResponse(200, buildDemoPermissionsOverview(state), rawUrl, accept)
+  }
+
+  if (pathname === '/api/v1/claude/permissions/tools/reset' && method === 'POST') {
+    state.claudeToolPolicyOverrides = {}
+    recordAudit({
+      actor: DEMO_ACTOR,
+      targetType: 'claude',
+      targetLabel: 'AI 权限矩阵',
+      action: 'claude_tool_policy_reset',
+      result: 'success',
+      detail: '演示模式已恢复全部 AI 能力权限为默认值。',
+      viaConfirmation: false,
+    })
+    return makeResponse(200, buildDemoPermissionsOverview(state), rawUrl, accept)
+  }
+
+  if (pathname === '/api/v1/claude/permissions/rules/reset' && method === 'POST') {
+    state.claudeCommandRules = []
+    recordAudit({
+      actor: DEMO_ACTOR,
+      targetType: 'claude',
+      targetLabel: 'AI 命令白名单',
+      action: 'claude_command_rule_reset',
+      result: 'success',
+      detail: '演示模式已清空自定义命令与目录规则，恢复默认白名单。',
+      viaConfirmation: false,
+    })
+    return makeResponse(200, buildDemoPermissionsOverview(state), rawUrl, accept)
+  }
+
+  if (pathname === '/api/v1/claude/permissions/rules/test' && method === 'POST') {
+    const cmd = typeof body.command === 'string' ? body.command : ''
+    return makeResponse(200, evaluateDemoCommandRule(state, cmd), rawUrl, accept)
+  }
+
+  if (pathname === '/api/v1/claude/permissions/rules' && method === 'POST') {
+    const req = body as unknown as CreateClaudeCommandRuleRequest
+    const ruleType = req?.ruleType as ClaudeCommandRuleType
+    const pattern = typeof req?.pattern === 'string' ? req.pattern.trim() : ''
+    if (!pattern) {
+      return makeResponse(400, { error: '规则内容不能为空' }, rawUrl, accept)
+    }
+
+    if (ruleType === 'custom_allow_cmd') {
+      if (DEMO_SHELL_META_RE.test(pattern)) {
+        return makeResponse(
+          400,
+          { error: '安全限制：命令白名单禁止包含 ; && || > < ` $( 或换行符' },
+          rawUrl,
+          accept,
+        )
+      }
+      const action: ClaudeCommandRuleAction =
+        req.action === 'require_confirm' ? 'require_confirm' : 'allow_auto'
+      const firstBin = pattern.split(/\s+/)[0] ?? ''
+      if (action === 'allow_auto' && DEMO_REDLINE_DANGEROUS_COMMANDS.includes(firstBin)) {
+        return makeResponse(
+          400,
+          { error: `L0 安全红线：高危命令「${firstBin}」禁止设为免审批自动放行` },
+          rawUrl,
+          accept,
+        )
+      }
+    } else if (ruleType === 'readonly_root') {
+      if (!pattern.startsWith('/') || pattern === '/') {
+        return makeResponse(
+          400,
+          { error: '可读目录必须是具体的绝对路径（禁止填写根目录 /）' },
+          rawUrl,
+          accept,
+        )
+      }
+      if (isDemoSecretPath(pattern)) {
+        return makeResponse(
+          400,
+          { error: `L0 安全红线：禁止将敏感路径「${pattern}」加入可读目录白名单` },
+          rawUrl,
+          accept,
+        )
+      }
+    }
+
+    const ts = nowIso()
+    const existing = state.claudeCommandRules.find(
+      (r) => r.ruleType === ruleType && r.pattern === pattern,
+    )
+    const defaultAction: ClaudeCommandRuleAction =
+      ruleType === 'custom_deny' ? 'deny' : req.action ?? 'allow_auto'
+    if (existing) {
+      existing.action = req.action ?? existing.action
+      existing.enabled = typeof req.enabled === 'boolean' ? req.enabled : true
+      if (typeof req.note === 'string') existing.note = req.note.trim()
+      existing.updatedAt = ts
+    } else {
+      state.claudeCommandRules.push({
+        id: nextId('rule'),
+        ruleType,
+        pattern,
+        action: defaultAction,
+        enabled: typeof req.enabled === 'boolean' ? req.enabled : true,
+        note: typeof req.note === 'string' ? req.note.trim() : '',
+        createdAt: ts,
+        updatedAt: ts,
+      })
+    }
+    return makeResponse(200, buildDemoPermissionsOverview(state), rawUrl, accept)
+  }
+
+  const ruleIdMatch = pathname.match(/^\/api\/v1\/claude\/permissions\/rules\/([^/]+)$/)
+  if (ruleIdMatch) {
+    const ruleId = decodeURIComponent(ruleIdMatch[1]!)
+    const idx = state.claudeCommandRules.findIndex((r) => r.id === ruleId)
+    if (idx < 0) {
+      return makeResponse(404, { error: '规则不存在' }, rawUrl, accept)
+    }
+    if (method === 'PATCH') {
+      const req = body as unknown as UpdateClaudeCommandRuleRequest
+      const target = state.claudeCommandRules[idx]!
+      if (
+        target.ruleType === 'custom_allow_cmd' &&
+        req.action === 'allow_auto' &&
+        DEMO_REDLINE_DANGEROUS_COMMANDS.includes(target.pattern.split(/\s+/)[0] ?? '')
+      ) {
+        return makeResponse(
+          400,
+          { error: `L0 安全红线：高危命令「${target.pattern}」禁止设为免审批自动放行` },
+          rawUrl,
+          accept,
+        )
+      }
+      if (typeof req.enabled === 'boolean') {
+        target.enabled = req.enabled
+        if (
+          !req.action &&
+          (target.ruleType === 'builtin_cmd_override' || target.ruleType === 'readonly_root')
+        ) {
+          target.action = req.enabled ? 'allow_auto' : 'deny'
+        }
+      }
+      if (req.action) target.action = req.action
+      if (typeof req.note === 'string') target.note = req.note.trim()
+      target.updatedAt = nowIso()
+      return makeResponse(200, buildDemoPermissionsOverview(state), rawUrl, accept)
+    }
+    if (method === 'DELETE') {
+      state.claudeCommandRules.splice(idx, 1)
+      return makeResponse(200, buildDemoPermissionsOverview(state), rawUrl, accept)
+    }
   }
 
   const hostPolicyMatch = pathname.match(/^\/api\/v1\/claude\/hosts\/([^/]+)\/policy$/)

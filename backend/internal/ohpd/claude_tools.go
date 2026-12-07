@@ -48,8 +48,11 @@ const (
 // ClaudeToolSpec defines a single tool exposed to both the native SSE Agent and MCP /api/v1/mcp.
 type ClaudeToolSpec struct {
 	Name          string
+	Domain        string // "host_read" | "host_ops" | "dns" | "bt_panel" | "ssh"
+	Label         string
 	Category      string // "read" | "write" | "debug"
 	ExecutionMode string // "api" | "ssh"
+	DefaultMode   string // "auto" | "confirm"
 	Description   string
 	InputSchema   json.RawMessage
 }
@@ -182,142 +185,289 @@ var (
 	}
 )
 
-// claudeToolCatalog returns all Plan 1 tools, plus Plan 2 ssh_debug_exec when includeDebug is true.
+// claudeToolCatalog returns all 26 core tools across 5 capability domains, plus
+// ssh_debug_exec (27 total) when includeDebug is true.
 func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
 	tools := []ClaudeToolSpec{
+		// Domain 1: host_read (14 tools, default auto)
 		{
 			Name:          "list_hosts",
+			Domain:        "host_read",
+			Label:         "列出宿主机",
 			Category:      "read",
 			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "列出所有已纳管宿主机及其在线状态、CPU/内存/磁盘指标、异常摘要与 AI 授权级别。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 		},
 		{
 			Name:          "get_host_detail",
+			Domain:        "host_read",
+			Label:         "查看宿主机详情",
 			Category:      "read",
 			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "获取指定宿主机的完整实时快照（指标、磁盘挂载、Docker 容器、systemd 服务、Nginx 站点、监听端口、防火墙与活跃异常）。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID，如 host-ubuntu-main"}},"required":["hostId"]}`),
 		},
 		{
 			Name:          "list_services",
+			Domain:        "host_read",
+			Label:         "列出业务服务",
 			Category:      "read",
 			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "列出所有业务项目与服务实例及其运行状态和宿主机分布。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 		},
 		{
 			Name:          "list_domains",
+			Domain:        "host_read",
+			Label:         "列出域名资产",
 			Category:      "read",
 			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "列出已纳管的域名资产、DNS 解析记录数量、NS 委托与域名端点健康状态。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 		},
 		{
 			Name:          "read_docker_logs",
+			Domain:        "host_read",
+			Label:         "读取容器日志",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "读取指定宿主机上某个 Docker 容器的最新日志。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"container":{"type":"string","description":"Docker 容器名"},"tail":{"type":"integer","description":"返回末尾行数，默认 100，最大 500"}},"required":["hostId","container"]}`),
 		},
 		{
 			Name:          "inspect_docker",
+			Domain:        "host_read",
+			Label:         "检查容器配置",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "查看指定 Docker 容器的配置摘要（镜像、重启策略、端口映射、挂载卷、网络与脱敏后的环境变量键名）。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"container":{"type":"string"}},"required":["hostId","container"]}`),
 		},
 		{
 			Name:          "read_compose_file",
+			Domain:        "host_read",
+			Label:         "读取 Compose 编排",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "读取指定宿主机上 Docker Compose 项目的编排文件内容（修改前必须先读取）。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"project":{"type":"string","description":"Compose 项目名"}},"required":["hostId","project"]}`),
 		},
 		{
 			Name:          "read_systemd_unit",
+			Domain:        "host_read",
+			Label:         "读取 systemd 单元",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "读取指定宿主机上 systemd 服务单元文件内容（修改前必须先读取）。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"unit":{"type":"string","description":"systemd 单元名，如 nginx.service"}},"required":["hostId","unit"]}`),
 		},
 		{
 			Name:          "read_journalctl",
+			Domain:        "host_read",
+			Label:         "读取系统服务日志",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "通过 SSH 实时查看指定宿主机上某个 systemd 服务的 journalctl 最近日志。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"unit":{"type":"string","description":"systemd 单元名，如 nginx.service"},"lines":{"type":"integer","description":"日志行数，默认 80，最大 300"}},"required":["hostId","unit"]}`),
 		},
 		{
 			Name:          "list_host_processes",
+			Domain:        "host_read",
+			Label:         "查询实时进程",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "实时获取指定宿主机的进程列表（CPU/内存/RSS/监听端口）。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"}},"required":["hostId"]}`),
 		},
 		{
 			Name:          "get_live_network",
+			Domain:        "host_read",
+			Label:         "查询端口与防火墙",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "实时获取指定宿主机的监听端口列表与 UFW 防火墙规则。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"}},"required":["hostId"]}`),
 		},
 		{
 			Name:          "nginx_test",
+			Domain:        "host_read",
+			Label:         "检测 Nginx 配置",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "在指定宿主机上执行只读 nginx -t 配置语法检测。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"}},"required":["hostId"]}`),
 		},
 		{
 			Name:          "open_web_ssh",
+			Domain:        "host_read",
+			Label:         "打开 Web SSH 终端",
 			Category:      "read",
 			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "为指定一台或多台主机生成一键打开面板内交互式 Web SSH 终端的入口（适用于用户要求打开 SSH 终端或运行 htop/vim/tmux 等全屏交互命令时）",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"单个宿主机 ID（可选）"},"hostIds":{"type":"array","items":{"type":"string"},"description":"多个宿主机 ID 列表（可选；若 hostId 与 hostIds 均为空，则默认选择所有在线且未禁用 AI 的主机）"},"initialCommand":{"type":"string","description":"打开终端后供用户一键运行的建议命令，如 htop（可选，单行，最多 120 字符）"},"reason":{"type":"string","description":"打开终端的目的说明（可选）"}}}`),
 		},
 		{
 			Name:          "inspect_host_disk_usage",
+			Domain:        "host_read",
+			Label:         "深度巡检磁盘空间",
 			Category:      "read",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "只读深度巡检指定宿主机的磁盘空间占用与可清理空间（df -hT、docker system df 与悬空镜像、journalctl 日志体积、常见目录 du 汇总、>20MB 大文件 Top 15 及可选额外目录），在 read_only 模式下即可直接执行。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"paths":{"type":"array","items":{"type":"string"},"description":"可选额外要统计的绝对目录路径列表（最多 6 个，禁止敏感目录）"}},"required":["hostId"]}`),
 		},
-		{
-			Name:          "ssh_readonly_inspect",
-			Category:      "read",
-			ExecutionMode: "ssh",
-			Description:   "通过严格白名单校验的只读 SSH 排查命令工具（支持 df/du/ls/stat/find只读/head/tail/grep/sort/uniq/awk只读/ps/top -b/ss/ip/systemctl status/journalctl只读/docker ps|images|system df|logs|inspect|stats --no-stream/nginx -t/ufw status/curl只读 及安全管道 |），在 read_only 模式下即可执行。",
-			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"command":{"type":"string","description":"只读排查命令（支持安全管道 |，禁止重定向/链式/写命令）"},"timeoutSec":{"type":"integer","description":"超时秒数（5~45，默认 20）"}},"required":["hostId","command"]}`),
-		},
+
+		// Domain 2: host_ops (3 tools, default confirm)
 		{
 			Name:          "run_host_action",
+			Domain:        "host_ops",
+			Label:         "执行白名单运维动作",
 			Category:      "write",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeConfirm,
 			Description:   "在指定宿主机上执行白名单运维操作（docker_restart/start/stop/update、docker_compose_restart/update、systemd_restart/reload/start/stop、nginx_reload、ufw_allow/deny/limit/delete/reload、process_hup/term/kill）。受主机权限等级与安全策略约束。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"actionCode":{"type":"string","description":"白名单动作码，如 docker_restart / systemd_restart / nginx_reload"},"targetObjectId":{"type":"string","description":"目标容器名/服务名/PID/端口"},"targetLabel":{"type":"string"},"params":{"type":"object","additionalProperties":{"type":"string"}}},"required":["hostId","actionCode","targetObjectId"]}`),
 		},
 		{
 			Name:          "write_compose_file",
+			Domain:        "host_ops",
+			Label:         "更新 Compose 编排",
 			Category:      "write",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeConfirm,
 			Description:   "更新指定宿主机上 Docker Compose 编排文件（自动校验语法、自动备份并在失败时回滚）。请先使用 read_compose_file 读取原始内容。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"project":{"type":"string"},"content":{"type":"string","description":"完整的 YAML 文件内容"},"applyUp":{"type":"boolean","description":"写入后是否执行 docker compose up -d"},"reason":{"type":"string","description":"变更原因"}},"required":["hostId","project","content"]}`),
 		},
 		{
 			Name:          "write_systemd_unit",
+			Domain:        "host_ops",
+			Label:         "更新 systemd 单元",
 			Category:      "write",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeConfirm,
 			Description:   "更新指定宿主机上 systemd 单元文件（自动备份、可选 daemon-reload 与重启）。请先使用 read_systemd_unit 读取原始内容。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"unit":{"type":"string"},"content":{"type":"string","description":"完整的 systemd unit 文件内容"},"daemonReload":{"type":"boolean"},"restartUnit":{"type":"boolean"},"reason":{"type":"string"}},"required":["hostId","unit","content"]}`),
+		},
+
+		// Domain 3: dns (5 tools)
+		{
+			Name:          "list_dns_records",
+			Domain:        "dns",
+			Label:         "查询 DNS 解析记录",
+			Category:      "read",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
+			Description:   "按域名 ID 或域名名称查询已同步/权威 DNS 解析记录（id、type、name、value、ttl、proxied）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"domainId":{"type":"string","description":"已纳管域名 ID（可选）"},"domain":{"type":"string","description":"主域名名称，如 example.com（与 domainId 二选一）"}}}`),
+		},
+		{
+			Name:          "probe_endpoint",
+			Domain:        "dns",
+			Label:         "公网站点探测",
+			Category:      "read",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
+			Description:   "对指定公网 FQDN 或已纳管端点执行实时 DNS、TLS 证书与 HTTP 可达性探测。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"fqdn":{"type":"string","description":"要探测的公网域名，如 app.example.com（与 endpointId 二选一）"},"endpointId":{"type":"string","description":"已纳管端点 ID（可选）"}}}`),
+		},
+		{
+			Name:          "create_dns_record",
+			Domain:        "dns",
+			Label:         "新增 DNS 记录",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "在已绑定的 Cloudflare / 阿里云 / 腾讯云 DNS 托管区域中新增解析记录并同步到本地快照。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"domain":{"type":"string","description":"主域名名称，如 example.com"},"domainId":{"type":"string","description":"已纳管域名 ID（可选）"},"type":{"type":"string","enum":["A","AAAA","CNAME","TXT","MX","NS"],"description":"记录类型"},"name":{"type":"string","description":"主机记录（如 @、www、api）"},"value":{"type":"string","description":"记录值（IP、目标域名或 TXT 内容）"},"ttl":{"type":"integer","description":"TTL 秒数（可选）"},"proxied":{"type":"boolean","description":"Cloudflare 代理状态（可选）"},"priority":{"type":"integer","description":"MX 优先级（可选）"},"line":{"type":"string","description":"解析线路（可选）"},"reason":{"type":"string","description":"变更原因（可选）"}},"required":["domain","type","name","value"]}`),
+		},
+		{
+			Name:          "update_dns_record",
+			Domain:        "dns",
+			Label:         "修改 DNS 记录",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "修改已托管域名下的指定 DNS 解析记录并同步最新结果。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"domain":{"type":"string","description":"主域名名称"},"domainId":{"type":"string"},"recordId":{"type":"string","description":"来自 list_dns_records 的记录 ID"},"type":{"type":"string","description":"记录类型"},"name":{"type":"string","description":"主机记录"},"value":{"type":"string","description":"新的记录值"},"ttl":{"type":"integer"},"proxied":{"type":"boolean"},"priority":{"type":"integer"},"line":{"type":"string"},"reason":{"type":"string"}},"required":["domain","recordId","type","name","value"]}`),
+		},
+		{
+			Name:          "delete_dns_record",
+			Domain:        "dns",
+			Label:         "删除 DNS 记录",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "删除已托管域名下的指定 DNS 解析记录并写入审计日志。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"domain":{"type":"string","description":"主域名名称"},"domainId":{"type":"string"},"recordId":{"type":"string","description":"来自 list_dns_records 的记录 ID"},"reason":{"type":"string"}},"required":["domain","recordId"]}`),
+		},
+
+		// Domain 4: bt_panel (3 tools)
+		{
+			Name:          "bt_list_sites",
+			Domain:        "bt_panel",
+			Label:         "查询宝塔网站",
+			Category:      "read",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
+			Description:   "查询指定宿主机已绑定宝塔面板中的网站列表与 SSL 证书摘要（绝不暴露宝塔 API Key）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"}},"required":["hostId"]}`),
+		},
+		{
+			Name:          "bt_create_reverse_proxy_site",
+			Domain:        "bt_panel",
+			Label:         "宝塔新建反代网站",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "通过宝塔官方 API 在指定宿主机创建纯静态站点并配置反向代理规则。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"domain":{"type":"string","description":"站点绑定域名（FQDN）"},"proxyUrl":{"type":"string","description":"后端反代目标 URL，如 http://127.0.0.1:19113"},"proxyName":{"type":"string","description":"可选代理规则名称"},"note":{"type":"string","description":"站点备注（可选）"},"enableWs":{"type":"boolean","description":"是否保持 WebSocket 友好配置"},"disableCache":{"type":"boolean","description":"是否关闭代理缓存（推荐用于动态应用与 SSE）"},"reason":{"type":"string","description":"变更原因（可选）"}},"required":["hostId","domain","proxyUrl"]}`),
+		},
+		{
+			Name:          "bt_set_site_ssl",
+			Domain:        "bt_panel",
+			Label:         "宝塔配置 SSL 证书",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "为指定宿主机的宝塔网站部署 SSL 证书并可选开启强制 HTTPS；支持通过 copyFromSite 在服务端直接复用同机已有站点（如泛域名）证书，私钥绝不进入模型上下文。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"siteName":{"type":"string","description":"目标宝塔站点域名"},"copyFromSite":{"type":"string","description":"可选：从同机已有宝塔站点直接复用证书与私钥（推荐，零私钥暴露）"},"certPem":{"type":"string","description":"可选：PEM 证书内容（未使用 copyFromSite 时提供）"},"keyPem":{"type":"string","description":"可选：PEM 私钥内容（未使用 copyFromSite 时提供）"},"forceHttps":{"type":"boolean","description":"是否同步开启强制 HTTPS"},"reason":{"type":"string","description":"变更原因（可选）"}},"required":["hostId","siteName"]}`),
+		},
+
+		// Domain 5: ssh (2 tools)
+		{
+			Name:          "ssh_readonly_inspect",
+			Domain:        "ssh",
+			Label:         "白名单 SSH 命令",
+			Category:      "read",
+			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeAuto,
+			Description:   "通过动态白名单校验的 SSH 排查命令工具（支持内置只读命令、用户自定义命令白名单、动态可读目录及安全管道 |，禁止写重定向与安全红线命令）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"command":{"type":"string","description":"要执行的白名单 SSH 命令（支持安全管道 |，禁止重定向/高危命令）"},"timeoutSec":{"type":"integer","description":"超时秒数（5~45，默认 20）"}},"required":["hostId","command"]}`),
 		},
 	}
 
 	if includeDebug {
 		tools = append(tools, ClaudeToolSpec{
 			Name:          "ssh_debug_exec",
+			Domain:        "ssh",
+			Label:         "临时 SSH 调试通道",
 			Category:      "debug",
 			ExecutionMode: "ssh",
+			DefaultMode:   ClaudeToolModeConfirm,
 			Description:   "【临时 SSH 调试通道】仅在目标主机已开启且未过期的临时调试窗口内可用。通过 SSH 执行只读或排查命令（严禁破坏性命令、停止 sshd/ohp-* 或读取 /etc/ohp/* 密钥）。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string"},"command":{"type":"string","description":"要执行的 Linux 排查命令"},"timeoutSec":{"type":"integer","description":"超时秒数（5~60，默认 30）"}},"required":["hostId","command"]}`),
 		})
@@ -1182,431 +1332,442 @@ func validateReadOnlyInspectCommand(command string) string {
 		if !ok {
 			return fmt.Sprintf("只读命令拒绝：非法的可执行文件路径 %q。", tokens[0])
 		}
-		args := tokens[1:]
-
-		if claudeReadOnlySimpleBins[bin] {
-			continue
+		if reason := validateReadOnlySegmentWithPolicy(bin, tokens[1:], nil, claudeReadOnlyAllowedRoots); reason != "" {
+			return reason
 		}
+	}
 
-		switch bin {
-		case "cat":
-			if len(args) == 0 {
+	return ""
+}
+
+// validateReadOnlySegmentWithPolicy validates a single parsed command segment against
+// the built-in read-only rules, respecting disabled built-in commands and dynamic allowed roots.
+func validateReadOnlySegmentWithPolicy(bin string, args []string, disabledBuiltins map[string]bool, allowedRoots []string) string {
+	if disabledBuiltins != nil && disabledBuiltins[bin] {
+		return fmt.Sprintf("只读命令拒绝：内置命令 %q 已在权限中心被停用。", bin)
+	}
+	if claudeReadOnlySimpleBins[bin] {
+		return ""
+	}
+
+	switch bin {
+	case "cat":
+		if len(args) == 0 {
+			return ""
+		}
+		for _, a := range args {
+			if strings.HasPrefix(a, "-") && a != "-" {
 				continue
 			}
-			for _, a := range args {
-				if strings.HasPrefix(a, "-") && a != "-" {
-					continue
-				}
-				if !isAllowedReadOnlyFilePath(a) {
-					return fmt.Sprintf("只读命令拒绝：cat 仅允许读取安全只读目录（/var/log、/proc、/sys、/etc/nginx、/etc/systemd、/etc/hosts、/etc/os-release、/tmp、/www/wwwlogs），拒绝 %q。", a)
-				}
+			if !isAllowedReadOnlyFilePathWithRoots(a, allowedRoots) {
+				return fmt.Sprintf("只读命令拒绝：cat 仅允许读取安全只读目录文件，拒绝 %q。", a)
 			}
+		}
 
-		case "head", "tail":
-			for i := 0; i < len(args); i++ {
-				a := args[i]
-				if a == "-n" || a == "-c" || a == "--lines" || a == "--bytes" {
-					i++ // skip numeric value
-					continue
-				}
-				if strings.HasPrefix(a, "-") {
-					continue
-				}
-				if !isAllowedReadOnlyFilePath(a) {
-					return fmt.Sprintf("只读命令拒绝：%s 仅允许读取安全只读目录文件，拒绝 %q。", bin, a)
-				}
+	case "head", "tail":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-n" || a == "-c" || a == "--lines" || a == "--bytes" {
+				i++ // skip numeric value
+				continue
 			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			if !isAllowedReadOnlyFilePathWithRoots(a, allowedRoots) {
+				return fmt.Sprintf("只读命令拒绝：%s 仅允许读取安全只读目录文件，拒绝 %q。", bin, a)
+			}
+		}
 
-		case "grep", "egrep", "fgrep":
-			hasExplicitPattern := false
-			positionalIdx := 0
-			for i := 0; i < len(args); i++ {
-				a := args[i]
-				switch {
-				case a == "-e" || a == "--regexp":
-					hasExplicitPattern = true
-					i++
-					continue
-				case strings.HasPrefix(a, "--regexp="):
-					hasExplicitPattern = true
-					continue
-				case a == "-f" || a == "--file":
-					if i+1 >= len(args) || !isAllowedReadOnlyFilePath(args[i+1]) {
-						return "只读命令拒绝：grep -f 仅允许读取安全只读目录文件。"
-					}
-					hasExplicitPattern = true
-					i++
-					continue
-				case strings.HasPrefix(a, "--file="):
-					if !isAllowedReadOnlyFilePath(strings.TrimPrefix(a, "--file=")) {
-						return "只读命令拒绝：grep --file 仅允许读取安全只读目录文件。"
-					}
-					hasExplicitPattern = true
-					continue
-				case a == "-m" || a == "-A" || a == "-B" || a == "-C":
-					i++
-					continue
-				case strings.HasPrefix(a, "-"):
-					continue
+	case "grep", "egrep", "fgrep":
+		hasExplicitPattern := false
+		positionalIdx := 0
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			switch {
+			case a == "-e" || a == "--regexp":
+				hasExplicitPattern = true
+				i++
+				continue
+			case strings.HasPrefix(a, "--regexp="):
+				hasExplicitPattern = true
+				continue
+			case a == "-f" || a == "--file":
+				if i+1 >= len(args) || !isAllowedReadOnlyFilePathWithRoots(args[i+1], allowedRoots) {
+					return "只读命令拒绝：grep -f 仅允许读取安全只读目录文件。"
 				}
-				// First positional argument is the pattern unless -e/-f was provided.
-				if !hasExplicitPattern && positionalIdx == 0 {
-					positionalIdx++
-					continue
+				hasExplicitPattern = true
+				i++
+				continue
+			case strings.HasPrefix(a, "--file="):
+				if !isAllowedReadOnlyFilePathWithRoots(strings.TrimPrefix(a, "--file="), allowedRoots) {
+					return "只读命令拒绝：grep --file 仅允许读取安全只读目录文件。"
 				}
+				hasExplicitPattern = true
+				continue
+			case a == "-m" || a == "-A" || a == "-B" || a == "-C":
+				i++
+				continue
+			case strings.HasPrefix(a, "-"):
+				continue
+			}
+			// First positional argument is the pattern unless -e/-f was provided.
+			if !hasExplicitPattern && positionalIdx == 0 {
 				positionalIdx++
-				if !isAllowedReadOnlyFilePath(a) {
-					return fmt.Sprintf("只读命令拒绝：%s 仅允许读取安全只读目录文件，拒绝 %q。", bin, a)
-				}
+				continue
 			}
+			positionalIdx++
+			if !isAllowedReadOnlyFilePathWithRoots(a, allowedRoots) {
+				return fmt.Sprintf("只读命令拒绝：%s 仅允许读取安全只读目录文件，拒绝 %q。", bin, a)
+			}
+		}
 
-		case "sort":
-			for _, a := range args {
-				if a == "-o" || a == "--output" || strings.HasPrefix(a, "--output=") {
-					return "只读命令拒绝：sort 禁止使用 -o/--output 写入文件。"
-				}
+	case "sort":
+		for _, a := range args {
+			if a == "-o" || a == "--output" || strings.HasPrefix(a, "--output=") {
+				return "只读命令拒绝：sort 禁止使用 -o/--output 写入文件。"
 			}
+		}
 
-		case "awk":
-			hasProgram := false
-			for i := 0; i < len(args); i++ {
-				a := args[i]
-				la := strings.ToLower(a)
-				switch {
-				case a == "-f" || a == "--file" || strings.HasPrefix(a, "-f") || strings.HasPrefix(la, "--file="):
-					return "只读命令拒绝：awk 禁止使用 -f/--file 加载外部脚本文件。"
-				case a == "-i" || a == "--include" || strings.HasPrefix(a, "-i") || strings.HasPrefix(la, "--include="):
-					return "只读命令拒绝：awk 禁止使用 -i/--include（含 inplace 写文件扩展）。"
-				case a == "-l" || a == "--load" || strings.HasPrefix(a, "-l") || strings.HasPrefix(la, "--load="):
-					return "只读命令拒绝：awk 禁止使用 -l/--load 加载动态扩展。"
-				case a == "-F" || a == "-v":
-					i++ // skip field separator or variable assignment value
-					continue
-				case strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-v"):
-					continue
-				case a == "-e" || a == "--source":
-					if i+1 >= len(args) {
-						return "只读命令拒绝：awk -e 缺少脚本文本。"
-					}
-					i++
-					hasProgram = true
-					if reason := validateAwkReadOnlyProgram(args[i]); reason != "" {
-						return reason
-					}
-					continue
-				case strings.HasPrefix(a, "-"):
-					continue
+	case "awk":
+		hasProgram := false
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			la := strings.ToLower(a)
+			switch {
+			case a == "-f" || a == "--file" || strings.HasPrefix(a, "-f") || strings.HasPrefix(la, "--file="):
+				return "只读命令拒绝：awk 禁止使用 -f/--file 加载外部脚本文件。"
+			case a == "-i" || a == "--include" || strings.HasPrefix(a, "-i") || strings.HasPrefix(la, "--include="):
+				return "只读命令拒绝：awk 禁止使用 -i/--include（含 inplace 写文件扩展）。"
+			case a == "-l" || a == "--load" || strings.HasPrefix(a, "-l") || strings.HasPrefix(la, "--load="):
+				return "只读命令拒绝：awk 禁止使用 -l/--load 加载动态扩展。"
+			case a == "-F" || a == "-v":
+				i++ // skip field separator or variable assignment value
+				continue
+			case strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-v"):
+				continue
+			case a == "-e" || a == "--source":
+				if i+1 >= len(args) {
+					return "只读命令拒绝：awk -e 缺少脚本文本。"
 				}
-				if !hasProgram {
-					hasProgram = true
-					if reason := validateAwkReadOnlyProgram(a); reason != "" {
-						return reason
-					}
-					continue
+				i++
+				hasProgram = true
+				if reason := validateAwkReadOnlyProgram(args[i]); reason != "" {
+					return reason
 				}
-				if !isAllowedReadOnlyFilePath(a) {
-					return fmt.Sprintf("只读命令拒绝：awk 仅允许读取安全只读目录文件，拒绝 %q。", a)
-				}
+				continue
+			case strings.HasPrefix(a, "-"):
+				continue
 			}
+			if !hasProgram {
+				hasProgram = true
+				if reason := validateAwkReadOnlyProgram(a); reason != "" {
+					return reason
+				}
+				continue
+			}
+			if !isAllowedReadOnlyFilePathWithRoots(a, allowedRoots) {
+				return fmt.Sprintf("只读命令拒绝：awk 仅允许读取安全只读目录文件，拒绝 %q。", a)
+			}
+		}
 
-		case "find":
-			for _, a := range args {
-				la := strings.ToLower(a)
-				switch la {
-				case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
-					return fmt.Sprintf("只读命令拒绝：find 禁止使用 %s 参数。", a)
-				}
+	case "find":
+		for _, a := range args {
+			la := strings.ToLower(a)
+			switch la {
+			case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
+				return fmt.Sprintf("只读命令拒绝：find 禁止使用 %s 参数。", a)
 			}
+		}
 
-		case "top":
-			hasBatch := false
-			for _, a := range args {
-				if a == "-b" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'b')) {
-					hasBatch = true
-					break
-				}
-			}
-			if !hasBatch {
-				return "只读命令拒绝：top 必须携带 -b 批处理参数（如 top -bn1），防止交互阻塞。"
-			}
-
-		case "ip":
-			for _, a := range args {
-				switch strings.ToLower(a) {
-				case "add", "del", "delete", "set", "change", "replace", "flush", "monitor", "netns", "tuntap", "xfrm":
-					return fmt.Sprintf("只读命令拒绝：ip 禁止执行变更子命令 %q。", a)
-				}
-			}
-
-		case "systemctl":
-			sub := ""
-			for _, a := range args {
-				if strings.HasPrefix(a, "-") {
-					continue
-				}
-				sub = strings.ToLower(a)
+	case "top":
+		hasBatch := false
+		for _, a := range args {
+			if a == "-b" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'b')) {
+				hasBatch = true
 				break
 			}
-			switch sub {
-			case "status", "is-active", "is-enabled", "list-units", "list-unit-files", "list-timers", "cat", "show":
-			default:
-				return fmt.Sprintf("只读命令拒绝：systemctl 仅允许只读子命令（status/is-active/list-units/cat/show 等），拒绝 %q。", sub)
-			}
-
-		case "journalctl":
-			for _, a := range args {
-				la := strings.ToLower(a)
-				if strings.HasPrefix(la, "--vacuum") || la == "--rotate" || la == "--flush" || la == "--relinquish-var" || la == "--sync" || la == "--update-catalog" {
-					return fmt.Sprintf("只读命令拒绝：journalctl 禁止使用变更参数 %q。", a)
-				}
-			}
-
-		case "docker":
-			if len(args) == 0 {
-				return "只读命令拒绝：docker 缺少只读子命令。"
-			}
-			sub := strings.ToLower(args[0])
-			switch sub {
-			case "ps", "images", "logs":
-			case "inspect":
-				return "只读命令拒绝：请使用专用的脱敏工具 inspect_docker 查看容器配置（禁止原始 docker inspect 以防泄露环境变量密钥）。"
-			case "system":
-				if len(args) < 2 || strings.ToLower(args[1]) != "df" {
-					return "只读命令拒绝：docker system 仅允许 df。"
-				}
-			case "volume", "network":
-				if len(args) < 2 || strings.ToLower(args[1]) != "ls" {
-					return fmt.Sprintf("只读命令拒绝：docker %s 仅允许 ls。", sub)
-				}
-			case "compose":
-				if len(args) < 2 || (strings.ToLower(args[1]) != "ps" && strings.ToLower(args[1]) != "ls") {
-					return "只读命令拒绝：docker compose 仅允许 ps / ls。"
-				}
-			case "stats":
-				hasNoStream := false
-				for _, a := range args[1:] {
-					if a == "--no-stream" {
-						hasNoStream = true
-						break
-					}
-				}
-				if !hasNoStream {
-					return "只读命令拒绝：docker stats 必须携带 --no-stream 参数。"
-				}
-			default:
-				return fmt.Sprintf("只读命令拒绝：docker 禁止子命令 %q。", sub)
-			}
-
-		case "nginx":
-			if len(args) == 0 {
-				return "只读命令拒绝：nginx 仅允许 -t / -T / -v / -V。"
-			}
-			for _, a := range args {
-				switch a {
-				case "-t", "-T", "-v", "-V":
-				default:
-					return fmt.Sprintf("只读命令拒绝：nginx 禁止参数 %q。", a)
-				}
-			}
-
-		case "sed":
-			hasExpr := false
-			for i := 0; i < len(args); i++ {
-				a := args[i]
-				la := strings.ToLower(a)
-				switch {
-				case a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(la, "--in-place="):
-					return "只读命令拒绝：sed 禁止使用 -i/--in-place 原地修改文件。"
-				case a == "-f" || a == "--file" || strings.HasPrefix(la, "--file="):
-					return "只读命令拒绝：sed 禁止使用 -f/--file 加载外部脚本。"
-				case a == "-e" || a == "--expression":
-					if i+1 >= len(args) {
-						return "只读命令拒绝：sed -e 缺少表达式。"
-					}
-					i++
-					hasExpr = true
-					expr := strings.ToLower(args[i])
-					if strings.Contains(expr, "w ") || strings.Contains(expr, "w/") || strings.HasSuffix(expr, "e") || strings.Contains(expr, ";e") {
-						return "只读命令拒绝：sed 禁止使用写文件或执行命令指令。"
-					}
-					continue
-				case strings.HasPrefix(a, "-"):
-					continue
-				}
-				if !hasExpr {
-					hasExpr = true
-					expr := strings.ToLower(a)
-					if strings.Contains(expr, "w ") || strings.Contains(expr, "w/") || strings.HasSuffix(expr, "e") || strings.Contains(expr, ";e") {
-						return "只读命令拒绝：sed 禁止使用写文件或执行命令指令。"
-					}
-					continue
-				}
-				if !isAllowedReadOnlyFilePath(a) {
-					return fmt.Sprintf("只读命令拒绝：sed 仅允许读取安全只读目录文件，拒绝 %q。", a)
-				}
-			}
-
-		case "ping", "ping6":
-			hasCount := false
-			for _, a := range args {
-				if a == "-c" || (strings.HasPrefix(a, "-c") && len(a) > 2) {
-					hasCount = true
-					break
-				}
-			}
-			if !hasCount {
-				return "只读命令拒绝：ping 必须携带 -c 次数上限（如 ping -c 3），防止无限阻塞。"
-			}
-
-		case "iotop":
-			hasBatch := false
-			for _, a := range args {
-				if a == "-b" || a == "--batch" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'b')) {
-					hasBatch = true
-					break
-				}
-			}
-			if !hasBatch {
-				return "只读命令拒绝：iotop 必须携带 -b 批处理参数，防止交互阻塞。"
-			}
-
-		case "mtr":
-			hasReport := false
-			for _, a := range args {
-				if a == "-r" || a == "--report" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'r')) {
-					hasReport = true
-					break
-				}
-			}
-			if !hasReport {
-				return "只读命令拒绝：mtr 必须携带 -r/--report 非交互参数。"
-			}
-
-		case "crontab":
-			hasList := false
-			for i := 0; i < len(args); i++ {
-				a := args[i]
-				switch a {
-				case "-l":
-					hasList = true
-				case "-u":
-					i++ // allow viewing specific user's crontab
-				default:
-					return fmt.Sprintf("只读命令拒绝：crontab 仅允许 -l 只读查看，拒绝 %q。", a)
-				}
-			}
-			if !hasList {
-				return "只读命令拒绝：crontab 仅允许 -l 只读查看。"
-			}
-
-		case "openssl":
-			if len(args) == 0 {
-				return "只读命令拒绝：openssl 缺少只读子命令。"
-			}
-			switch strings.ToLower(args[0]) {
-			case "x509", "s_client", "version", "ciphers", "verify":
-				for _, a := range args[1:] {
-					if a == "-out" || a == "-keyout" || strings.HasPrefix(a, "-out=") {
-						return "只读命令拒绝：openssl 禁止写入输出文件。"
-					}
-				}
-			default:
-				return fmt.Sprintf("只读命令拒绝：openssl 仅允许 x509/s_client/version/ciphers/verify 只读排查，拒绝 %q。", args[0])
-			}
-
-		case "sysctl":
-			for _, a := range args {
-				la := strings.ToLower(a)
-				if la == "-w" || la == "--write" || la == "-p" || la == "--load" || la == "--system" || strings.Contains(a, "=") {
-					return fmt.Sprintf("只读命令拒绝：sysctl 仅允许只读查询，拒绝修改参数 %q。", a)
-				}
-			}
-
-		case "fail2ban-client":
-			if len(args) == 0 {
-				return "只读命令拒绝：fail2ban-client 缺少只读子命令。"
-			}
-			switch strings.ToLower(args[0]) {
-			case "status", "get", "version", "ping":
-			default:
-				return fmt.Sprintf("只读命令拒绝：fail2ban-client 仅允许 status/get/version/ping，拒绝 %q。", args[0])
-			}
-
-		case "dpkg":
-			if len(args) == 0 {
-				return "只读命令拒绝：dpkg 缺少只读查询参数。"
-			}
-			allowedDpkg := false
-			for _, a := range args {
-				switch a {
-				case "-l", "--list", "-s", "--status", "-L", "--listfiles", "-S", "--search", "--print-architecture":
-					allowedDpkg = true
-				case "-i", "--install", "-r", "--remove", "-P", "--purge", "--configure", "--unpack":
-					return fmt.Sprintf("只读命令拒绝：dpkg 禁止变更参数 %q。", a)
-				}
-			}
-			if !allowedDpkg {
-				return "只读命令拒绝：dpkg 仅允许 -l/-s/-L/-S 只读查询。"
-			}
-
-		case "apt", "apt-cache":
-			if len(args) == 0 {
-				return fmt.Sprintf("只读命令拒绝：%s 缺少只读子命令。", bin)
-			}
-			switch strings.ToLower(args[0]) {
-			case "list", "show", "policy", "search", "depends", "rdepends", "stats":
-			default:
-				return fmt.Sprintf("只读命令拒绝：%s 仅允许 list/show/policy/search 等只读子命令，拒绝 %q。", bin, args[0])
-			}
-
-		case "ufw":
-			if len(args) == 0 || strings.ToLower(args[0]) != "status" {
-				return "只读命令拒绝：ufw 仅允许 status。"
-			}
-			for _, a := range args[1:] {
-				switch strings.ToLower(a) {
-				case "verbose", "numbered":
-				default:
-					return fmt.Sprintf("只读命令拒绝：ufw status 禁止参数 %q。", a)
-				}
-			}
-
-		case "curl":
-			for i := 0; i < len(args); i++ {
-				a := args[i]
-				la := strings.ToLower(a)
-				switch {
-				case a == "-X" || a == "--request":
-					if i+1 >= len(args) {
-						return "只读命令拒绝：curl -X 缺少方法参数。"
-					}
-					method := strings.ToUpper(args[i+1])
-					if method != "GET" && method != "HEAD" {
-						return fmt.Sprintf("只读命令拒绝：curl 禁止使用写方法 %s。", method)
-					}
-					i++
-				case strings.HasPrefix(la, "--request="):
-					method := strings.ToUpper(strings.TrimPrefix(a, "--request="))
-					if method != "GET" && method != "HEAD" {
-						return fmt.Sprintf("只读命令拒绝：curl 禁止使用写方法 %s。", method)
-					}
-				case a == "-d" || strings.HasPrefix(la, "--data") || a == "-F" || strings.HasPrefix(la, "--form") || a == "-T" || la == "--upload-file" || a == "-O" || la == "--remote-name" || a == "-K" || la == "--config":
-					return fmt.Sprintf("只读命令拒绝：curl 禁止使用上传/写文件参数 %q。", a)
-				case a == "-o" || a == "--output":
-					if i+1 >= len(args) || args[i+1] != "/dev/null" {
-						return "只读命令拒绝：curl -o 仅允许输出到 /dev/null。"
-					}
-					i++
-				case strings.HasPrefix(a, "--output="):
-					if strings.TrimPrefix(a, "--output=") != "/dev/null" {
-						return "只读命令拒绝：curl --output 仅允许输出到 /dev/null。"
-					}
-				}
-			}
-
-		default:
-			return fmt.Sprintf("只读命令拒绝：命令 %q 不在只读白名单中。", bin)
 		}
+		if !hasBatch {
+			return "只读命令拒绝：top 必须携带 -b 批处理参数（如 top -bn1），防止交互阻塞。"
+		}
+
+	case "ip":
+		for _, a := range args {
+			switch strings.ToLower(a) {
+			case "add", "del", "delete", "set", "change", "replace", "flush", "monitor", "netns", "tuntap", "xfrm":
+				return fmt.Sprintf("只读命令拒绝：ip 禁止执行变更子命令 %q。", a)
+			}
+		}
+
+	case "systemctl":
+		sub := ""
+		for _, a := range args {
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			sub = strings.ToLower(a)
+			break
+		}
+		switch sub {
+		case "status", "is-active", "is-enabled", "list-units", "list-unit-files", "list-timers", "cat", "show":
+		default:
+			return fmt.Sprintf("只读命令拒绝：systemctl 仅允许只读子命令（status/is-active/list-units/cat/show 等），拒绝 %q。", sub)
+		}
+
+	case "journalctl":
+		for _, a := range args {
+			la := strings.ToLower(a)
+			if strings.HasPrefix(la, "--vacuum") || la == "--rotate" || la == "--flush" || la == "--relinquish-var" || la == "--sync" || la == "--update-catalog" {
+				return fmt.Sprintf("只读命令拒绝：journalctl 禁止使用变更参数 %q。", a)
+			}
+		}
+
+	case "docker":
+		if len(args) == 0 {
+			return "只读命令拒绝：docker 缺少只读子命令。"
+		}
+		sub := strings.ToLower(args[0])
+		switch sub {
+		case "ps", "images", "logs":
+		case "inspect":
+			return "只读命令拒绝：请使用专用的脱敏工具 inspect_docker 查看容器配置（禁止原始 docker inspect 以防泄露环境变量密钥）。"
+		case "system":
+			if len(args) < 2 || strings.ToLower(args[1]) != "df" {
+				return "只读命令拒绝：docker system 仅允许 df。"
+			}
+		case "volume", "network":
+			if len(args) < 2 || strings.ToLower(args[1]) != "ls" {
+				return fmt.Sprintf("只读命令拒绝：docker %s 仅允许 ls。", sub)
+			}
+		case "compose":
+			if len(args) < 2 || (strings.ToLower(args[1]) != "ps" && strings.ToLower(args[1]) != "ls") {
+				return "只读命令拒绝：docker compose 仅允许 ps / ls。"
+			}
+		case "stats":
+			hasNoStream := false
+			for _, a := range args[1:] {
+				if a == "--no-stream" {
+					hasNoStream = true
+					break
+				}
+			}
+			if !hasNoStream {
+				return "只读命令拒绝：docker stats 必须携带 --no-stream 参数。"
+			}
+		default:
+			return fmt.Sprintf("只读命令拒绝：docker 禁止子命令 %q。", sub)
+		}
+
+	case "nginx":
+		if len(args) == 0 {
+			return "只读命令拒绝：nginx 仅允许 -t / -T / -v / -V。"
+		}
+		for _, a := range args {
+			switch a {
+			case "-t", "-T", "-v", "-V":
+			default:
+				return fmt.Sprintf("只读命令拒绝：nginx 禁止参数 %q。", a)
+			}
+		}
+
+	case "sed":
+		hasExpr := false
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			la := strings.ToLower(a)
+			switch {
+			case a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(la, "--in-place="):
+				return "只读命令拒绝：sed 禁止使用 -i/--in-place 原地修改文件。"
+			case a == "-f" || a == "--file" || strings.HasPrefix(la, "--file="):
+				return "只读命令拒绝：sed 禁止使用 -f/--file 加载外部脚本。"
+			case a == "-e" || a == "--expression":
+				if i+1 >= len(args) {
+					return "只读命令拒绝：sed -e 缺少表达式。"
+				}
+				i++
+				hasExpr = true
+				expr := strings.ToLower(args[i])
+				if strings.Contains(expr, "w ") || strings.Contains(expr, "w/") || strings.HasSuffix(expr, "e") || strings.Contains(expr, ";e") {
+					return "只读命令拒绝：sed 禁止使用写文件或执行命令指令。"
+				}
+				continue
+			case strings.HasPrefix(a, "-"):
+				continue
+			}
+			if !hasExpr {
+				hasExpr = true
+				expr := strings.ToLower(a)
+				if strings.Contains(expr, "w ") || strings.Contains(expr, "w/") || strings.HasSuffix(expr, "e") || strings.Contains(expr, ";e") {
+					return "只读命令拒绝：sed 禁止使用写文件或执行命令指令。"
+				}
+				continue
+			}
+			if !isAllowedReadOnlyFilePathWithRoots(a, allowedRoots) {
+				return fmt.Sprintf("只读命令拒绝：sed 仅允许读取安全只读目录文件，拒绝 %q。", a)
+			}
+		}
+
+	case "ping", "ping6":
+		hasCount := false
+		for _, a := range args {
+			if a == "-c" || (strings.HasPrefix(a, "-c") && len(a) > 2) {
+				hasCount = true
+				break
+			}
+		}
+		if !hasCount {
+			return "只读命令拒绝：ping 必须携带 -c 次数上限（如 ping -c 3），防止无限阻塞。"
+		}
+
+	case "iotop":
+		hasBatch := false
+		for _, a := range args {
+			if a == "-b" || a == "--batch" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'b')) {
+				hasBatch = true
+				break
+			}
+		}
+		if !hasBatch {
+			return "只读命令拒绝：iotop 必须携带 -b 批处理参数，防止交互阻塞。"
+		}
+
+	case "mtr":
+		hasReport := false
+		for _, a := range args {
+			if a == "-r" || a == "--report" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'r')) {
+				hasReport = true
+				break
+			}
+		}
+		if !hasReport {
+			return "只读命令拒绝：mtr 必须携带 -r/--report 非交互参数。"
+		}
+
+	case "crontab":
+		hasList := false
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			switch a {
+			case "-l":
+				hasList = true
+			case "-u":
+				i++ // allow viewing specific user's crontab
+			default:
+				return fmt.Sprintf("只读命令拒绝：crontab 仅允许 -l 只读查看，拒绝 %q。", a)
+			}
+		}
+		if !hasList {
+			return "只读命令拒绝：crontab 仅允许 -l 只读查看。"
+		}
+
+	case "openssl":
+		if len(args) == 0 {
+			return "只读命令拒绝：openssl 缺少只读子命令。"
+		}
+		switch strings.ToLower(args[0]) {
+		case "x509", "s_client", "version", "ciphers", "verify":
+			for _, a := range args[1:] {
+				if a == "-out" || a == "-keyout" || strings.HasPrefix(a, "-out=") {
+					return "只读命令拒绝：openssl 禁止写入输出文件。"
+				}
+			}
+		default:
+			return fmt.Sprintf("只读命令拒绝：openssl 仅允许 x509/s_client/version/ciphers/verify 只读排查，拒绝 %q。", args[0])
+		}
+
+	case "sysctl":
+		for _, a := range args {
+			la := strings.ToLower(a)
+			if la == "-w" || la == "--write" || la == "-p" || la == "--load" || la == "--system" || strings.Contains(a, "=") {
+				return fmt.Sprintf("只读命令拒绝：sysctl 仅允许只读查询，拒绝修改参数 %q。", a)
+			}
+		}
+
+	case "fail2ban-client":
+		if len(args) == 0 {
+			return "只读命令拒绝：fail2ban-client 缺少只读子命令。"
+		}
+		switch strings.ToLower(args[0]) {
+		case "status", "get", "version", "ping":
+		default:
+			return fmt.Sprintf("只读命令拒绝：fail2ban-client 仅允许 status/get/version/ping，拒绝 %q。", args[0])
+		}
+
+	case "dpkg":
+		if len(args) == 0 {
+			return "只读命令拒绝：dpkg 缺少只读查询参数。"
+		}
+		allowedDpkg := false
+		for _, a := range args {
+			switch a {
+			case "-l", "--list", "-s", "--status", "-L", "--listfiles", "-S", "--search", "--print-architecture":
+				allowedDpkg = true
+			case "-i", "--install", "-r", "--remove", "-P", "--purge", "--configure", "--unpack":
+				return fmt.Sprintf("只读命令拒绝：dpkg 禁止变更参数 %q。", a)
+			}
+		}
+		if !allowedDpkg {
+			return "只读命令拒绝：dpkg 仅允许 -l/-s/-L/-S 只读查询。"
+		}
+
+	case "apt", "apt-cache":
+		if len(args) == 0 {
+			return fmt.Sprintf("只读命令拒绝：%s 缺少只读子命令。", bin)
+		}
+		switch strings.ToLower(args[0]) {
+		case "list", "show", "policy", "search", "depends", "rdepends", "stats":
+		default:
+			return fmt.Sprintf("只读命令拒绝：%s 仅允许 list/show/policy/search 等只读子命令，拒绝 %q。", bin, args[0])
+		}
+
+	case "ufw":
+		if len(args) == 0 || strings.ToLower(args[0]) != "status" {
+			return "只读命令拒绝：ufw 仅允许 status。"
+		}
+		for _, a := range args[1:] {
+			switch strings.ToLower(a) {
+			case "verbose", "numbered":
+			default:
+				return fmt.Sprintf("只读命令拒绝：ufw status 禁止参数 %q。", a)
+			}
+		}
+
+	case "curl":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			la := strings.ToLower(a)
+			switch {
+			case a == "-X" || a == "--request":
+				if i+1 >= len(args) {
+					return "只读命令拒绝：curl -X 缺少方法参数。"
+				}
+				method := strings.ToUpper(args[i+1])
+				if method != "GET" && method != "HEAD" {
+					return fmt.Sprintf("只读命令拒绝：curl 禁止使用写方法 %s。", method)
+				}
+				i++
+			case strings.HasPrefix(la, "--request="):
+				method := strings.ToUpper(strings.TrimPrefix(a, "--request="))
+				if method != "GET" && method != "HEAD" {
+					return fmt.Sprintf("只读命令拒绝：curl 禁止使用写方法 %s。", method)
+				}
+			case a == "-d" || strings.HasPrefix(la, "--data") || a == "-F" || strings.HasPrefix(la, "--form") || a == "-T" || la == "--upload-file" || a == "-O" || la == "--remote-name" || a == "-K" || la == "--config":
+				return fmt.Sprintf("只读命令拒绝：curl 禁止使用上传/写文件参数 %q。", a)
+			case a == "-o" || a == "--output":
+				if i+1 >= len(args) || args[i+1] != "/dev/null" {
+					return "只读命令拒绝：curl -o 仅允许输出到 /dev/null。"
+				}
+				i++
+			case strings.HasPrefix(a, "--output="):
+				if strings.TrimPrefix(a, "--output=") != "/dev/null" {
+					return "只读命令拒绝：curl --output 仅允许输出到 /dev/null。"
+				}
+			}
+		}
+
+	default:
+		return fmt.Sprintf("只读命令拒绝：命令 %q 不在只读白名单中。", bin)
 	}
 
 	return ""
@@ -2025,8 +2186,29 @@ func (s *Server) executeClaudeToolInner(
 	}
 
 	// =========================================================================
-	// 4-GATE AUTHORIZATION + HARD KERNEL GUARDRAILS
+	// 4-GATE AUTHORIZATION + PERMISSION MATRIX + HARD KERNEL GUARDRAILS
 	// =========================================================================
+
+	// Gate 0: DB-backed Capability Permission Matrix (deny / confirm / auto).
+	effectiveMode, policyOverridden := s.resolveEffectiveToolPolicy(ctx, spec)
+	if effectiveMode == ClaudeToolModeDeny {
+		label := spec.Label
+		if label == "" {
+			label = toolName
+		}
+		msg := fmt.Sprintf("工具「%s」(%s) 已在「插件与设置 → Claude AI 与权限 → 能力权限矩阵」中被设为禁用，本次调用已拦截。", label, toolName)
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false)
+		return ClaudeToolExecResult{
+			Status:   "blocked",
+			Category: spec.Category,
+			HostID:   hostID,
+			HostName: hostName,
+			Summary:  fmt.Sprintf("%s（权限矩阵已禁用）", toolName),
+			Output:   msg,
+			AuditID:  aid,
+			IsError:  true,
+		}
+	}
 
 	// Gate 1: Global Write Kill Switch blocks ALL write & debug tools unconditionally.
 	if (spec.Category == "write" || spec.Category == "debug") && cfg.GlobalWriteKillSwitch {
@@ -2115,9 +2297,35 @@ func (s *Server) executeClaudeToolInner(
 		}
 	}
 
+	// Gate 0b: Read tool explicitly configured as "confirm" in permission matrix
+	// requires approval before running (even on full_access hosts).
+	if spec.Category == "read" && effectiveMode == ClaudeToolModeConfirm {
+		approvalHostName := hostName
+		if approvalHostName == "" {
+			if spec.Domain == "dns" {
+				approvalHostName = "全局域名管理"
+			} else {
+				approvalHostName = "全局控制面"
+			}
+		}
+		summary := fmt.Sprintf("执行「%s」(%s)", spec.Label, toolName)
+		if _, blockedRes := s.maybeAwaitWriteApproval(
+			ctx, policy, execCtx, hostID, approvalHostName, toolName, summary,
+			sanitizeApprovalArgsJSON(toolName, rawArgs), "", string(rawArgs), true, recordAudit,
+		); blockedRes != nil {
+			return *blockedRes
+		}
+	}
+
 	// =========================================================================
 	// EXECUTE BY TOOL
 	// =========================================================================
+	if dnsBtRes, handled := s.executeClaudeDNSAndBaotaTool(ctx, spec, effectiveMode, policy, hostID, hostName, rawArgs, execCtx, now, recordAudit); handled {
+		return dnsBtRes
+	}
+
+	forceWriteConfirm := effectiveMode == ClaudeToolModeConfirm && policyOverridden
+
 	switch toolName {
 	case "list_hosts":
 		hosts, err := s.store.ListHosts(ctx, now)
@@ -2545,33 +2753,83 @@ func (s *Server) executeClaudeToolInner(
 		}
 		_ = json.Unmarshal(rawArgs, &a)
 		cmd := strings.TrimSpace(a.Command)
-		// On full_access hosts (when global write kill switch is OFF), honor the admin's
-		// explicit full authorization and enforce the kernel hard guardrails instead of
-		// the narrow read-only whitelist; keep strict read-only whitelist on read_only /
-		// confirm_write hosts or whenever global kill switch is active.
+		rules, _ := s.store.ListClaudeCommandRules(ctx)
+
+		// On full_access hosts (when global write kill switch is OFF), enforce L0 redlines
+		// AND enabled custom_deny rules; otherwise evaluate full dynamic SSH rule engine
+		// (L0 redlines -> custom_deny -> built-in overrides & dynamic roots -> custom_allow_cmd).
 		useFullAccessGuard := policy.PermissionTier == "full_access" && !cfg.GlobalWriteKillSwitch
-		var blockReason string
+		var approvedID string
 		if useFullAccessGuard {
-			blockReason = validateDebugShellCommand(cmd)
-		} else {
-			blockReason = validateReadOnlyInspectCommand(cmd)
-		}
-		if blockReason != "" {
-			label := "只读白名单拦截"
-			if useFullAccessGuard {
-				label = "安全策略拦截"
+			blockReason := validateDebugShellCommand(cmd)
+			if blockReason == "" {
+				_, _, _, customDenies := deriveDynamicSSHPolicy(rules)
+				if len(customDenies) > 0 {
+					var segToks [][]string
+					if toks, err := tokenizeShellWords(cmd); err == nil && len(toks) > 0 {
+						segToks = [][]string{toks}
+					}
+					if denyRule, matched := matchCustomDenyRules(cmd, segToks, customDenies); matched {
+						blockReason = fmt.Sprintf("命中自定义禁止规则 %q，已拦截执行。", denyRule.Pattern)
+					}
+				}
 			}
-			aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("%s命令（%s）：%s", label, truncateString(cmd, 120), blockReason), false)
-			return ClaudeToolExecResult{
-				Status:   "blocked",
-				Category: spec.Category,
-				HostID:   hostID,
-				HostName: hostName,
-				Summary:  fmt.Sprintf("ssh_readonly_inspect（%s）", label),
-				Command:  cmd,
-				Output:   blockReason,
-				AuditID:  aid,
-				IsError:  true,
+			if blockReason != "" {
+				aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("安全策略拦截命令（%s）：%s", truncateString(cmd, 120), blockReason), false)
+				return ClaudeToolExecResult{
+					Status:   "blocked",
+					Category: spec.Category,
+					HostID:   hostID,
+					HostName: hostName,
+					Summary:  "ssh_readonly_inspect（安全策略拦截）",
+					Command:  cmd,
+					Output:   blockReason,
+					AuditID:  aid,
+					IsError:  true,
+				}
+			}
+		} else {
+			evalRes := evaluateSSHCommandRule(cmd, rules)
+			switch evalRes.Decision {
+			case "blocked":
+				aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("命令规则拦截（%s，source=%s）：%s", truncateString(cmd, 120), evalRes.MatchedSource, evalRes.Reason), false)
+				return ClaudeToolExecResult{
+					Status:   "blocked",
+					Category: spec.Category,
+					HostID:   hostID,
+					HostName: hostName,
+					Summary:  "ssh_readonly_inspect（命令白名单拦截）",
+					Command:  cmd,
+					Output:   evalRes.Reason,
+					AuditID:  aid,
+					IsError:  true,
+				}
+			case ClaudeRuleActionRequireConfirm:
+				if cfg.GlobalWriteKillSwitch {
+					msg := "全局 AI 写权限急停开关已开启，已拦截需审批的自定义 SSH 命令。"
+					aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, fmt.Sprintf("全局急停拦截自定义命令（%s）：%s", truncateString(cmd, 120), msg), false)
+					return ClaudeToolExecResult{
+						Status:   "blocked",
+						Category: spec.Category,
+						HostID:   hostID,
+						HostName: hostName,
+						Summary:  "ssh_readonly_inspect（全局急停已拦截）",
+						Command:  cmd,
+						Output:   msg,
+						AuditID:  aid,
+						IsError:  true,
+					}
+				}
+				summary := fmt.Sprintf("执行自定义审批命令：%s", truncateString(cmd, 80))
+				diffAfter := fmt.Sprintf("宿主机: %s (%s)\n匹配规则: %s\n命令: %s", hostName, hostID, evalRes.MatchedRule, cmd)
+				var blockedRes *ClaudeToolExecResult
+				approvedID, blockedRes = s.maybeAwaitWriteApproval(
+					ctx, policy, execCtx, hostID, hostName, toolName, summary,
+					string(rawArgs), "", diffAfter, true, recordAudit,
+				)
+				if blockedRes != nil {
+					return *blockedRes
+				}
 			}
 		}
 
@@ -2585,31 +2843,33 @@ func (s *Server) executeClaudeToolInner(
 		rawOut, err := s.runStreamingSSHCommand(ctx, hostID, cmd, timeout, execCtx.Callbacks.OnChunk)
 		trimmed, trunc := truncateHeadTail(rawOut, claudeMaxToolOutputBytes)
 		if err != nil {
-			aid := recordAudit("claude_tool_exec", protocol.AuditResultFailed, fmt.Sprintf("在「%s」执行只读命令失败：%s（%v）", hostName, truncateString(cmd, 160), err), false)
+			aid := recordAudit("claude_tool_exec", protocol.AuditResultFailed, fmt.Sprintf("在「%s」执行只读命令失败：%s（%v）", hostName, truncateString(cmd, 160), err), approvedID != "")
 			return ClaudeToolExecResult{
-				Status:    "error",
-				Category:  spec.Category,
-				HostID:    hostID,
-				HostName:  hostName,
-				Summary:   fmt.Sprintf("只读排查命令退出异常：%s", truncateString(cmd, 60)),
-				Command:   cmd,
-				Output:    strings.TrimSpace(trimmed + "\n" + err.Error()),
-				Truncated: trunc,
-				AuditID:   aid,
-				IsError:   true,
+				Status:     "error",
+				Category:   spec.Category,
+				HostID:     hostID,
+				HostName:   hostName,
+				Summary:    fmt.Sprintf("只读排查命令退出异常：%s", truncateString(cmd, 60)),
+				Command:    cmd,
+				Output:     strings.TrimSpace(trimmed + "\n" + err.Error()),
+				Truncated:  trunc,
+				ApprovalID: approvedID,
+				AuditID:    aid,
+				IsError:    true,
 			}
 		}
-		aid := recordAudit("claude_tool_exec", protocol.AuditResultSuccess, fmt.Sprintf("在「%s」执行只读排查命令：%s", hostName, truncateString(cmd, 200)), false)
+		aid := recordAudit("claude_tool_exec", protocol.AuditResultSuccess, fmt.Sprintf("在「%s」执行只读排查命令：%s", hostName, truncateString(cmd, 200)), approvedID != "")
 		return ClaudeToolExecResult{
-			Status:    "success",
-			Category:  spec.Category,
-			HostID:    hostID,
-			HostName:  hostName,
-			Summary:   fmt.Sprintf("只读排查：%s", truncateString(cmd, 60)),
-			Command:   cmd,
-			Output:    trimmed,
-			Truncated: trunc,
-			AuditID:   aid,
+			Status:     "success",
+			Category:   spec.Category,
+			HostID:     hostID,
+			HostName:   hostName,
+			Summary:    fmt.Sprintf("只读排查：%s", truncateString(cmd, 60)),
+			Command:    cmd,
+			Output:     trimmed,
+			Truncated:  trunc,
+			ApprovalID: approvedID,
+			AuditID:    aid,
 		}
 
 	case "open_web_ssh":
@@ -2775,7 +3035,7 @@ func (s *Server) executeClaudeToolInner(
 		diffBefore := fmt.Sprintf("宿主机: %s (%s)\n动作: %s\n目标: %s", hostName, hostID, normAction, target)
 		diffAfter := fmt.Sprintf("将在宿主机 %s 上执行 %s（目标：%s，参数：%s）", hostName, normAction, target, string(rawArgs))
 
-		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, diffAfter, recordAudit)
+		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, diffAfter, forceWriteConfirm, recordAudit)
 		if blockedRes != nil {
 			return *blockedRes
 		}
@@ -2858,7 +3118,7 @@ func (s *Server) executeClaudeToolInner(
 			diffBefore = cur.Content
 		}
 		summary := fmt.Sprintf("修改 Compose 编排文件 %s（applyUp=%t）", project, a.ApplyUp)
-		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, a.Content, recordAudit)
+		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, a.Content, forceWriteConfirm, recordAudit)
 		if blockedRes != nil {
 			return *blockedRes
 		}
@@ -2932,7 +3192,7 @@ func (s *Server) executeClaudeToolInner(
 			diffBefore = cur.Content
 		}
 		summary := fmt.Sprintf("修改 systemd 单元 %s（reload=%t, restart=%t）", unit, a.DaemonReload, a.RestartUnit)
-		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, a.Content, recordAudit)
+		approvedID, blockedRes := s.maybeAwaitWriteApproval(ctx, policy, execCtx, hostID, hostName, toolName, summary, string(rawArgs), diffBefore, a.Content, forceWriteConfirm, recordAudit)
 		if blockedRes != nil {
 			return *blockedRes
 		}
@@ -3007,6 +3267,46 @@ func (s *Server) executeClaudeToolInner(
 			}
 		}
 
+		// Enforce enabled custom_deny rules on ssh_debug_exec too (even on full_access hosts).
+		if rules, rerr := s.store.ListClaudeCommandRules(ctx); rerr == nil && len(rules) > 0 {
+			_, _, _, customDenies := deriveDynamicSSHPolicy(rules)
+			if len(customDenies) > 0 {
+				var segToks [][]string
+				if toks, err := tokenizeShellWords(cmd); err == nil && len(toks) > 0 {
+					segToks = [][]string{toks}
+				}
+				if denyRule, matched := matchCustomDenyRules(cmd, segToks, customDenies); matched {
+					msg := fmt.Sprintf("命中自定义禁止规则 %q，已拦截执行。", denyRule.Pattern)
+					aid := recordAudit("claude_debug_exec", protocol.AuditResultBlocked, fmt.Sprintf("拦截调试命令（%s）：%s", truncateString(cmd, 120), msg), false)
+					return ClaudeToolExecResult{
+						Status:   "blocked",
+						Category: spec.Category,
+						HostID:   hostID,
+						HostName: hostName,
+						Summary:  "ssh_debug_exec（自定义黑名单拦截）",
+						Command:  cmd,
+						Output:   msg,
+						AuditID:  aid,
+						IsError:  true,
+					}
+				}
+			}
+		}
+
+		var dbgApprovedID string
+		if forceWriteConfirm {
+			summary := fmt.Sprintf("执行临时 SSH 调试命令：%s", truncateString(cmd, 60))
+			diffAfter := fmt.Sprintf("宿主机: %s (%s)\n调试命令: %s", hostName, hostID, cmd)
+			var blockedRes *ClaudeToolExecResult
+			dbgApprovedID, blockedRes = s.maybeAwaitWriteApproval(
+				ctx, policy, execCtx, hostID, hostName, toolName, summary,
+				string(rawArgs), "", diffAfter, true, recordAudit,
+			)
+			if blockedRes != nil {
+				return *blockedRes
+			}
+		}
+
 		timeout := claudeDebugDefaultTimeout
 		if a.TimeoutSec >= 5 && a.TimeoutSec <= 60 {
 			timeout = time.Duration(a.TimeoutSec) * time.Second
@@ -3017,31 +3317,33 @@ func (s *Server) executeClaudeToolInner(
 		rawOut, err := s.runStreamingSSHCommand(ctx, hostID, cmd, timeout, execCtx.Callbacks.OnChunk)
 		trimmed, trunc := truncateHeadTail(rawOut, claudeMaxToolOutputBytes)
 		if err != nil {
-			aid := recordAudit("claude_debug_exec", protocol.AuditResultFailed, fmt.Sprintf("执行调试命令失败：%s（%v）", truncateString(cmd, 160), err), false)
+			aid := recordAudit("claude_debug_exec", protocol.AuditResultFailed, fmt.Sprintf("执行调试命令失败：%s（%v）", truncateString(cmd, 160), err), dbgApprovedID != "")
 			return ClaudeToolExecResult{
-				Status:    "error",
-				Category:  spec.Category,
-				HostID:    hostID,
-				HostName:  hostName,
-				Summary:   fmt.Sprintf("调试命令退出异常：%s", truncateString(cmd, 60)),
-				Command:   cmd,
-				Output:    strings.TrimSpace(trimmed + "\n" + err.Error()),
-				Truncated: trunc,
-				AuditID:   aid,
-				IsError:   true,
+				Status:     "error",
+				Category:   spec.Category,
+				HostID:     hostID,
+				HostName:   hostName,
+				Summary:    fmt.Sprintf("调试命令退出异常：%s", truncateString(cmd, 60)),
+				Command:    cmd,
+				Output:     strings.TrimSpace(trimmed + "\n" + err.Error()),
+				Truncated:  trunc,
+				ApprovalID: dbgApprovedID,
+				AuditID:    aid,
+				IsError:    true,
 			}
 		}
-		aid := recordAudit("claude_debug_exec", protocol.AuditResultSuccess, fmt.Sprintf("在「%s」执行临时调试命令：%s", hostName, truncateString(cmd, 200)), false)
+		aid := recordAudit("claude_debug_exec", protocol.AuditResultSuccess, fmt.Sprintf("在「%s」执行临时调试命令：%s", hostName, truncateString(cmd, 200)), dbgApprovedID != "")
 		return ClaudeToolExecResult{
-			Status:    "success",
-			Category:  spec.Category,
-			HostID:    hostID,
-			HostName:  hostName,
-			Summary:   fmt.Sprintf("执行临时调试命令：%s", truncateString(cmd, 60)),
-			Command:   cmd,
-			Output:    trimmed,
-			Truncated: trunc,
-			AuditID:   aid,
+			Status:     "success",
+			Category:   spec.Category,
+			HostID:     hostID,
+			HostName:   hostName,
+			Summary:    fmt.Sprintf("执行临时调试命令：%s", truncateString(cmd, 60)),
+			Command:    cmd,
+			Output:     trimmed,
+			Truncated:  trunc,
+			ApprovalID: dbgApprovedID,
+			AuditID:    aid,
 		}
 	}
 
@@ -3054,27 +3356,33 @@ func (s *Server) executeClaudeToolInner(
 	}
 }
 
-// maybeAwaitWriteApproval enforces confirm_write Diff approval when permissionTier == "confirm_write".
+// maybeAwaitWriteApproval enforces interactive approval when permissionTier == "confirm_write"
+// or when forceConfirm is true (explicit permission matrix "confirm", DNS/Baota writes, or
+// custom_allow_cmd with action="require_confirm").
 // Returns (approvalID, nil) when authorized to proceed, or ("", blockedOrRejectedResult) when stopped.
 func (s *Server) maybeAwaitWriteApproval(
 	ctx context.Context,
 	policy ClaudeHostPolicyRecord,
 	execCtx ClaudeToolExecContext,
 	hostID, hostName, toolName, summary, argsJSON, diffBefore, diffAfter string,
+	forceConfirm bool,
 	recordAudit func(action string, result protocol.AuditResult, detail string, viaConfirm bool) string,
 ) (string, *ClaudeToolExecResult) {
-	if policy.PermissionTier == "full_access" {
+	if !forceConfirm && policy.PermissionTier == "full_access" {
 		return "", nil
 	}
-	// Permission tier is confirm_write.
+	displayTarget := strings.TrimSpace(hostName)
+	if displayTarget == "" {
+		displayTarget = "全局控制面"
+	}
 	if !execCtx.Interactive {
-		msg := fmt.Sprintf("宿主机「%s」当前授权级别为 confirm_write，无状态 MCP 调用无法跳过人工审批。请前往 OH Pilot Web 面板通过 Diff 审批卡片执行，或在主机设置中调整策略。", hostName)
+		msg := fmt.Sprintf("目标「%s」的操作「%s」需要人工审批确认，无状态 MCP 调用无法跳过审批。请前往 OH Pilot Web 面板通过 Diff 审批卡片执行，或在「Claude AI 与权限」中调整策略。", displayTarget, summary)
 		aid := recordAudit("claude_tool_exec", protocol.AuditResultBlocked, msg, false)
 		res := ClaudeToolExecResult{
 			Status:     "blocked",
 			Category:   "write",
 			HostID:     hostID,
-			HostName:   hostName,
+			HostName:   displayTarget,
 			Summary:    summary + "（需要面板 Diff 审批）",
 			Output:     msg,
 			DiffBefore: diffBefore,
@@ -3092,7 +3400,7 @@ func (s *Server) maybeAwaitWriteApproval(
 		MessageID:  execCtx.MessageID,
 		ToolCallID: execCtx.ToolCallID,
 		HostID:     hostID,
-		HostName:   hostName,
+		HostName:   displayTarget,
 		ToolName:   toolName,
 		Summary:    summary,
 		ArgsJSON:   argsJSON,

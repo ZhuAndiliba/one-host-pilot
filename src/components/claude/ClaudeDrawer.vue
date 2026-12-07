@@ -19,6 +19,7 @@ import {
   History,
   Layers,
   Loader2,
+  Lock,
   Maximize2,
   MessageSquarePlus,
   Minimize2,
@@ -33,6 +34,7 @@ import {
   Settings2,
   ShieldAlert,
   ShieldBan,
+  ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
@@ -43,6 +45,7 @@ import {
 import { InkBadge, InkDivider } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
 import ThinkingEffortSlider from '@/components/claude/ThinkingEffortSlider.vue'
+import { claudeApi } from '@/lib/claudeApi'
 import { computeLineDiff, type LineDiffResult } from '@/lib/lineDiff'
 import { registerOverlayEscape } from '@/lib/overlayStack'
 import { scopeFromSession, useClaudeStore, useViewportXl } from '@/stores/claude'
@@ -56,6 +59,7 @@ import {
   type ClaudeCleanupMode,
   type ClaudeMessageDTO,
   type ClaudeOpenWebSshTarget,
+  type ClaudePermissionsSummaryDTO,
   type ClaudeSessionSummaryDTO,
   type ClaudeThinkingEffort,
   type ClaudeToolCallRecord,
@@ -92,6 +96,33 @@ const thinkingExpandedMap = ref<Record<string, boolean>>({})
 const toolExpandedMap = ref<Record<string, boolean>>({})
 const copiedCodeKey = ref<string | null>(null)
 let copiedCodeTimer: ReturnType<typeof setTimeout> | null = null
+
+// Compact permissions overview pill state (refreshed lazily when drawer opens)
+const permissionsSummary = ref<ClaudePermissionsSummaryDTO | null>(null)
+const loadingPermissionsSummary = ref(false)
+
+async function refreshPermissionsSummary() {
+  if (loadingPermissionsSummary.value) return
+  loadingPermissionsSummary.value = true
+  try {
+    const data = await claudeApi.getPermissions()
+    permissionsSummary.value = data.summary
+  } catch {
+    // Non-blocking: drawer remains usable even if permissions endpoint is unavailable
+  } finally {
+    loadingPermissionsSummary.value = false
+  }
+}
+
+function handleOpenPermissionsCenter() {
+  void router.push({
+    path: '/plugins',
+    query: { tab: 'settings', section: 'ai' },
+  })
+  if (!isDockedLayout.value && !isFloatingLayout.value) {
+    claudeStore.closeDrawer()
+  }
+}
 
 // Responsive check for docked side-by-side layout (xl >= 1280px, shared listener)
 const isXlViewport = useViewportXl()
@@ -1080,13 +1111,184 @@ function getToolDiff(toolCall: ClaudeToolCallRecord, approval?: ClaudeApprovalDT
   return computeLineDiff(before ?? '', after ?? '')
 }
 
+const SENSITIVE_ARG_KEY_RE =
+  /(?:^|_)(?:key_?pem|private_?key|api_?key|secret|password|passwd|token|credential|auth_?header)(?:$|_)/i
+const PEM_PRIVATE_KEY_BLOCK_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g
+const PEM_CERT_BLOCK_RE =
+  /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g
+
+function redactSensitiveString(input: string): string {
+  return input
+    .replace(PEM_PRIVATE_KEY_BLOCK_RE, '[PEM PRIVATE KEY REDACTED]')
+    .replace(PEM_CERT_BLOCK_RE, '[PEM CERTIFICATE]')
+}
+
+function redactSensitiveObject(val: unknown): unknown {
+  if (typeof val === 'string') {
+    return redactSensitiveString(val)
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => redactSensitiveObject(item))
+  }
+  if (val && typeof val === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (SENSITIVE_ARG_KEY_RE.test(k)) {
+        out[k] = typeof v === 'string' && v.trim() ? '[REDACTED]' : ''
+      } else if (/^cert_?pem$/i.test(k) && typeof v === 'string' && v.includes('BEGIN CERTIFICATE')) {
+        out[k] = `[PEM 证书 · ${v.length} 字符]`
+      } else {
+        out[k] = redactSensitiveObject(v)
+      }
+    }
+    return out
+  }
+  return val
+}
+
 function formatArgsPretty(raw?: string): string {
   if (!raw) return ''
   try {
-    return JSON.stringify(JSON.parse(raw), null, 2)
+    const parsed = JSON.parse(raw) as unknown
+    return JSON.stringify(redactSensitiveObject(parsed), null, 2)
   } catch {
-    return raw
+    return redactSensitiveString(raw)
   }
+}
+
+interface ToolDisplayMeta {
+  label: string
+  icon: typeof Wrench
+}
+
+const TOOL_DISPLAY_MAP: Record<string, ToolDisplayMeta> = {
+  // Host Read
+  list_hosts: { label: '查询主机列表', icon: Server },
+  get_host_detail: { label: '查看主机详情', icon: Server },
+  list_services: { label: '查询业务服务', icon: Layers },
+  list_domains: { label: '查询域名列表', icon: Globe },
+  read_docker_logs: { label: '查看容器日志', icon: Terminal },
+  inspect_docker: { label: '检查容器配置', icon: Layers },
+  read_compose_file: { label: '读取 Compose 配置', icon: Wrench },
+  read_systemd_unit: { label: '读取 systemd 单元', icon: Wrench },
+  read_journalctl: { label: '查看 systemd 日志', icon: Terminal },
+  list_host_processes: { label: '查看主机进程', icon: Server },
+  get_live_network: { label: '查看实时网络', icon: Compass },
+  nginx_test: { label: '校验 Nginx 配置', icon: ShieldCheck },
+  inspect_host_disk_usage: { label: '检查磁盘占用', icon: Server },
+  open_web_ssh: { label: '打开交互式 SSH', icon: Terminal },
+  // Host Ops
+  run_host_action: { label: '执行主机运维动作', icon: Wrench },
+  write_compose_file: { label: '修改 Compose 配置', icon: Wrench },
+  write_systemd_unit: { label: '修改 systemd 单元', icon: Wrench },
+  // DNS (5 new tools)
+  list_dns_records: { label: '查询 DNS 解析记录', icon: Globe },
+  probe_endpoint: { label: '公网站点探测', icon: Compass },
+  create_dns_record: { label: '新增 DNS 记录', icon: Globe },
+  update_dns_record: { label: '修改 DNS 记录', icon: Globe },
+  delete_dns_record: { label: '删除 DNS 记录', icon: Globe },
+  // Baota Panel (3 new tools)
+  bt_list_sites: { label: '查询宝塔网站列表', icon: Layers },
+  bt_create_reverse_proxy_site: { label: '宝塔新建反代网站', icon: Layers },
+  bt_set_site_ssl: { label: '宝塔部署 SSL 证书', icon: Lock },
+  // SSH Channels
+  ssh_readonly_inspect: { label: 'SSH 白名单巡检', icon: Terminal },
+  ssh_debug_exec: { label: 'SSH 自由调试执行', icon: Terminal },
+}
+
+function getToolDisplayMeta(toolName: string): ToolDisplayMeta | null {
+  return TOOL_DISPLAY_MAP[toolName] ?? null
+}
+
+interface ToolParamPreviewRow {
+  label: string
+  value: string
+  mono?: boolean
+}
+
+function extractToolParamPreview(
+  toolName: string,
+  rawArgs?: string,
+): ToolParamPreviewRow[] {
+  if (!rawArgs) return []
+  let obj: Record<string, unknown>
+  try {
+    const parsed = JSON.parse(rawArgs) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+    obj = parsed as Record<string, unknown>
+  } catch {
+    return []
+  }
+
+  const str = (key: string): string => {
+    const v = obj[key]
+    return typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : ''
+  }
+  const rows: ToolParamPreviewRow[] = []
+
+  if (
+    toolName === 'create_dns_record' ||
+    toolName === 'update_dns_record' ||
+    toolName === 'delete_dns_record' ||
+    toolName === 'list_dns_records'
+  ) {
+    const domain = str('domain') || str('domainId')
+    if (domain) rows.push({ label: '域名', value: domain, mono: true })
+    if (str('recordId')) rows.push({ label: '记录 ID', value: str('recordId'), mono: true })
+    if (str('type')) rows.push({ label: '类型', value: str('type'), mono: true })
+    if (str('name')) rows.push({ label: '主机记录', value: str('name'), mono: true })
+    if (str('value')) rows.push({ label: '记录值', value: str('value'), mono: true })
+    if (str('ttl')) rows.push({ label: 'TTL', value: `${str('ttl')}s`, mono: true })
+    if (typeof obj.proxied === 'boolean') {
+      rows.push({ label: '代理', value: obj.proxied ? '已开启 (Proxied)' : '仅 DNS' })
+    }
+    if (str('reason')) rows.push({ label: '原因', value: str('reason') })
+    return rows
+  }
+
+  if (toolName === 'probe_endpoint') {
+    const target = str('fqdn') || str('endpointId')
+    if (target) rows.push({ label: '探测目标', value: target, mono: true })
+    return rows
+  }
+
+  if (toolName === 'bt_list_sites') {
+    if (str('hostId')) rows.push({ label: '主机', value: str('hostId'), mono: true })
+    if (str('search')) rows.push({ label: '关键词', value: str('search') })
+    return rows
+  }
+
+  if (toolName === 'bt_create_reverse_proxy_site') {
+    if (str('domain')) rows.push({ label: '站点域名', value: str('domain'), mono: true })
+    if (str('proxyUrl')) rows.push({ label: '反代上游', value: str('proxyUrl'), mono: true })
+    if (str('proxyName')) rows.push({ label: '代理名称', value: str('proxyName'), mono: true })
+    if (typeof obj.enableWs === 'boolean') {
+      rows.push({ label: 'WebSocket', value: obj.enableWs ? '启用' : '关闭' })
+    }
+    if (typeof obj.disableCache === 'boolean') {
+      rows.push({ label: '缓存', value: obj.disableCache ? '关闭缓存' : '默认' })
+    }
+    if (str('note')) rows.push({ label: '备注', value: str('note') })
+    return rows
+  }
+
+  if (toolName === 'bt_set_site_ssl') {
+    if (str('siteName')) rows.push({ label: '目标站点', value: str('siteName'), mono: true })
+    const copyFrom = str('copyFromSite')
+    if (copyFrom) {
+      rows.push({ label: '证书来源', value: `服务端复用自 ${copyFrom}（私钥不回传）`, mono: true })
+    } else if (str('certPem') || str('keyPem')) {
+      rows.push({ label: '证书来源', value: '自定义 PEM 证书（私钥已自动脱敏）' })
+    }
+    if (typeof obj.forceHttps === 'boolean') {
+      rows.push({ label: '强制 HTTPS', value: obj.forceHttps ? '开启' : '不开启' })
+    }
+    if (str('reason')) rows.push({ label: '原因', value: str('reason') })
+    return rows
+  }
+
+  return rows
 }
 
 function toolCategoryBadge(cat: ClaudeToolCallRecord['category']): { label: string; cls: string } {
@@ -1206,6 +1408,7 @@ watch(
   (open) => {
     if (open) {
       void claudeStore.bootstrap()
+      void refreshPermissionsSummary()
       if (!claudeStore.config.value && !claudeStore.loadingConfig.value) {
         void claudeStore.loadConfig(true)
       } else if (
@@ -1679,6 +1882,23 @@ onBeforeUnmount(() => {
               >
                 {{ formatTokens(lastContextTokens) }} ctx
               </span>
+
+              <!-- Compact Clickable AI Permissions Overview Pill -->
+              <button
+                v-if="permissionsSummary && permissionsSummary.totalTools > 0"
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 font-mono-num text-[10px] font-medium text-ink-muted transition-colors hover:border-[var(--ll-marker)] hover:bg-[var(--ll-marker-soft)]/45 hover:text-ink"
+                :title="`AI 能力权限：自动 ${permissionsSummary.autoTools} · 审批 ${permissionsSummary.confirmTools} · 禁用 ${permissionsSummary.deniedTools} · 自定义命令 ${permissionsSummary.customAllowCount} · 点击前往权限与白名单中心`"
+                @click="handleOpenPermissionsCenter"
+              >
+                <ShieldCheck class="h-3 w-3 shrink-0 text-status-ok" />
+                <span class="whitespace-nowrap">
+                  自动 {{ permissionsSummary.autoTools }} · 审批 {{ permissionsSummary.confirmTools }}
+                  <template v-if="permissionsSummary.customAllowCount > 0">
+                    · 自定义命令 {{ permissionsSummary.customAllowCount }}
+                  </template>
+                </span>
+              </button>
             </div>
 
             <div class="flex shrink-0 items-center gap-1.5">
@@ -2225,7 +2445,19 @@ onBeforeUnmount(() => {
                             />
 
                             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                              <span class="font-mono-num text-[11px] font-semibold text-ink break-all">
+                              <template v-if="getToolDisplayMeta(tc.toolName)">
+                                <component
+                                  :is="getToolDisplayMeta(tc.toolName)!.icon"
+                                  class="h-3 w-3 shrink-0 text-ink-muted"
+                                />
+                                <span class="text-[11.5px] font-semibold text-ink">
+                                  {{ getToolDisplayMeta(tc.toolName)!.label }}
+                                </span>
+                                <span class="rounded bg-muted/70 px-1 py-[0.5px] font-mono-num text-[9.5px] text-ink-muted">
+                                  {{ tc.toolName }}
+                                </span>
+                              </template>
+                              <span v-else class="font-mono-num text-[11px] font-semibold text-ink break-all">
                                 {{ tc.toolName }}
                               </span>
                               <span
@@ -2403,7 +2635,35 @@ onBeforeUnmount(() => {
                           </div>
                         </div>
 
-                        <!-- Structured Action Payload fallback when no file diff -->
+                        <!-- Readable Structured Parameter Preview (DNS / Baota, PEM-redacted) -->
+                        <div
+                          v-else-if="
+                            extractToolParamPreview(
+                              tc.toolName,
+                              findApprovalForTool(tc)?.argsJson || tc.argsJson,
+                            ).length > 0
+                          "
+                          class="space-y-1 rounded border border-border bg-card p-2 text-[11px]"
+                        >
+                          <div
+                            v-for="row in extractToolParamPreview(
+                              tc.toolName,
+                              findApprovalForTool(tc)?.argsJson || tc.argsJson,
+                            )"
+                            :key="row.label"
+                            class="flex items-baseline gap-2"
+                          >
+                            <span class="w-16 shrink-0 text-ink-muted">{{ row.label }}</span>
+                            <span
+                              class="min-w-0 flex-1 break-all text-ink"
+                              :class="row.mono ? 'font-mono-num' : ''"
+                            >
+                              {{ row.value }}
+                            </span>
+                          </div>
+                        </div>
+
+                        <!-- Structured Action Payload fallback when no file diff (PEM-redacted) -->
                         <pre
                           v-else-if="findApprovalForTool(tc)?.argsJson || tc.argsJson"
                           class="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-card p-2 font-mono-num text-[11px] text-ink"
@@ -2479,7 +2739,7 @@ onBeforeUnmount(() => {
                         <pre
                           v-if="tc.output"
                           class="max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-md border border-white/10 bg-[#131316] p-2 font-mono-num text-[11px] leading-snug text-[#ededed]"
-                        >{{ tc.output }}</pre>
+                        >{{ redactSensitiveString(tc.output) }}</pre>
                         <p v-else class="text-[11px] text-ink-faint">（暂无文本输出）</p>
 
                         <p v-if="tc.truncated" class="text-[10.5px] text-status-warn">

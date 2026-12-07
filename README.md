@@ -33,8 +33,8 @@
   同时绑定多个 Cloudflare、阿里云、腾讯云（API 3.0）与旧版 DNSPod（Token）账号，在线增删改 A/AAAA/CNAME/TXT/MX 解析记录；自动识别 Cloudflare 小黄云 CDN 代理状态并提示源站 IP 暴露风险，支持一键切换代理、检查 SSL 证书到期时间，并从域名直接跳转到对应主机的 Nginx 站点。
 - **多模型 AI 运维助手（原生内置核心）**
   - **多模型原生兼容**：同时支持 **Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、各类 API 中转站与本地 Ollama**，既可运行独立的官方 `@anthropic-ai/claude-code` 容器（支持 `--resume` 续聊、`/compact` 压缩上下文及内置协议桥），也可直接走轻量 API 直连模式。
-  - **19 个内置运维工具**：涵盖磁盘 Top 15 占用排查、悬空 Docker 镜像清理、日志查看、只读/受控 SSH 排查、Docker Compose Diff 审批、一键拉起 Web SSH 等高频动作。
-  - **透明且可控**：AI 执行命令实时投屏到右下角悬浮终端（PiP）；按主机独立设置 4 档权限（`disabled` / `read_only` / `confirm_write` / `full_access`），高危修改需你确认审批后才执行，并支持接入外部 MCP 客户端。
+  - **27 个内置运维与官方 API 工具（5 大能力域）**：涵盖主机与服务巡检（14）、服务与配置运维（3，含 Compose/systemd Diff 审批与自动回滚）、域名与 DNS（5，支持 Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析增删改查与探活）、宝塔面板联动（3，官方 API 建站/反代/SSL 配置，支持 `copyFromSite` 服务端零泄露复用证书、私钥永不进入 LLM 上下文）以及 SSH 命令通道（2）。
+  - **可视化权限矩阵与动态 SSH 白名单**：在 **「插件与设置 → 系统设置 → Claude AI 与权限」** 可按主机设置 4 档权限（`disabled` / `read_only` / `confirm_write` / `full_access`），按能力域或单工具配置 3 态策略（`自动` / `审批` / `禁用`，禁用项自动从 MCP `tools/list` 隐藏，审批项在 `full_access` 下亦强制弹窗确认），并支持动态编辑 SSH 命令/目录白名单、自定义黑名单与实时规则测试器；AI 执行命令实时投屏到右下角悬浮终端（PiP），抽屉顶栏提供「权限速览胶囊」一键直达策略页。
 - **11 个可开关内置插件 + 双外观主题**
   除不可停用的原生内置核心 **Claude AI** 外，提供 **11 个可开关内置插件**（`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`one-panel`、`domains`、`looseleaf-theme`），可在「插件与设置 → 插件中心」随时热开关；停用不用的模块仅隐藏入口，**不会删除历史数据，也不会影响服务器上的任何服务**。外观默认采用 **Vercel Geist** 风格（日间 + 柔炭灰夜间 `#111113`/`#18181b`），可按需开启 **Looseleaf** 纸墨手绘主题。
 - **被管机免开端口，安全边界清晰**
@@ -141,7 +141,7 @@ bun install && bun run dev
    - **第 2 步（可跳过）**：接入第一台主机（默认推荐当前宿主机 `127.0.0.1:19114` + `host.docker.internal`，也可选择远端 Linux；若 `bootstrap.sh` 已装本机探针会自动识别上线状态，也可跳过稍后再接）。
    - **第 3 步（可跳过）**：按需开关并快速配置扩展能力（多账号 DNS / 宝塔面板 / Claude AI 助手）。
    - **第 4 步**：确认就绪总览，点击完成即可进入主控制台。
-2. **后续维护与重访引导**：初始化完成后，随时可在 **「插件与设置」** 修改默认探针上报地址、轮换管理密钥，或点击 **「重新打开初始化引导」**（`/onboarding?revisit=1`）。若忘记自定义数据库管理密钥，可在 `.env` 临时设置 `OHP_FORCE_ENV_ADMIN_KEY=true` 并重启 `ohp-api` 回退至 `.env` 密钥恢复登录。
+2. **后续维护与重访引导**：初始化完成后，随时可在 **「插件与设置 → 系统设置」**（4 分组侧栏：`常规与外观` / `安全与凭据` / `Claude AI 与权限` / `版本与系统`）修改默认探针上报地址、轮换管理密钥、调整 AI 权限矩阵，或点击 **「重新打开初始化引导」**（`/onboarding?revisit=1`）。若忘记自定义数据库管理密钥，可在 `.env` 临时设置 `OHP_FORCE_ENV_ADMIN_KEY=true` 并重启 `ohp-api` 回退至 `.env` 密钥恢复登录。
 
 详细配置、HTTPS 反代与应急恢复请查看 [快速开始指南](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html) 与 [安全、备份与排错](https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html)。
 
@@ -165,7 +165,7 @@ AI 调用工具执行的只读命令会实时显示在右下角悬浮终端（Pi
 
 ### 3. 配置 DeepSeek、API 中转站或本地 Ollama
 
-进入 **「插件与设置 → 系统设置」** 的 AI 配置区：
+进入 **「插件与设置 → 系统设置 → Claude AI 与权限」**（`/plugins?tab=settings&section=ai`），点击 **「配置模型与接口」**：
 
 - **使用 Claude 官方或 Anthropic 协议中转站**：协议选 `Anthropic`，填入 Base URL 与 API Key，点击拉取 `/v1/models` 选择模型。
 - **使用 DeepSeek / OpenAI / Qwen / OpenAI 兼容中转站**：协议选 `OpenAI 兼容`，例如 DeepSeek 填入 `https://api.deepseek.com/v1` 和 Key 即可直接调用。

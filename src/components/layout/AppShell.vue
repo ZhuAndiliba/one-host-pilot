@@ -267,7 +267,7 @@ function handleSidebarUpdateClick() {
   if (updateStore.hasMasterUpdate.value) {
     updateStore.openMasterUpdateDialog()
   } else {
-    void router.push({ path: '/plugins', query: { tab: 'settings' } })
+    void router.push({ path: '/plugins', query: { tab: 'settings', section: 'updates' } })
   }
 }
 
@@ -675,7 +675,7 @@ function sidebarBadgeStyle(item: NavItem) {
             :class="isLooseleaf ? 'border-[var(--ll-border)]/50' : 'border-border/70'"
           >
             <RouterLink
-              :to="{ path: '/plugins', query: { tab: 'settings' } }"
+              :to="{ path: '/plugins', query: { tab: 'settings', section: 'updates' } }"
               class="font-mono-num truncate transition-colors hover:underline"
               :class="isLooseleaf ? 'text-ink-muted hover:text-ink' : ''"
               :style="isLooseleaf ? undefined : { color: 'var(--sb-muted)' }"

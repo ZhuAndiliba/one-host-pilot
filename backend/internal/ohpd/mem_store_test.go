@@ -104,8 +104,10 @@ type MemStore struct {
 	claudePolicies map[string]*ClaudeHostPolicyRecord
 	claudeSessions map[string]*protocol.ClaudeSessionSummaryDTO
 	claudeMessages map[string][]protocol.ClaudeMessageDTO
-	claudeApprovals map[string]*protocol.ClaudeApprovalDTO
-	onboarding      *SystemOnboardingRecord
+	claudeApprovals    map[string]*protocol.ClaudeApprovalDTO
+	claudeToolPolicies map[string]ClaudeToolPolicyRecord
+	claudeCommandRules map[string]*ClaudeCommandRuleRecord
+	onboarding         *SystemOnboardingRecord
 	anomalies       []*memAnomaly
 	plugins        []protocol.PluginConfig
 	audits         []protocol.AuditLogEntry
@@ -135,8 +137,10 @@ func NewMemStore() *MemStore {
 		claudePolicies:  make(map[string]*ClaudeHostPolicyRecord),
 		claudeSessions:  make(map[string]*protocol.ClaudeSessionSummaryDTO),
 		claudeMessages:  make(map[string][]protocol.ClaudeMessageDTO),
-		claudeApprovals: make(map[string]*protocol.ClaudeApprovalDTO),
-		onboarding:      &defOnboarding,
+		claudeApprovals:    make(map[string]*protocol.ClaudeApprovalDTO),
+		claudeToolPolicies: make(map[string]ClaudeToolPolicyRecord),
+		claudeCommandRules: make(map[string]*ClaudeCommandRuleRecord),
+		onboarding:         &defOnboarding,
 		plugins:         defaultTestPlugins(),
 	}
 }
@@ -2168,4 +2172,129 @@ func (m *MemStore) UpsertSystemOnboarding(_ context.Context, rec SystemOnboardin
 	cp.UpdatedAt = now.UTC()
 	m.onboarding = cp
 	return cloneOnboardingRecord(cp), nil
+}
+
+func (m *MemStore) ListClaudeToolPolicies(_ context.Context) (map[string]ClaudeToolPolicyRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]ClaudeToolPolicyRecord, len(m.claudeToolPolicies))
+	for k, v := range m.claudeToolPolicies {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (m *MemStore) UpsertClaudeToolPolicies(_ context.Context, updates []ClaudeToolPolicyRecord, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ts := now.UTC()
+	for _, u := range updates {
+		u.UpdatedAt = ts
+		m.claudeToolPolicies[u.ToolName] = u
+	}
+	return nil
+}
+
+func (m *MemStore) DeleteClaudeToolPolicy(_ context.Context, toolName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.claudeToolPolicies, toolName)
+	return nil
+}
+
+func (m *MemStore) ResetClaudeToolPolicies(_ context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.claudeToolPolicies = make(map[string]ClaudeToolPolicyRecord)
+	return nil
+}
+
+func (m *MemStore) ListClaudeCommandRules(_ context.Context) ([]ClaudeCommandRuleRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ClaudeCommandRuleRecord, 0, len(m.claudeCommandRules))
+	for _, r := range m.claudeCommandRules {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (m *MemStore) GetClaudeCommandRule(_ context.Context, id string) (*ClaudeCommandRuleRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.claudeCommandRules[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *r
+	return &cp, nil
+}
+
+func (m *MemStore) UpsertClaudeCommandRule(_ context.Context, rec ClaudeCommandRuleRecord, now time.Time) (*ClaudeCommandRuleRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ts := now.UTC()
+	for _, existing := range m.claudeCommandRules {
+		if existing.RuleType == rec.RuleType && existing.Pattern == rec.Pattern {
+			existing.Action = rec.Action
+			existing.Enabled = rec.Enabled
+			existing.Note = rec.Note
+			existing.UpdatedAt = ts
+			cp := *existing
+			return &cp, nil
+		}
+	}
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = NewID("crule")
+	}
+	rec.CreatedAt = ts
+	rec.UpdatedAt = ts
+	cp := rec
+	m.claudeCommandRules[rec.ID] = &cp
+	res := cp
+	return &res, nil
+}
+
+func (m *MemStore) UpdateClaudeCommandRule(_ context.Context, id string, enabled *bool, action, note *string, now time.Time) (*ClaudeCommandRuleRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.claudeCommandRules[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if enabled != nil {
+		existing.Enabled = *enabled
+	}
+	if action != nil {
+		existing.Action = *action
+	}
+	if note != nil {
+		existing.Note = *note
+	}
+	existing.UpdatedAt = now.UTC()
+	cp := *existing
+	return &cp, nil
+}
+
+func (m *MemStore) DeleteClaudeCommandRule(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.claudeCommandRules[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.claudeCommandRules, id)
+	return nil
+}
+
+func (m *MemStore) ResetClaudeCommandRules(_ context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.claudeCommandRules = make(map[string]*ClaudeCommandRuleRecord)
+	return nil
 }

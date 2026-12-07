@@ -31,9 +31,9 @@ const METRICS: readonly MetricItem[] = [
   {
     id: 'ai-tools',
     start: '00 个',
-    target: '19 个',
+    target: '27 个',
     label: '内置 AI 运维工具',
-    detail: 'PiP 直播 · 按主机 4 档权限',
+    detail: '5 大能力域 · 权限矩阵与白名单',
     accent: 'amber',
   },
   {

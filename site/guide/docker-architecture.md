@@ -43,7 +43,7 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
    cd /opt/one-host-pilot
    docker compose --env-file .env up -d ohp-postgres ohp-api ohp-web
    ```
-   登录面板后，在 **插件与设置 → 系统设置** 里将 AI 引擎选为 **直连 API（`direct-api`）**，依然可以使用 Anthropic / OpenAI / DeepSeek / Gemini / Qwen / 中转站 / 本地 Ollama 和全部 19 个内置运维工具。
+   登录面板后，在 **插件与设置 → 系统设置 → Claude AI 与权限** 里将 AI 引擎选为 **直连 API（`direct-api`）**，依然可以使用 Anthropic / OpenAI / DeepSeek / Gemini / Qwen / 中转站 / 本地 Ollama 和全部 27 个内置运维与官方 API 工具。
 
 ### `:19114` 探针端口与 `ohp-claude` 隔离说明
 

@@ -9,6 +9,7 @@
 - **管理登录与接口鉴权**：面板默认使用 `.env` 中的 `OHP_ADMIN_KEY` 登录，也支持在首次初始化引导（`/onboarding`）或 **插件与设置** 中自定义管理密钥（以加盐 `PBKDF2-HMAC-SHA256` 哈希存于 PostgreSQL `system_onboarding` 表并覆盖 `.env`）。登录成功后签发 `HMAC-SHA256` 签名的 `HttpOnly` Cookie（默认 `168` 小时有效，可通过 `OHP_SESSION_TTL_HOURS` 调整）。同一 IP 在 5 分钟内登录失败达 10 次会触发 `429` 限流；轮换管理密钥后所有其他浏览器上的旧会话立即作废。若忘记自定义数据库密钥，可在 `.env` 临时设置 `OHP_FORCE_ENV_ADMIN_KEY=true` 回退至 `.env` 密钥恢复登录。CLI 与外部 MCP 支持 `X-OHP-Admin-Key` 或 `Authorization: Bearer` 鉴权。
 - **凭据静态加密与探针哈希**：DNS 服务商 API Token、Claude API Key 和宝塔密钥全部由 `OHP_SECRET_KEY` 经 **AES-256-GCM 加密**存入 PostgreSQL；各主机探针令牌数据库仅保留 `SHA-256` 摘要，可单机随时轮换或吊销。
 - **节点状态判定与断联禁写**：探针缺失的字段直接显示为「缺测」或 `—`（不伪装成 `0%`）；样本超过 `120s` 无实质变化标为 `stale`（样本停滞）；超过 `180s` 未收到有效上报标为 `disconnected`（保留历史告警不误报恢复，且**拒绝所有写操作与 AI 写工具并返回 `409 Conflict`**）。
+- **AI 能力权限矩阵、动态白名单与密钥零泄露**：在 **插件与设置 → 系统设置 → Claude AI 与权限**（`/plugins?tab=settings&section=ai`）中，27 项内置/MCP 工具支持按能力域与单工具 3 态控制（`自动` / `审批` / `禁用`——`禁用` 自动移出 MCP `tools/list`，`审批` 在 `full_access` 主机上亦强制弹窗确认）；SSH 排查支持可编辑的命令/目录白名单、实时规则测试器与自定义黑名单（`custom_deny`），且所有主机（含 `full_access` 与 `ssh_debug_exec`）均无条件受 **L0 安全红线** 与 `custom_deny` 强约束。DNS 与宝塔官方 API 工具均由 `ohp-api` 服务端持钥调用，其中 `bt_set_site_ssl` 支持 `copyFromSite` 零泄露复用同机证书，PEM 私钥永不进入 LLM 上下文且审批卡自动脱敏。
 - **容器最小权限与 `:19114` 端口隔离**：4 容器的权限边界、只读探针端口白名单与反向代理配置详见 [Docker 架构与反向代理](./docker-architecture.md)。
 
 ---
@@ -306,7 +307,7 @@ docker compose --env-file .env logs -n 80 ohp-claude
 ```
 
 - **如果确认是小内存机器 OOM（例如 1 GB 内存 VPS）**：
-  - **推荐做法**：进入 **`插件与设置 → 系统设置 → Claude AI → 配置`**，把运行引擎切换为 **轻量直连 API（`direct-api`）**（同样支持 Anthropic 与 OpenAI 兼容模型、实时直播终端和 Diff 审批），然后停掉 `ohp-claude` 容器释放内存：
+  - **推荐做法**：进入 **`插件与设置 → 系统设置 → Claude AI 与权限`** 点击 **配置模型与接口**，把运行引擎切换为 **轻量直连 API（`direct-api`）**（同样支持 Anthropic 与 OpenAI 兼容模型、27 项内置工具、实时直播终端和 Diff 审批），然后停掉 `ohp-claude` 容器释放内存：
     ```bash
     docker compose --env-file .env stop ohp-claude
     ```
@@ -354,7 +355,7 @@ docker compose --env-file .env up -d --force-recreate ohp-api
 ```
 
 应急登录后：
-1. 进入 **插件与设置 → 系统基础配置与初始化引导**，重新设置一个新的自定义管理密钥（或确认继续使用 `.env` 密钥）。
+1. 进入 **插件与设置 → 系统设置 → 安全与凭据**（`/plugins?tab=settings&section=security`），重新设置一个新的自定义管理密钥（或确认继续使用 `.env` 密钥）。
 2. 如需恢复由数据库接管密钥，删掉 `.env` 中的 `OHP_FORCE_ENV_ADMIN_KEY=true`（或改为 `false`）并再次执行 `docker compose --env-file .env up -d --force-recreate ohp-api`。
 
 如果你在外部配置过 MCP 客户端（Cursor / Claude Desktop / Claude Code CLI），记得同步更新其中的 `X-OHP-Admin-Key`。

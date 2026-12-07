@@ -247,7 +247,7 @@ onUnmounted(() => {
           </div>
           <h3>支持你常用的模型，AI 排障过程看得见、控得住</h3>
           <p>
-            原生支持 <strong>Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、API 中转站与本地 Ollama</strong>；内置 19 个运维工具（查磁盘 Top 15、悬空镜像、日志、安全 SSH、Compose Diff 审批、拉起 Web SSH），执行命令实时投屏到悬浮终端，写操作经你审批后才运行。
+            原生支持 <strong>Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、API 中转站与本地 Ollama</strong>；内置 27 个运维与官方 API 工具（磁盘/日志巡检、安全 SSH 白名单、Compose Diff 审批、多云 DNS 与宝塔反代/SSL、拉起 Web SSH），执行命令实时投屏到悬浮终端，写操作经能力权限矩阵与审批卡精细管控。
           </p>
 
           <!-- 2-Row Opposite-Direction Infinite CSS Marquee -->
@@ -313,7 +313,7 @@ onUnmounted(() => {
             <div class="lp-widget-foot">
               <span>{{ currentThinking.desc }}</span>
               <div class="lp-sec-pills">
-                <span>19 个运维工具</span>
+                <span>27 个运维工具</span>
                 <span>PiP 终端直播</span>
                 <span>按机 4 档权限</span>
               </div>

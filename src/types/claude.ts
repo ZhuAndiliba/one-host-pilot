@@ -494,3 +494,131 @@ export interface ClaudePipChunk {
   command?: string
   toolName?: string
 }
+
+/* ============================================================================
+ * 6. Visual AI Permissions Matrix & Dynamic SSH Command/Root Rules
+ * ========================================================================== */
+
+export type ClaudeToolPolicyMode = 'auto' | 'confirm' | 'deny'
+
+export type ClaudeCommandRuleType =
+  | 'builtin_cmd_override'
+  | 'custom_allow_cmd'
+  | 'readonly_root'
+  | 'custom_deny'
+
+export type ClaudeCommandRuleAction = 'allow_auto' | 'require_confirm' | 'deny'
+
+export type ClaudeCommandTestDecision = 'allow_auto' | 'require_confirm' | 'blocked'
+
+export interface ClaudeToolPermissionItem {
+  name: string
+  label: string
+  description: string
+  category: ClaudeToolCallCategory
+  executionMode: ClaudeToolExecutionMode
+  defaultMode: ClaudeToolPolicyMode
+  effectiveMode: ClaudeToolPolicyMode
+  overridden: boolean
+  allowedModes: ClaudeToolPolicyMode[]
+}
+
+export interface ClaudeToolDomainGroup {
+  id: 'host_read' | 'host_ops' | 'dns' | 'bt_panel' | 'ssh' | string
+  label: string
+  description: string
+  tools: ClaudeToolPermissionItem[]
+}
+
+export interface ClaudeBuiltinCommandItem {
+  name: string
+  group: string
+  description: string
+  enabled: boolean
+  overridden: boolean
+}
+
+export interface ClaudeCommandRuleDTO {
+  id: string
+  ruleType: ClaudeCommandRuleType
+  pattern: string
+  action: ClaudeCommandRuleAction
+  enabled: boolean
+  note: string
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface ClaudeReadonlyRootItem {
+  path: string
+  builtin: boolean
+  enabled: boolean
+  id?: string
+}
+
+export interface ClaudeRedlinesDTO {
+  secretPaths: string[]
+  dangerousCommands: string[]
+}
+
+export interface ClaudePermissionsSummaryDTO {
+  totalTools: number
+  autoTools: number
+  confirmTools: number
+  deniedTools: number
+  customAllowCount: number
+  customRootCount: number
+  customDenyCount: number
+}
+
+export interface ClaudePermissionsOverviewDTO {
+  domains: ClaudeToolDomainGroup[]
+  builtinCommands: ClaudeBuiltinCommandItem[]
+  customCommandRules: ClaudeCommandRuleDTO[]
+  readonlyRoots: ClaudeReadonlyRootItem[]
+  customDenyRules: ClaudeCommandRuleDTO[]
+  redlines: ClaudeRedlinesDTO
+  summary: ClaudePermissionsSummaryDTO
+}
+
+export interface ClaudeCommandRuleTestResult {
+  command: string
+  decision: ClaudeCommandTestDecision
+  matchedSource:
+    | 'redline'
+    | 'custom_deny'
+    | 'builtin_allow'
+    | 'custom_allow'
+    | 'unmatched'
+    | string
+  matchedRule: string
+  reason: string
+}
+
+export interface ClaudeToolPolicyUpdateItem {
+  toolName: string
+  mode: ClaudeToolPolicyMode
+}
+
+export interface UpdateClaudeToolPoliciesRequest {
+  updates: ClaudeToolPolicyUpdateItem[]
+}
+
+export interface CreateClaudeCommandRuleRequest {
+  ruleType: ClaudeCommandRuleType
+  pattern: string
+  action?: ClaudeCommandRuleAction
+  enabled?: boolean
+  note?: string
+}
+
+export interface UpdateClaudeCommandRuleRequest {
+  enabled?: boolean
+  action?: ClaudeCommandRuleAction
+  note?: string
+}
+
+export interface TestClaudeCommandRuleRequest {
+  command: string
+  hostId?: string
+}

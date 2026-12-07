@@ -3,31 +3,21 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
-  ArrowUpCircle,
   ArrowUpRight,
   Blocks,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Copy,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
   RefreshCw,
   Rocket,
   RotateCcw,
   ScrollText,
   Search,
   SearchX,
-  Server,
   Settings2,
-  ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   X,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard } from '@/components/looseleaf'
@@ -43,11 +33,13 @@ import {
 } from '@/components/ui'
 import PluginDetailSheet from '@/components/plugins/PluginDetailSheet.vue'
 import PluginSettingsSheet from '@/components/plugins/PluginSettingsSheet.vue'
+import SystemSettingsPane, {
+  type SettingsSection,
+} from '@/components/plugins/SystemSettingsPane.vue'
 import { useClaudeStore } from '@/stores/claude'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore, type PluginWithState } from '@/stores/plugins'
-import { useThemeStore } from '@/stores/theme'
 import { useUpdateStore } from '@/stores/update'
 import {
   AUDIT_RESULT_FILTERS,
@@ -63,7 +55,6 @@ import type {
   KernelInfoResponse,
   PluginId,
   PluginScope,
-  ThemeSkin,
 } from '@/types/domain'
 
 type PluginsPageTab = 'plugins' | 'settings' | 'audit'
@@ -73,149 +64,13 @@ const route = useRoute()
 const router = useRouter()
 const pluginStore = usePluginStore()
 const opsStore = useOpsStore()
-const themeStore = useThemeStore()
 const claudeStore = useClaudeStore()
 const onboardingStore = useOnboardingStore()
 const updateStore = useUpdateStore()
 
-const eligibleBatchProbeCount = computed(
-  () => updateStore.outdatedProbes.value.filter((h) => h.sshConfigured).length,
-)
-
-function handleBatchUpgradeProbes() {
-  const targets = updateStore.outdatedProbes.value.filter((h) => h.sshConfigured)
-  if (targets.length === 0) return
-  const targetVer = updateStore.updateInfo.value?.embeddedProbeVersion || ''
-  opsStore.requestConfirm({
-    title: `一键升级 ${targets.length} 台主机探针`,
-    description: `将通过主控 SSH 依次在 ${targets.map((h) => h.hostName).join('、')} 上执行 --upgrade-only，把探针升级至 v${targetVer}。`,
-    riskLevel: 'medium',
-    targetType: 'system',
-    targetLabel: `${targets.length} 台主机探针`,
-    actionCode: 'probe_remote_upgrade',
-    confirmButtonText: '确认批量升级',
-    commandPreview: 'install-probe.sh --upgrade-only',
-    impactSummary:
-      '仅替换探针二进制并平滑重启 ohp-probe.service，保留既有 /etc/ohp/probe.env 与认证密钥，不触发凭据轮换。',
-    execute: async () => {
-      await updateStore.upgradeAllEligibleProbes()
-    },
-  })
-}
-
-// 系统基础配置与初始化引导（探针默认地址 / 管理密钥轮换 / 重新浏览引导）
-const onboardingStatus = onboardingStore.status
-const probeUrlDraft = ref('')
-const probeUrlSaving = ref(false)
-const probeUrlError = ref<string | null>(null)
-const probeUrlSavedMsg = ref<string | null>(null)
-
-const adminKeyFormOpen = ref(false)
-const currentAdminKeyDraft = ref('')
-const newAdminKeyDraft = ref('')
-const confirmAdminKeyDraft = ref('')
-const showCurrentAdminKey = ref(false)
-const showNewAdminKey = ref(false)
-const adminKeySaving = ref(false)
-const adminKeyError = ref<string | null>(null)
-const adminKeySavedMsg = ref<string | null>(null)
-
-const adminKeySourceLabel = computed(() => {
-  const src = onboardingStatus.value?.adminKeySource
-  if (src === 'db') return '数据库自定义密钥'
-  if (src === 'none') return '未启用鉴权'
-  return '初始 .env 密钥'
-})
-
 function openOnboardingRevisit() {
   void router.push({ path: '/onboarding', query: { revisit: '1' } })
 }
-
-async function handleSaveProbeServerUrl() {
-  probeUrlError.value = null
-  probeUrlSavedMsg.value = null
-  const clean = probeUrlDraft.value.trim().replace(/\/+$/, '')
-  if (!clean) {
-    probeUrlError.value = '请填写默认探针上报地址（如 http://203.0.113.10:19114）。'
-    return
-  }
-  if (clean.toLowerCase().includes('your-master-ip')) {
-    probeUrlError.value = '请将占位地址 your-master-ip 替换为实际可访问的主控 IP 或域名。'
-    return
-  }
-  try {
-    const parsed = new URL(clean)
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
-      probeUrlError.value = '探针上报地址需以 http:// 或 https:// 开头且包含有效主机名。'
-      return
-    }
-  } catch {
-    probeUrlError.value = '探针上报地址格式无效，请检查协议与端口。'
-    return
-  }
-
-  probeUrlSaving.value = true
-  try {
-    const updated = await onboardingStore.updateConfig({ probeServerUrl: clean })
-    probeUrlDraft.value = updated.probeServerUrl || clean
-    probeUrlSavedMsg.value = '默认探针上报地址已保存，新增主机时将自动带入该地址。'
-    opsStore.setFeedback('success', '默认探针上报地址已更新')
-    try {
-      kernelInfo.value = await opsStore.getKernelInfo()
-    } catch {
-      // ignore optional refresh
-    }
-  } catch (err) {
-    probeUrlError.value = err instanceof Error ? err.message : '保存探针上报地址失败'
-  } finally {
-    probeUrlSaving.value = false
-  }
-}
-
-async function handleRotateAdminKey() {
-  adminKeyError.value = null
-  adminKeySavedMsg.value = null
-  const cur = currentAdminKeyDraft.value.trim()
-  const next = newAdminKeyDraft.value.trim()
-  const confirm = confirmAdminKeyDraft.value.trim()
-
-  if (onboardingStatus.value?.adminKeySource !== 'none' && !cur) {
-    adminKeyError.value = '请输入当前生效的管理密钥以验证身份。'
-    return
-  }
-  if (next.length < 8) {
-    adminKeyError.value = '新管理密钥长度不能少于 8 位。'
-    return
-  }
-  if (next.length > 256) {
-    adminKeyError.value = '新管理密钥长度不能超过 256 位。'
-    return
-  }
-  if (next !== confirm) {
-    adminKeyError.value = '两次输入的新管理密钥不一致，请重新核对。'
-    return
-  }
-
-  adminKeySaving.value = true
-  try {
-    await onboardingStore.updateConfig({
-      ...(cur ? { currentAdminKey: cur } : {}),
-      newAdminKey: next,
-    })
-    currentAdminKeyDraft.value = ''
-    newAdminKeyDraft.value = ''
-    confirmAdminKeyDraft.value = ''
-    adminKeyFormOpen.value = false
-    adminKeySavedMsg.value = '管理密钥已加密存入数据库，当前浏览器会话已自动刷新。'
-    opsStore.setFeedback('success', '管理密钥已更新，当前浏览器会话已自动刷新。')
-  } catch (err) {
-    adminKeyError.value = err instanceof Error ? err.message : '修改管理密钥失败'
-  } finally {
-    adminKeySaving.value = false
-  }
-}
-
-const activeThemeChoice = themeStore.activeThemeChoice
 
 function normalizePageTab(raw: unknown): PluginsPageTab {
   const value = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
@@ -223,7 +78,14 @@ function normalizePageTab(raw: unknown): PluginsPageTab {
   return 'plugins'
 }
 
+function normalizeSettingsSection(raw: unknown): SettingsSection {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (value === 'security' || value === 'ai' || value === 'updates') return value
+  return 'general'
+}
+
 const activeTab = ref<PluginsPageTab>(normalizePageTab(route.query.tab))
+const activeSettingsSection = ref<SettingsSection>(normalizeSettingsSection(route.query.section))
 
 watch(
   () => route.query.tab,
@@ -235,17 +97,42 @@ watch(
   },
 )
 
+watch(
+  () => route.query.section,
+  (raw) => {
+    const normalized = normalizeSettingsSection(raw)
+    if (activeSettingsSection.value !== normalized) {
+      activeSettingsSection.value = normalized
+    }
+  },
+)
+
 function handleTabChange(raw: string | number) {
   const next = normalizePageTab(String(raw))
   activeTab.value = next
   const current = typeof route.query.tab === 'string' ? route.query.tab : ''
-  if (current !== next) {
-    const { highlight: _ignored, ...restQuery } = route.query
+  const hasSection = route.query.section !== undefined
+  if (current !== next || (next !== 'settings' && hasSection)) {
+    const { highlight: _ignoredHighlight, section: _ignoredSection, ...restQuery } = route.query
     const nextQuery =
-      next === 'plugins'
-        ? { ...route.query, tab: next }
-        : { ...restQuery, tab: next }
+      next === 'settings'
+        ? { ...restQuery, tab: 'settings', section: activeSettingsSection.value }
+        : next === 'plugins'
+          ? { ...restQuery, ...(route.query.highlight ? { highlight: route.query.highlight } : {}), tab: 'plugins' }
+          : { ...restQuery, tab: next }
     void router.replace({ query: nextQuery })
+  }
+}
+
+function handleSettingsSectionChange(next: SettingsSection) {
+  activeSettingsSection.value = next
+  const currentTab = typeof route.query.tab === 'string' ? route.query.tab : ''
+  const currentSec = typeof route.query.section === 'string' ? route.query.section : ''
+  if (currentTab !== 'settings' || currentSec !== next) {
+    const { highlight: _ignored, ...restQuery } = route.query
+    void router.replace({
+      query: { ...restQuery, tab: 'settings', section: next },
+    })
   }
 }
 
@@ -268,6 +155,9 @@ watch(
       highlightedPluginId.value = null
       if (!route.query.tab) {
         activeTab.value = 'settings'
+      }
+      if (!route.query.section) {
+        activeSettingsSection.value = 'general'
       }
       return
     }
@@ -300,41 +190,6 @@ const settingsSheetOpen = ref(false)
 const editingPluginId = ref<PluginId | null>(null)
 const editingPluginName = ref<string>('')
 
-const THEME_SWATCHES: Array<{
-  id: ThemeSkin
-  name: string
-  subtitle: string
-  railBg: string
-  canvasBg: string
-  accent: string
-  cardBg: string
-  railBorder: string
-  mutedBar: string
-}> = [
-  {
-    id: 'geist',
-    name: 'Geist 极简',
-    subtitle: '纯净单色 · Vercel Geist 设计系统',
-    railBg: '#fafafa',
-    canvasBg: '#fafafa',
-    accent: '#171717',
-    cardBg: '#ffffff',
-    railBorder: '#eaeaea',
-    mutedBar: '#d4d4d4',
-  },
-  {
-    id: 'looseleaf',
-    name: '纸墨手绘',
-    subtitle: '活页纸面 · 暖色墨线外观插件',
-    railBg: '#f5f0e6',
-    canvasBg: '#faf7f0',
-    accent: '#c4622d',
-    cardBg: '#fffdf8',
-    railBorder: '#d6ccb8',
-    mutedBar: '#c8bc9e',
-  },
-]
-
 const kernelArchSummary = computed(() => {
   const artifacts = kernelInfo.value?.availableArtifacts ?? []
   const archs: string[] = []
@@ -343,23 +198,25 @@ const kernelArchSummary = computed(() => {
   return archs.length > 0 ? archs.join(' / ') : '待构建'
 })
 
-const masterPubkeyPreview = computed(() => {
-  const raw = kernelInfo.value?.masterPublicKey?.trim() ?? ''
-  if (!raw) return ''
-  if (raw.length <= 72) return raw
-  return `${raw.slice(0, 40)}…${raw.slice(-24)}`
-})
-
 const claudeConfig = computed(() => claudeStore.config.value)
+
+async function refreshKernelInfo() {
+  try {
+    kernelInfo.value = await opsStore.getKernelInfo()
+  } catch {
+    kernelInfo.value = null
+  }
+}
 
 watch(
   () => route.hash,
   (hash) => {
     if (hash === '#claude') {
       activeTab.value = 'settings'
+      activeSettingsSection.value = 'ai'
       claudeStore.openSettingsSheet()
       void router.replace({
-        query: { ...route.query, tab: 'settings' },
+        query: { ...route.query, tab: 'settings', section: 'ai' },
         hash: '',
       })
     }
@@ -372,20 +229,10 @@ onMounted(async () => {
   if (!updateStore.hasCheckedOnce.value) {
     void updateStore.checkUpdates(false)
   }
-  const [onboardingRes] = await Promise.all([
+  await Promise.all([
     onboardingStore.fetchStatus(true).catch(() => null),
-    opsStore
-      .getKernelInfo()
-      .then((info) => {
-        kernelInfo.value = info
-      })
-      .catch(() => {
-        kernelInfo.value = null
-      }),
+    refreshKernelInfo(),
   ])
-  if (onboardingRes) {
-    probeUrlDraft.value = onboardingRes.probeServerUrl || onboardingRes.envProbeServerUrl || ''
-  }
 })
 
 onBeforeUnmount(() => {
@@ -686,7 +533,7 @@ function goHostAudit(hostId: string) {
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <div v-if="activeTab !== 'settings'" class="flex flex-wrap items-center gap-2">
         <Button
           size="xs"
           variant="outline"
@@ -709,6 +556,7 @@ function goHostAudit(hostId: string) {
         </Button>
 
         <Button
+          v-if="activeTab === 'plugins'"
           variant="outline"
           size="xs"
           :disabled="isDefaultPluginState"
@@ -738,6 +586,11 @@ function goHostAudit(hostId: string) {
             v-if="claudeConfig?.globalWriteKillSwitch"
             class="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-status-danger"
             title="Claude 写权限已急停"
+          />
+          <span
+            v-else-if="updateStore.hasAnyUpdate.value"
+            class="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-status-warn"
+            title="发现系统或探针更新"
           />
         </TabsTrigger>
 
@@ -1063,765 +916,17 @@ function goHostAudit(hostId: string) {
         </div>
       </TabsContent>
 
-      <!-- ==================== Tab 2: 系统设置 ==================== -->
-      <TabsContent value="settings" class="space-y-5">
-        <!-- 系统版本与更新 -->
-        <section aria-labelledby="system-update-heading" class="space-y-2.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <h2
-                id="system-update-heading"
-                class="font-hand text-[15px] font-semibold tracking-tight text-ink"
-              >
-                系统版本与更新
-              </h2>
-              <Badge
-                v-if="updateStore.hasMasterUpdate.value"
-                variant="warn"
-                size="xs"
-              >
-                发现新版本 v{{ updateStore.latestVersion.value }}
-              </Badge>
-              <Badge
-                v-else-if="updateStore.outdatedProbeCount.value > 0"
-                variant="warn"
-                size="xs"
-              >
-                {{ updateStore.outdatedProbeCount.value }} 台探针可更新
-              </Badge>
-              <Badge
-                v-else-if="updateStore.hasCheckedOnce.value && !updateStore.updateInfo.value?.checkError"
-                variant="ok"
-                size="xs"
-              >
-                已是最新
-              </Badge>
-            </div>
-            <Button
-              size="xs"
-              variant="outline"
-              :disabled="updateStore.isChecking.value"
-              @click="updateStore.checkUpdates(true)"
-            >
-              <RefreshCw
-                class="h-3 w-3"
-                :class="updateStore.isChecking.value ? 'animate-spin' : ''"
-              />
-              <span>{{ updateStore.isChecking.value ? '检查中…' : '检查更新' }}</span>
-            </Button>
-          </div>
-
-          <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <!-- 控制面版本与更新 -->
-            <InkCard seed="settings-master-update" density="crisp" padding="sm">
-              <div class="space-y-3">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
-                      aria-hidden="true"
-                    >
-                      <ArrowUpCircle class="h-3.5 w-3.5" />
-                    </span>
-                    <div>
-                      <h3 class="text-[13px] font-semibold text-ink">控制面版本</h3>
-                      <p class="text-[11px] text-ink-muted">
-                        支持面板「一键更新（自动回滚保护）」或复制命令自行手动更新
-                      </p>
-                    </div>
-                  </div>
-                  <Badge
-                    :variant="updateStore.updateInfo.value?.canSelfUpgrade ? 'ok' : 'secondary'"
-                    size="xs"
-                  >
-                    {{ updateStore.updateInfo.value?.canSelfUpgrade ? '一键更新就绪' : '手动更新模式' }}
-                  </Badge>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-                  <span class="text-ink-muted">
-                    当前运行：
-                    <strong class="font-mono-num text-ink">
-                      v{{ updateStore.currentVersion.value || kernelInfo?.version || '—' }}
-                    </strong>
-                  </span>
-                  <span v-if="updateStore.latestVersion.value" class="text-ink-muted">
-                    最新正式版：
-                    <strong
-                      class="font-mono-num"
-                      :class="updateStore.hasMasterUpdate.value ? 'text-status-warn' : 'text-status-ok'"
-                    >
-                      v{{ updateStore.latestVersion.value }}
-                    </strong>
-                  </span>
-                </div>
-
-                <p
-                  v-if="updateStore.updateInfo.value?.checkDisabled"
-                  class="text-[11px] text-ink-muted"
-                >
-                  已通过 <code class="font-mono-num">OHP_UPDATE_CHECK_DISABLED</code> 关闭联网检查，仍可手动打开更新说明。
-                </p>
-                <p
-                  v-else-if="updateStore.updateInfo.value?.checkError || updateStore.checkRequestError.value"
-                  class="text-[11px] text-status-warn"
-                >
-                  版本检查暂不可用：{{ updateStore.updateInfo.value?.checkError || updateStore.checkRequestError.value }}
-                </p>
-                <p
-                  v-else-if="updateStore.updateInfo.value?.checkedAt"
-                  class="text-[11px] text-ink-faint"
-                >
-                  上次检查：{{ formatFullLocalTime(updateStore.updateInfo.value.checkedAt) }}
-                </p>
-
-                <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="xs"
-                      :variant="updateStore.hasMasterUpdate.value ? 'default' : 'outline'"
-                      @click="updateStore.openMasterUpdateDialog()"
-                    >
-                      <Sparkles class="h-3 w-3" />
-                      <span>
-                        {{
-                          updateStore.hasMasterUpdate.value
-                            ? `立即更新至 v${updateStore.latestVersion.value}`
-                            : '更新方式 / 重新部署'
-                        }}
-                      </span>
-                    </Button>
-                    <a
-                      v-if="updateStore.updateInfo.value?.releaseUrl"
-                      :href="updateStore.updateInfo.value.releaseUrl"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-ink"
-                    >
-                      <span>Release 说明</span>
-                      <ExternalLink class="h-3 w-3" />
-                    </a>
-                  </div>
-                </div>
-              </div>
-            </InkCard>
-
-            <!-- 受管主机探针版本 -->
-            <InkCard seed="settings-probe-updates" density="crisp" padding="sm">
-              <div class="space-y-3">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
-                      aria-hidden="true"
-                    >
-                      <Server class="h-3.5 w-3.5" />
-                    </span>
-                    <div>
-                      <h3 class="text-[13px] font-semibold text-ink">受管主机探针版本</h3>
-                      <p class="text-[11px] text-ink-muted">
-                        主控内置探针：
-                        <span class="font-mono-num text-ink">
-                          v{{ updateStore.updateInfo.value?.embeddedProbeVersion || '—' }}
-                        </span>
-                        （支持 <code class="font-mono-num">--upgrade-only</code> 无损升级）
-                      </p>
-                    </div>
-                  </div>
-                  <Button
-                    v-if="eligibleBatchProbeCount > 0"
-                    size="xs"
-                    :disabled="updateStore.batchUpgradingProbes.value"
-                    @click="handleBatchUpgradeProbes"
-                  >
-                    <Loader2
-                      v-if="updateStore.batchUpgradingProbes.value"
-                      class="h-3 w-3 animate-spin"
-                    />
-                    <Sparkles v-else class="h-3 w-3" />
-                    <span>
-                      {{
-                        updateStore.batchUpgradingProbes.value
-                          ? '批量升级中…'
-                          : `一键升级全部 (${eligibleBatchProbeCount})`
-                      }}
-                    </span>
-                  </Button>
-                </div>
-
-                <div
-                  v-if="updateStore.outdatedProbes.value.length === 0"
-                  class="flex items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 text-xs text-status-ok"
-                >
-                  <CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
-                  <span>所有受管主机探针版本均与主控保持同步。</span>
-                </div>
-
-                <div v-else class="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
-                  <div
-                    v-for="host in updateStore.outdatedProbes.value"
-                    :key="host.hostId"
-                    class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-background/75 px-2.5 py-1.5 text-xs"
-                  >
-                    <div class="min-w-0">
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="font-medium text-ink">{{ host.hostName }}</span>
-                        <Badge
-                          :variant="host.sshConfigured ? 'ok' : 'secondary'"
-                          size="xs"
-                        >
-                          {{ host.sshConfigured ? 'SSH 就绪' : '手动' }}
-                        </Badge>
-                      </div>
-                      <p class="font-mono-num text-[11px] text-ink-muted">
-                        {{ host.currentVersion || 'unknown' }} → v{{ host.targetVersion }}
-                      </p>
-                    </div>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      :disabled="updateStore.isProbeUpgrading(host.hostId)"
-                      @click="updateStore.openProbeUpgradeDialog(host)"
-                    >
-                      <Loader2
-                        v-if="updateStore.isProbeUpgrading(host.hostId)"
-                        class="h-3 w-3 animate-spin"
-                      />
-                      <span>{{ updateStore.isProbeUpgrading(host.hostId) ? '升级中…' : '升级' }}</span>
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </InkCard>
-          </div>
-        </section>
-
-        <!-- 系统基础配置与初始化引导 -->
-        <section aria-labelledby="onboarding-base-heading" class="space-y-2.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <h2
-                id="onboarding-base-heading"
-                class="font-hand text-[15px] font-semibold tracking-tight text-ink"
-              >
-                系统基础配置与初始化引导
-              </h2>
-              <Badge
-                :variant="onboardingStatus?.completed ? 'ok' : 'warn'"
-                size="xs"
-              >
-                {{ onboardingStatus?.completed ? '已完成初始化' : '待完成初始化' }}
-              </Badge>
-            </div>
-            <Button
-              size="xs"
-              variant="outline"
-              @click="openOnboardingRevisit"
-            >
-              <Rocket class="h-3 w-3" />
-              <span>重新打开初始化引导</span>
-            </Button>
-          </div>
-
-          <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <!-- 默认探针上报地址 -->
-            <InkCard seed="settings-probe-server-url" density="crisp" padding="sm">
-              <div class="space-y-3">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
-                      aria-hidden="true"
-                    >
-                      <Server class="h-3.5 w-3.5" />
-                    </span>
-                    <div>
-                      <h3 class="text-[13px] font-semibold text-ink">默认探针上报地址</h3>
-                      <p class="text-[11px] text-ink-muted">
-                        覆盖 .env 默认值，用于新增远端主机的一键探针安装命令
-                      </p>
-                    </div>
-                  </div>
-                  <Badge
-                    v-if="onboardingStatus?.probeServerUrlIsPlaceholder"
-                    variant="warn"
-                    size="xs"
-                  >
-                    待配置
-                  </Badge>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-2">
-                  <Input
-                    v-model="probeUrlDraft"
-                    size="sm"
-                    class="font-mono-num min-w-[200px] flex-1"
-                    placeholder="http://203.0.113.10:19114"
-                  />
-                  <Button
-                    size="xs"
-                    :disabled="probeUrlSaving"
-                    @click="handleSaveProbeServerUrl"
-                  >
-                    <Loader2 v-if="probeUrlSaving" class="h-3 w-3 animate-spin" />
-                    <span>{{ probeUrlSaving ? '保存中…' : '保存地址' }}</span>
-                  </Button>
-                </div>
-
-                <p v-if="probeUrlError" class="text-[11px] text-status-danger">
-                  {{ probeUrlError }}
-                </p>
-                <p v-else-if="probeUrlSavedMsg" class="text-[11px] text-status-ok">
-                  {{ probeUrlSavedMsg }}
-                </p>
-                <p v-else class="text-[11px] text-ink-faint">
-                  当前生效地址：
-                  <span class="font-mono-num text-ink-muted">
-                    {{ onboardingStatus?.probeServerUrl || onboardingStatus?.envProbeServerUrl || '未设置' }}
-                  </span>
-                </p>
-              </div>
-            </InkCard>
-
-            <!-- 管理密钥安全与轮换 -->
-            <InkCard seed="settings-admin-key" density="crisp" padding="sm">
-              <div class="space-y-3">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
-                      aria-hidden="true"
-                    >
-                      <ShieldCheck class="h-3.5 w-3.5" />
-                    </span>
-                    <div>
-                      <h3 class="text-[13px] font-semibold text-ink">管理密钥管理</h3>
-                      <p class="text-[11px] text-ink-muted">
-                        自定义密钥以 PBKDF2-SHA256 哈希存于数据库并覆盖 .env 默认密钥
-                      </p>
-                    </div>
-                  </div>
-                  <Badge
-                    :variant="onboardingStatus?.adminKeySource === 'db' ? 'ok' : 'secondary'"
-                    size="xs"
-                  >
-                    {{ adminKeySourceLabel }}
-                  </Badge>
-                </div>
-
-                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
-                  <span>
-                    <template v-if="onboardingStatus?.adminKeyUpdatedAt">
-                      最近更新：{{ formatFullLocalTime(onboardingStatus.adminKeyUpdatedAt) }}
-                    </template>
-                    <template v-else>
-                      当前沿用主控环境变量 OHP_ADMIN_KEY
-                    </template>
-                  </span>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    @click="adminKeyFormOpen = !adminKeyFormOpen"
-                  >
-                    <KeyRound class="h-3 w-3" />
-                    <span>{{ adminKeyFormOpen ? '收起表单' : '修改管理密钥' }}</span>
-                  </Button>
-                </div>
-
-                <div
-                  v-if="adminKeyFormOpen"
-                  class="space-y-2.5 border-t border-border/70 pt-2.5"
-                >
-                  <div v-if="onboardingStatus?.adminKeySource !== 'none'" class="space-y-1">
-                    <label class="block text-[11px] font-medium text-ink">当前管理密钥</label>
-                    <div class="relative">
-                      <Input
-                        v-model="currentAdminKeyDraft"
-                        size="sm"
-                        :type="showCurrentAdminKey ? 'text' : 'password'"
-                        class="font-mono-num pr-8"
-                        autocomplete="current-password"
-                        placeholder="输入当前生效的管理密钥"
-                      />
-                      <button
-                        type="button"
-                        class="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-muted-foreground hover:text-foreground"
-                        @click="showCurrentAdminKey = !showCurrentAdminKey"
-                      >
-                        <EyeOff v-if="showCurrentAdminKey" class="h-3.5 w-3.5" />
-                        <Eye v-else class="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div class="space-y-1">
-                      <label class="block text-[11px] font-medium text-ink">新管理密钥（≥ 8 位）</label>
-                      <div class="relative">
-                        <Input
-                          v-model="newAdminKeyDraft"
-                          size="sm"
-                          :type="showNewAdminKey ? 'text' : 'password'"
-                          class="font-mono-num pr-8"
-                          autocomplete="new-password"
-                          placeholder="输入新管理密钥"
-                        />
-                        <button
-                          type="button"
-                          class="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-muted-foreground hover:text-foreground"
-                          @click="showNewAdminKey = !showNewAdminKey"
-                        >
-                          <EyeOff v-if="showNewAdminKey" class="h-3.5 w-3.5" />
-                          <Eye v-else class="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div class="space-y-1">
-                      <label class="block text-[11px] font-medium text-ink">确认新管理密钥</label>
-                      <Input
-                        v-model="confirmAdminKeyDraft"
-                        size="sm"
-                        :type="showNewAdminKey ? 'text' : 'password'"
-                        class="font-mono-num"
-                        autocomplete="new-password"
-                        placeholder="再次输入新密钥"
-                      />
-                    </div>
-                  </div>
-
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="text-[10.5px] text-ink-faint">
-                      遗忘时可在 .env 设置 OHP_FORCE_ENV_ADMIN_KEY=true 紧急回退
-                    </span>
-                    <Button
-                      size="xs"
-                      :disabled="adminKeySaving"
-                      @click="handleRotateAdminKey"
-                    >
-                      <Loader2 v-if="adminKeySaving" class="h-3 w-3 animate-spin" />
-                      <span>{{ adminKeySaving ? '保存中…' : '保存新密钥' }}</span>
-                    </Button>
-                  </div>
-                </div>
-
-                <p v-if="adminKeyError" class="text-[11px] text-status-danger">
-                  {{ adminKeyError }}
-                </p>
-                <p v-else-if="adminKeySavedMsg" class="text-[11px] text-status-ok">
-                  {{ adminKeySavedMsg }}
-                </p>
-              </div>
-            </InkCard>
-          </div>
-        </section>
-
-        <!-- 外观主题（Geist 默认极简 & 纸墨手绘外观插件） -->
-        <section aria-labelledby="theme-heading" class="space-y-2.5">
-          <h2 id="theme-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">
-            外观主题
-          </h2>
-
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <button
-              v-for="swatch in THEME_SWATCHES"
-              :key="swatch.id"
-              type="button"
-              :aria-pressed="activeThemeChoice === swatch.id"
-              class="group flex cursor-pointer items-center gap-3 rounded-lg border bg-card p-3 text-left transition-[border-color,background-color] duration-150"
-              :class="
-                activeThemeChoice === swatch.id
-                  ? 'border-foreground ring-1 ring-foreground/15 shadow-[var(--ds-shadow-small)]'
-                  : 'border-border hover:border-[var(--ds-gray-alpha-600)]'
-              "
-              @click="themeStore.selectTheme(swatch.id)"
-            >
-              <!-- Mini Layout Swatch Preview -->
-              <div
-                class="flex h-11 w-16 shrink-0 overflow-hidden rounded-md border"
-                :style="{
-                  backgroundColor: swatch.canvasBg,
-                  borderColor: swatch.railBorder,
-                }"
-                aria-hidden="true"
-              >
-                <div
-                  class="flex w-4 flex-col gap-1 border-r p-1"
-                  :style="{
-                    backgroundColor: swatch.railBg,
-                    borderColor: swatch.railBorder,
-                  }"
-                >
-                  <span class="h-1.5 w-1.5 rounded-[2px]" :style="{ backgroundColor: swatch.accent }" />
-                  <span class="h-1 w-full rounded-full opacity-70" :style="{ backgroundColor: swatch.accent }" />
-                  <span class="h-1 w-2/3 rounded-full" :style="{ backgroundColor: swatch.mutedBar }" />
-                </div>
-                <div class="flex flex-1 flex-col gap-1 p-1.5">
-                  <div
-                    class="h-2.5 w-full rounded-[2px] border"
-                    :style="{ backgroundColor: swatch.cardBg, borderColor: swatch.railBorder }"
-                  />
-                  <div class="grid flex-1 grid-cols-2 gap-1">
-                    <div
-                      class="rounded-[2px] border"
-                      :style="{ backgroundColor: swatch.cardBg, borderColor: swatch.railBorder }"
-                    />
-                    <div
-                      class="rounded-[2px] border"
-                      :style="{ backgroundColor: swatch.cardBg, borderColor: swatch.railBorder }"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center justify-between gap-1.5">
-                  <span class="text-[13.5px] font-semibold tracking-tight text-ink">
-                    {{ swatch.name }}
-                  </span>
-                  <span
-                    v-if="activeThemeChoice === swatch.id"
-                    class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
-                    :class="swatch.id === 'geist' ? 'bg-primary text-primary-foreground' : 'text-white'"
-                    :style="swatch.id === 'geist' ? undefined : { backgroundColor: swatch.accent }"
-                  >
-                    <Check class="h-2.5 w-2.5" />
-                  </span>
-                </div>
-                <p class="mt-0.5 text-[11.5px] text-ink-muted">
-                  {{ swatch.subtitle }}
-                </p>
-              </div>
-            </button>
-          </div>
-        </section>
-
-        <!-- 系统核心组件（原生核心，不可卸载，原样保留 + #claude 锚点） -->
-        <section id="claude" aria-labelledby="core-components-heading" class="scroll-mt-16 space-y-2.5">
-          <h2 id="core-components-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">
-            系统核心组件
-          </h2>
-
-          <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
-            <InkCard
-              seed="core-card:claude"
-              density="crisp"
-              padding="sm"
-              :status="claudeConfig?.globalWriteKillSwitch ? 'danger' : 'none'"
-            >
-              <div class="flex items-start justify-between gap-3">
-                <div class="flex min-w-0 flex-1 items-start gap-2.5">
-                  <span
-                    class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--ds-purple-400)] bg-[var(--ds-purple-100)] text-[var(--ds-purple-900)]"
-                    aria-hidden="true"
-                  >
-                    <Sparkles class="h-4 w-4" />
-                  </span>
-
-                  <div class="min-w-0 flex-1 space-y-1">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="text-[13.5px] font-semibold text-ink">
-                        Claude AI 配置
-                      </span>
-                      <Badge variant="secondary" size="xs">系统核心</Badge>
-                    </div>
-
-                    <p class="text-xs leading-snug text-ink-muted">
-                      全局运维对话、运维工具调用、实时终端输出与按主机权限控制
-                    </p>
-
-                    <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <Badge
-                        v-if="claudeConfig?.configured"
-                        variant="ok"
-                        size="xs"
-                        mono
-                        class="max-w-[200px] truncate"
-                        :title="
-                          claudeConfig.customModels[0] || claudeConfig.defaultModel
-                            ? `已配置 · ${claudeConfig.customModels[0] || claudeConfig.defaultModel}`
-                            : '已配置 · 按接口拉取模型'
-                        "
-                      >
-                        {{
-                          claudeConfig.customModels[0] || claudeConfig.defaultModel
-                            ? `已配置 · ${claudeConfig.customModels[0] || claudeConfig.defaultModel}`
-                            : '已配置 · 已就绪'
-                        }}
-                      </Badge>
-                      <Badge v-else-if="claudeConfig" variant="warn" size="xs">
-                        未配置 API
-                      </Badge>
-                      <Badge
-                        v-if="claudeConfig?.globalWriteKillSwitch"
-                        variant="danger"
-                        size="xs"
-                      >
-                        写权限已急停
-                      </Badge>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="flex shrink-0 items-center pt-0.5">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    class="h-6 px-2 text-[11px]"
-                    @click="claudeStore.openSettingsSheet()"
-                  >
-                    <Settings2 class="h-3 w-3" />
-                    <span>配置</span>
-                  </Button>
-                </div>
-              </div>
-            </InkCard>
-          </div>
-        </section>
-
-        <!-- 服务运行信息 & SSH 公钥 & 恢复默认插件配置 -->
-        <section aria-labelledby="kernel-runtime-heading" class="space-y-2.5">
-          <h2 id="kernel-runtime-heading" class="font-hand text-[15px] font-semibold tracking-tight text-ink">
-            系统信息与维护
-          </h2>
-
-          <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <!-- 服务运行信息 + 主控 SSH 公钥 -->
-            <InkCard seed="settings-kernel-runtime" density="crisp" padding="sm">
-              <div class="space-y-3">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
-                      aria-hidden="true"
-                    >
-                      <Server class="h-3.5 w-3.5" />
-                    </span>
-                    <div>
-                      <h3 class="text-[13px] font-semibold text-ink">服务运行信息</h3>
-                      <p class="text-[11px] text-ink-muted">
-                        控制端版本、采集间隔与探针安装包信息
-                      </p>
-                    </div>
-                  </div>
-                  <Badge v-if="kernelInfo" variant="ok" size="xs" mono>
-                    v{{ kernelInfo.version }}
-                  </Badge>
-                  <Badge v-else variant="muted" size="xs">
-                    未获取
-                  </Badge>
-                </div>
-
-                <dl
-                  v-if="kernelInfo"
-                  class="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs sm:grid-cols-3"
-                >
-                  <div>
-                    <dt class="text-[10.5px] text-ink-muted">服务监听地址</dt>
-                    <dd class="font-mono-num mt-0.5 truncate font-medium text-ink">
-                      {{ kernelInfo.listenAddr || '—' }}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-[10.5px] text-ink-muted">心跳 / 旧样本 / 断联</dt>
-                    <dd class="font-mono-num mt-0.5 font-medium text-ink">
-                      {{ kernelInfo.reportIntervalSec }}s / {{ kernelInfo.staleThresholdSec }}s / {{ kernelInfo.disconnectThresholdSec }}s
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-[10.5px] text-ink-muted">探针包架构</dt>
-                    <dd class="font-mono-num mt-0.5 font-medium text-ink">
-                      {{ kernelArchSummary }}
-                    </dd>
-                  </div>
-                </dl>
-                <p v-else class="rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs text-ink-muted">
-                  暂未获取到服务运行信息，请确认后端服务连接正常。
-                </p>
-
-                <!-- 主控 SSH 公钥快捷复制 -->
-                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
-                  <div class="min-w-0 flex-1 space-y-0.5">
-                    <div class="flex items-center gap-1.5 text-xs font-medium text-ink">
-                      <KeyRound class="h-3.5 w-3.5 text-ink-muted" />
-                      <span>主控专用 SSH 公钥</span>
-                    </div>
-                    <p
-                      v-if="masterPubkeyPreview"
-                      class="font-mono-num truncate text-[11px] text-ink-muted"
-                      :title="kernelInfo?.masterPublicKey"
-                    >
-                      {{ masterPubkeyPreview }}
-                    </p>
-                    <p v-else class="text-[11px] text-ink-muted">
-                      用于在被管主机快速追加主控授权公钥。
-                    </p>
-                  </div>
-
-                  <Button
-                    v-if="kernelInfo?.addPubkeyCommand"
-                    size="xs"
-                    :variant="copiedPubkey ? 'default' : 'outline'"
-                    @click="copyMasterPubkeyCommand"
-                  >
-                    <Check v-if="copiedPubkey" class="h-3 w-3" />
-                    <Copy v-else class="h-3 w-3" />
-                    <span>{{ copiedPubkey ? '已复制公钥' : '复制主控 SSH 公钥' }}</span>
-                  </Button>
-                </div>
-              </div>
-            </InkCard>
-
-            <!-- 默认插件配置恢复 -->
-            <InkCard seed="settings-plugin-reset" density="crisp" padding="sm">
-              <div class="flex h-full flex-col justify-between gap-3">
-                <div class="space-y-2">
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="flex items-center gap-2">
-                      <span
-                        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-ink-2"
-                        aria-hidden="true"
-                      >
-                        <RotateCcw class="h-3.5 w-3.5" />
-                      </span>
-                      <div>
-                        <h3 class="text-[13px] font-semibold text-ink">插件开关恢复默认</h3>
-                        <p class="text-[11px] text-ink-muted">
-                          将全部可开关插件重置为默认启用状态
-                        </p>
-                      </div>
-                    </div>
-
-                    <Badge :variant="isDefaultPluginState ? 'secondary' : 'warn'" size="xs">
-                      {{ isDefaultPluginState ? '默认状态' : '已自定义' }}
-                    </Badge>
-                  </div>
-
-                  <p class="rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs leading-relaxed text-ink-muted">
-                    当前已启用
-                    <strong class="font-mono-num text-ink">{{ pluginStore.enabledCount.value }}/{{ pluginStore.totalCount.value }}</strong>
-                    个可开关插件。恢复默认仅重置开关状态，不会删除账号配置、历史指标或审计日志。
-                  </p>
-                </div>
-
-                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
-                  <span class="text-[11px] text-ink-faint">
-                    {{ isDefaultPluginState ? '所有插件均处于默认状态' : '可随时一键还原至默认组合' }}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    :disabled="isDefaultPluginState"
-                    @click="pluginStore.resetPlugins()"
-                  >
-                    <RotateCcw class="h-3 w-3" />
-                    <span>恢复默认插件配置</span>
-                  </Button>
-                </div>
-              </div>
-            </InkCard>
-          </div>
-        </section>
+      <!-- ==================== Tab 2: 系统设置（4 分组清晰布局） ==================== -->
+      <TabsContent value="settings">
+        <SystemSettingsPane
+          :section="activeSettingsSection"
+          :kernel-info="kernelInfo"
+          :copied-pubkey="copiedPubkey"
+          @update:section="handleSettingsSectionChange"
+          @copy-pubkey="copyMasterPubkeyCommand"
+          @refresh-kernel="refreshKernelInfo"
+          @open-onboarding="openOnboardingRevisit"
+        />
       </TabsContent>
 
       <!-- ==================== Tab 3: 操作记录（原样保留 20 条折叠表） ==================== -->

@@ -4098,3 +4098,211 @@ func (s *PGStore) UpsertSystemOnboarding(ctx context.Context, rec SystemOnboardi
 	}
 	return cloneOnboardingRecord(cleaned), nil
 }
+
+// ============================================================================
+// Claude Capability Permission Matrix & Dynamic SSH Command/Directory Rules
+// ============================================================================
+
+func (s *PGStore) ListClaudeToolPolicies(ctx context.Context) (map[string]ClaudeToolPolicyRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tool_name, mode, updated_at
+		FROM claude_tool_policies
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list claude tool policies: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]ClaudeToolPolicyRecord)
+	for rows.Next() {
+		var rec ClaudeToolPolicyRecord
+		if err := rows.Scan(&rec.ToolName, &rec.Mode, &rec.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan claude tool policy: %w", err)
+		}
+		rec.UpdatedAt = rec.UpdatedAt.UTC()
+		out[rec.ToolName] = rec
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate claude tool policies: %w", err)
+	}
+	return out, nil
+}
+
+func (s *PGStore) UpsertClaudeToolPolicies(ctx context.Context, updates []ClaudeToolPolicyRecord, now time.Time) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	ts := now.UTC()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin claude tool policies tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, u := range updates {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO claude_tool_policies (tool_name, mode, updated_at)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (tool_name) DO UPDATE SET
+				mode = EXCLUDED.mode,
+				updated_at = EXCLUDED.updated_at
+		`, u.ToolName, u.Mode, ts)
+		if err != nil {
+			return fmt.Errorf("upsert claude tool policy %s: %w", u.ToolName, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit claude tool policies tx: %w", err)
+	}
+	return nil
+}
+
+func (s *PGStore) DeleteClaudeToolPolicy(ctx context.Context, toolName string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM claude_tool_policies WHERE tool_name = $1`, toolName)
+	if err != nil {
+		return fmt.Errorf("delete claude tool policy %s: %w", toolName, err)
+	}
+	return nil
+}
+
+func (s *PGStore) ResetClaudeToolPolicies(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM claude_tool_policies`)
+	if err != nil {
+		return fmt.Errorf("reset claude tool policies: %w", err)
+	}
+	return nil
+}
+
+func (s *PGStore) ListClaudeCommandRules(ctx context.Context) ([]ClaudeCommandRuleRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, rule_type, pattern, action, enabled, note, created_at, updated_at
+		FROM claude_command_rules
+		ORDER BY created_at ASC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list claude command rules: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ClaudeCommandRuleRecord, 0)
+	for rows.Next() {
+		var rec ClaudeCommandRuleRecord
+		if err := rows.Scan(
+			&rec.ID, &rec.RuleType, &rec.Pattern, &rec.Action,
+			&rec.Enabled, &rec.Note, &rec.CreatedAt, &rec.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan claude command rule: %w", err)
+		}
+		rec.CreatedAt = rec.CreatedAt.UTC()
+		rec.UpdatedAt = rec.UpdatedAt.UTC()
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate claude command rules: %w", err)
+	}
+	return out, nil
+}
+
+func (s *PGStore) GetClaudeCommandRule(ctx context.Context, id string) (*ClaudeCommandRuleRecord, error) {
+	var rec ClaudeCommandRuleRecord
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, rule_type, pattern, action, enabled, note, created_at, updated_at
+		FROM claude_command_rules
+		WHERE id = $1
+	`, id).Scan(
+		&rec.ID, &rec.RuleType, &rec.Pattern, &rec.Action,
+		&rec.Enabled, &rec.Note, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get claude command rule %s: %w", id, err)
+	}
+	rec.CreatedAt = rec.CreatedAt.UTC()
+	rec.UpdatedAt = rec.UpdatedAt.UTC()
+	return &rec, nil
+}
+
+func (s *PGStore) UpsertClaudeCommandRule(ctx context.Context, rec ClaudeCommandRuleRecord, now time.Time) (*ClaudeCommandRuleRecord, error) {
+	ts := now.UTC()
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = NewID("crule")
+	}
+	var saved ClaudeCommandRuleRecord
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO claude_command_rules (id, rule_type, pattern, action, enabled, note, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+		ON CONFLICT (rule_type, pattern) DO UPDATE SET
+			action     = EXCLUDED.action,
+			enabled    = EXCLUDED.enabled,
+			note       = EXCLUDED.note,
+			updated_at = EXCLUDED.updated_at
+		RETURNING id, rule_type, pattern, action, enabled, note, created_at, updated_at
+	`, rec.ID, rec.RuleType, rec.Pattern, rec.Action, rec.Enabled, rec.Note, ts).Scan(
+		&saved.ID, &saved.RuleType, &saved.Pattern, &saved.Action,
+		&saved.Enabled, &saved.Note, &saved.CreatedAt, &saved.UpdatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("upsert claude command rule: %w", err)
+	}
+	saved.CreatedAt = saved.CreatedAt.UTC()
+	saved.UpdatedAt = saved.UpdatedAt.UTC()
+	return &saved, nil
+}
+
+func (s *PGStore) UpdateClaudeCommandRule(ctx context.Context, id string, enabled *bool, action, note *string, now time.Time) (*ClaudeCommandRuleRecord, error) {
+	cur, err := s.GetClaudeCommandRule(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	next := *cur
+	if enabled != nil {
+		next.Enabled = *enabled
+	}
+	if action != nil {
+		next.Action = *action
+	}
+	if note != nil {
+		next.Note = *note
+	}
+	ts := now.UTC()
+	var saved ClaudeCommandRuleRecord
+	err = s.pool.QueryRow(ctx, `
+		UPDATE claude_command_rules
+		SET enabled = $2, action = $3, note = $4, updated_at = $5
+		WHERE id = $1
+		RETURNING id, rule_type, pattern, action, enabled, note, created_at, updated_at
+	`, id, next.Enabled, next.Action, next.Note, ts).Scan(
+		&saved.ID, &saved.RuleType, &saved.Pattern, &saved.Action,
+		&saved.Enabled, &saved.Note, &saved.CreatedAt, &saved.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("update claude command rule %s: %w", id, err)
+	}
+	saved.CreatedAt = saved.CreatedAt.UTC()
+	saved.UpdatedAt = saved.UpdatedAt.UTC()
+	return &saved, nil
+}
+
+func (s *PGStore) DeleteClaudeCommandRule(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM claude_command_rules WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete claude command rule %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PGStore) ResetClaudeCommandRules(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM claude_command_rules`)
+	if err != nil {
+		return fmt.Errorf("reset claude command rules: %w", err)
+	}
+	return nil
+}

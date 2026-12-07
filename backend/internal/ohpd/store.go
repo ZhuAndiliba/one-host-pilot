@@ -410,6 +410,37 @@ type Store interface {
 	// System Onboarding & Runtime Auth/Probe Overrides
 	GetSystemOnboarding(ctx context.Context) (*SystemOnboardingRecord, error)
 	UpsertSystemOnboarding(ctx context.Context, rec SystemOnboardingRecord, now time.Time) (*SystemOnboardingRecord, error)
+
+	// Claude Capability Permission Matrix & Dynamic SSH Command/Directory Rules
+	ListClaudeToolPolicies(ctx context.Context) (map[string]ClaudeToolPolicyRecord, error)
+	UpsertClaudeToolPolicies(ctx context.Context, updates []ClaudeToolPolicyRecord, now time.Time) error
+	DeleteClaudeToolPolicy(ctx context.Context, toolName string) error
+	ResetClaudeToolPolicies(ctx context.Context) error
+	ListClaudeCommandRules(ctx context.Context) ([]ClaudeCommandRuleRecord, error)
+	GetClaudeCommandRule(ctx context.Context, id string) (*ClaudeCommandRuleRecord, error)
+	UpsertClaudeCommandRule(ctx context.Context, rec ClaudeCommandRuleRecord, now time.Time) (*ClaudeCommandRuleRecord, error)
+	UpdateClaudeCommandRule(ctx context.Context, id string, enabled *bool, action, note *string, now time.Time) (*ClaudeCommandRuleRecord, error)
+	DeleteClaudeCommandRule(ctx context.Context, id string) error
+	ResetClaudeCommandRules(ctx context.Context) error
+}
+
+// ClaudeToolPolicyRecord stores a per-tool mode override in claude_tool_policies.
+type ClaudeToolPolicyRecord struct {
+	ToolName  string
+	Mode      string // "auto" | "confirm" | "deny"
+	UpdatedAt time.Time
+}
+
+// ClaudeCommandRuleRecord stores a command or read-only directory rule in claude_command_rules.
+type ClaudeCommandRuleRecord struct {
+	ID        string
+	RuleType  string // "builtin_cmd_override" | "custom_allow_cmd" | "readonly_root" | "custom_deny"
+	Pattern   string
+	Action    string // "allow_auto" | "require_confirm" | "deny"
+	Enabled   bool
+	Note      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // SystemOnboardingRecord stores the singleton row in system_onboarding.

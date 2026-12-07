@@ -357,7 +357,7 @@ func (s *Server) handleSendClaudeMessage(w http.ResponseWriter, r *http.Request)
 
 			// Re-evaluate Plan 2 debug shell exposure each step so TTL expiry takes effect immediately!
 			includeDebug := s.anyHostDebugShellActive(agentCtx, s.now().UTC())
-			catalog := claudeToolCatalog(includeDebug)
+			catalog := s.visibleClaudeToolCatalog(agentCtx, includeDebug)
 			apiTools := make([]claudeapi.ToolDef, 0, len(catalog))
 			for _, spec := range catalog {
 				apiTools = append(apiTools, claudeapi.ToolDef{

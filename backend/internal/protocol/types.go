@@ -1728,3 +1728,113 @@ type CompleteOnboardingRequest struct {
 	ProbeServerURL *string   `json:"probeServerUrl,omitempty"`
 	SkippedSteps   *[]string `json:"skippedSteps,omitempty"`
 }
+
+// ============================================================================
+// Claude AI Capability Permission Matrix & Dynamic SSH Command/Directory Rules
+// ============================================================================
+
+type ClaudeToolPermissionItem struct {
+	Name          string   `json:"name"`
+	Label         string   `json:"label"`
+	Description   string   `json:"description"`
+	Category      string   `json:"category"`      // "read" | "write" | "debug"
+	ExecutionMode string   `json:"executionMode"` // "api" | "ssh"
+	DefaultMode   string   `json:"defaultMode"`   // "auto" | "confirm"
+	EffectiveMode string   `json:"effectiveMode"` // "auto" | "confirm" | "deny"
+	Overridden    bool     `json:"overridden"`
+	AllowedModes  []string `json:"allowedModes"`
+}
+
+type ClaudeToolDomainGroup struct {
+	ID          string                     `json:"id"`
+	Label       string                     `json:"label"`
+	Description string                     `json:"description"`
+	Tools       []ClaudeToolPermissionItem `json:"tools"`
+}
+
+type ClaudeBuiltinCommandItem struct {
+	Name        string `json:"name"`
+	Group       string `json:"group"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	Overridden  bool   `json:"overridden"`
+}
+
+type ClaudeCommandRuleDTO struct {
+	ID        string `json:"id"`
+	RuleType  string `json:"ruleType"` // "builtin_cmd_override" | "custom_allow_cmd" | "readonly_root" | "custom_deny"
+	Pattern   string `json:"pattern"`
+	Action    string `json:"action"` // "allow_auto" | "require_confirm" | "deny"
+	Enabled   bool   `json:"enabled"`
+	Note      string `json:"note"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+type ClaudeReadonlyRootItem struct {
+	Path    string `json:"path"`
+	Builtin bool   `json:"builtin"`
+	Enabled bool   `json:"enabled"`
+	ID      string `json:"id,omitempty"`
+}
+
+type ClaudeRedlinesDTO struct {
+	SecretPaths       []string `json:"secretPaths"`
+	DangerousCommands []string `json:"dangerousCommands"`
+}
+
+type ClaudePermissionsSummaryDTO struct {
+	TotalTools       int `json:"totalTools"`
+	AutoTools        int `json:"autoTools"`
+	ConfirmTools     int `json:"confirmTools"`
+	DeniedTools      int `json:"deniedTools"`
+	CustomAllowCount int `json:"customAllowCount"`
+	CustomRootCount  int `json:"customRootCount"`
+	CustomDenyCount  int `json:"customDenyCount"`
+}
+
+type ClaudePermissionsOverviewDTO struct {
+	Domains            []ClaudeToolDomainGroup    `json:"domains"`
+	BuiltinCommands    []ClaudeBuiltinCommandItem `json:"builtinCommands"`
+	CustomCommandRules []ClaudeCommandRuleDTO     `json:"customCommandRules"`
+	ReadonlyRoots      []ClaudeReadonlyRootItem   `json:"readonlyRoots"`
+	CustomDenyRules    []ClaudeCommandRuleDTO     `json:"customDenyRules"`
+	Redlines           ClaudeRedlinesDTO          `json:"redlines"`
+	Summary            ClaudePermissionsSummaryDTO `json:"summary"`
+}
+
+type ClaudeToolPolicyUpdateItem struct {
+	ToolName string `json:"toolName"`
+	Mode     string `json:"mode"` // "auto" | "confirm" | "deny"
+}
+
+type UpdateClaudeToolPoliciesRequest struct {
+	Updates []ClaudeToolPolicyUpdateItem `json:"updates"`
+}
+
+type UpsertClaudeCommandRuleRequest struct {
+	RuleType string `json:"ruleType"`
+	Pattern  string `json:"pattern"`
+	Action   string `json:"action,omitempty"`
+	Enabled  *bool  `json:"enabled,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+type PatchClaudeCommandRuleRequest struct {
+	Enabled *bool   `json:"enabled,omitempty"`
+	Action  *string `json:"action,omitempty"`
+	Note    *string `json:"note,omitempty"`
+}
+
+type TestClaudeCommandRuleRequest struct {
+	Command string `json:"command"`
+	HostID  string `json:"hostId,omitempty"`
+}
+
+type ClaudeCommandRuleTestResult struct {
+	Command       string `json:"command"`
+	Decision      string `json:"decision"`      // "allow_auto" | "require_confirm" | "blocked"
+	MatchedSource string `json:"matchedSource"` // "redline" | "custom_deny" | "builtin_allow" | "custom_allow" | "unmatched"
+	MatchedRule   string `json:"matchedRule"`
+	Reason        string `json:"reason"`
+}
