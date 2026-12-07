@@ -143,7 +143,7 @@ bun install && bun run dev
    - **第 4 步**：确认就绪总览，点击完成即可进入主控制台。
 2. **后续维护与重访引导**：初始化完成后，随时可在 **「插件与设置 → 系统设置」**（4 分组侧栏：`常规与外观` / `安全与凭据` / `Claude AI 与权限` / `版本与系统`）修改默认探针上报地址、轮换管理密钥、调整 AI 权限矩阵，或点击 **「重新打开初始化引导」**（`/onboarding?revisit=1`）。若忘记自定义数据库管理密钥，可在 `.env` 临时设置 `OHP_FORCE_ENV_ADMIN_KEY=true` 并重启 `ohp-api` 回退至 `.env` 密钥恢复登录。
 
-详细配置、HTTPS 反代与应急恢复请查看 [快速开始指南](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html) 与 [安全、备份与排错](https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html)。
+详细配置、HTTPS 反代与常见排错请查看 [快速安装与首次登录](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html) 与 [常见问题（FAQ）](https://zhuandiliba.github.io/one-host-pilot/guide/faq.html)。
 
 ---
 
@@ -216,15 +216,11 @@ cd site && bun install && bun run dev
 
 ## 文档与贡献指南
 
-- [项目概览与架构](https://zhuandiliba.github.io/one-host-pilot/guide/introduction.html)
-- [快速开始](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)
-- [Docker 架构与反向代理](https://zhuandiliba.github.io/one-host-pilot/guide/docker-architecture.html)
-- [接入宿主机与远端节点](https://zhuandiliba.github.io/one-host-pilot/guide/onboarding-hosts.html)
-- [单机日常运维与插件](https://zhuandiliba.github.io/one-host-pilot/guide/host-operations.html)
-- [服务拓扑与域名资产](https://zhuandiliba.github.io/one-host-pilot/guide/services-and-domains.html)
-- [Claude 与多模型 AI 运维助手](https://zhuandiliba.github.io/one-host-pilot/guide/claude-ai.html)
-- [安全模型、备份与排错](https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html)
-- 参与贡献：[贡献指南 (CONTRIBUTING.md)](./CONTRIBUTING.md) · [插件开发指南 (CONTRIBUTING_PLUGIN.md)](./CONTRIBUTING_PLUGIN.md)
+- **5 分钟上手**：[快速安装与首次登录](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html) / [接入第一台服务器](https://zhuandiliba.github.io/one-host-pilot/guide/onboarding-hosts.html) / [面板日常运维](https://zhuandiliba.github.io/one-host-pilot/guide/host-operations.html)
+- **按需配置功能**：[配置 AI 运维助手](https://zhuandiliba.github.io/one-host-pilot/guide/claude-ai.html) / [配置域名 DNS 与服务监测](https://zhuandiliba.github.io/one-host-pilot/guide/services-and-domains.html) / [接入宝塔 / 1Panel 面板](https://zhuandiliba.github.io/one-host-pilot/guide/panel-bridges.html)
+- **生产运维与排错**：[HTTPS 反向代理与环境变量](https://zhuandiliba.github.io/one-host-pilot/guide/docker-architecture.html) / [升级、备份与迁移](https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html) / [常见问题（FAQ）](https://zhuandiliba.github.io/one-host-pilot/guide/faq.html)
+- **架构与进阶开发**：[工作原理与安全架构](https://zhuandiliba.github.io/one-host-pilot/guide/introduction.html) / [源码运行与外部 MCP 接入](https://zhuandiliba.github.io/one-host-pilot/guide/development-and-mcp.html)
+- 参与贡献：[贡献指南 (CONTRIBUTING.md)](./CONTRIBUTING.md) / [插件开发指南 (CONTRIBUTING_PLUGIN.md)](./CONTRIBUTING_PLUGIN.md)
 
 ---
 
