@@ -75,6 +75,7 @@ Environment variables:
   OHP_STALE_THRESHOLD_SEC     Repeated sample staleness threshold in seconds (default 120)
   OHP_DISCONNECT_THRESHOLD_SEC Heartbeat disconnect threshold in seconds (default 180)
   OHP_SWEEP_INTERVAL_SEC      Background freshness sweeper interval
+  OHP_CERT_SWEEP_INTERVAL_SEC Background certificate auto-renewal sweeper interval (default 6h)
   OHP_REPORT_INTERVAL_SEC     Next report interval returned to probes (default 15)
   OHP_CORS_ORIGINS            Comma-separated allowed CORS origins
 `, ohpd.Version)
@@ -116,11 +117,17 @@ func runServe(args []string) error {
 	} else if fixedMsgs > 0 || expiredApprs > 0 {
 		log.Printf("ohpd reconciled orphaned claude runs on startup (messages=%d, approvals=%d)", fixedMsgs, expiredApprs)
 	}
+	if fixedCerts, fixedRuns, recErr := store.ReconcileOrphanedCertificateRuns(ctx, time.Now().UTC()); recErr != nil {
+		log.Printf("ohpd warn: reconcile orphaned certificate runs failed: %v", recErr)
+	} else if fixedCerts > 0 || fixedRuns > 0 {
+		log.Printf("ohpd reconciled orphaned certificate runs on startup (certs=%d, runs=%d)", fixedCerts, fixedRuns)
+	}
 	srv := ohpd.NewServer(cfg, store)
 	if syncErr := srv.SyncRegisteredPlugins(ctx); syncErr != nil {
 		log.Printf("ohpd warn: sync registered plugins failed: %v", syncErr)
 	}
 	srv.StartSweeper(ctx)
+	srv.StartCertificateSweeper(ctx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -175,7 +182,9 @@ func runServe(args []string) error {
 		if probeServer != nil {
 			_ = probeServer.Shutdown(shutdownCtx)
 		}
-		return httpServer.Shutdown(shutdownCtx)
+		shutdownErr := httpServer.Shutdown(shutdownCtx)
+		srv.WaitCertificateCatchups()
+		return shutdownErr
 	}
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -20,8 +20,15 @@ import {
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider } from '@/components/looseleaf'
 import { Badge, Button, Input } from '@/components/ui'
+import {
+  evaluateCertificateObservationDrift,
+  matchCertificatesForEndpoint,
+  matchCertificatesForRegisteredDomain,
+} from '@/components/certificates/certificateObservation'
+import { getAcmeCaShortLabel, getCertStatusMeta, useCertificatesStore } from '@/stores/certificates'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
+import { usePluginStore } from '@/stores/plugins'
 import type { DNSRecord, DNSRecordType, RegisteredDomain } from '@/types/domain'
 import {
   cleanOwnerNote,
@@ -54,8 +61,13 @@ const emit = defineEmits<{
 }>()
 
 const route = useRoute()
+const router = useRouter()
 const opsStore = useOpsStore()
 const claudeStore = useClaudeStore()
+const pluginStore = usePluginStore()
+const certStore = useCertificatesStore()
+
+const isCertificatesEnabled = computed(() => pluginStore.isEnabled('certificates'))
 
 const RECORD_TYPES: readonly DNSRecordType[] = [
   'A',
@@ -81,6 +93,45 @@ const FILTER_TYPE_OPTIONS = [
 type RecordFilterType = (typeof FILTER_TYPE_OPTIONS)[number]['value']
 
 const childEndpoints = computed(() => opsStore.getEndpointsByDomain(props.domain.id))
+const linkedManagedCerts = computed(() =>
+  isCertificatesEnabled.value
+    ? matchCertificatesForRegisteredDomain(certStore.managedCertificates.value, props.domain)
+    : [],
+)
+const domainEndpointDriftAlerts = computed(() => {
+  if (!isCertificatesEnabled.value) return []
+  const certs = certStore.managedCertificates.value
+  return childEndpoints.value
+    .map((ep) => {
+      const cert = matchCertificatesForEndpoint(certs, ep)[0]
+      if (!cert) return null
+      const drift = evaluateCertificateObservationDrift(cert, {
+        daysLeft: ep.tlsDaysLeft,
+        tlsStatus: ep.tlsStatus,
+        expectedHostname: ep.fqdn,
+      })
+      return drift.drifted ? { ep, cert, drift } : null
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+})
+
+function requestManagedCertificate() {
+  const query: Record<string, string> = {
+    action: 'create',
+    domain: props.domain.domain,
+    registeredDomainId: props.domain.id,
+    wildcard: '1',
+    source: 'domains',
+  }
+  if (props.domain.providerAccountId) {
+    query.dnsAccountId = props.domain.providerAccountId
+  }
+  void router.push({ path: '/certificates', query })
+}
+
+function goToManagedCertificate(certId: string) {
+  void router.push({ path: '/certificates', query: { cert: certId } })
+}
 const domainMeta = computed(() => getRegisteredDomainMeta(props.domain))
 const dnsStatus = computed(() => getDomainDnsStatus(props.domain))
 const hasExpiry = computed(() => hasKnownDomainExpiry(props.domain))
@@ -351,7 +402,17 @@ function openClaudeForDomain() {
         </p>
       </div>
 
-      <div class="flex shrink-0 items-center gap-1.5">
+      <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+        <Button
+          v-if="isCertificatesEnabled"
+          variant="outline"
+          size="xs"
+          @click="requestManagedCertificate"
+        >
+          <ShieldCheck class="h-3 w-3 text-marker" />
+          <span>申请托管证书</span>
+        </Button>
+
         <Button
           variant="outline"
           size="xs"
@@ -467,6 +528,115 @@ function openClaudeForDomain() {
         </p>
       </div>
     </InkCard>
+
+    <!-- 关联托管证书摘要与只读观测漂移提示（仅 certificates 插件启用时展示） -->
+    <template v-if="isCertificatesEnabled">
+      <InkDivider
+        :seed="`dom-div-certs-${domain.id}`"
+        :label="`托管证书（${linkedManagedCerts.length}）`"
+      />
+
+      <InkCard :seed="`dom-certs-card-${domain.id}`" density="crisp" padding="sm">
+        <div class="space-y-2.5 text-xs">
+          <div
+            v-if="domainEndpointDriftAlerts.length > 0"
+            class="flex items-start gap-2 rounded-md border border-[var(--ll-warn-border)] bg-status-warn-bg px-2.5 py-2 text-[11.5px] text-status-warn"
+          >
+            <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div class="min-w-0 space-y-1">
+              <div class="font-semibold">
+                该域名下有 {{ domainEndpointDriftAlerts.length }} 个主机名入口存在「控制面证书 vs 线上只读 TLS 观测」漂移
+              </div>
+              <div
+                v-for="item in domainEndpointDriftAlerts"
+                :key="item.ep.id"
+                class="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-2"
+              >
+                <button
+                  type="button"
+                  class="font-mono-num cursor-pointer font-semibold text-ink underline decoration-dotted underline-offset-2 hover:text-marker"
+                  @click="emit('select-endpoint', item.ep.id)"
+                >
+                  {{ item.ep.fqdn }}
+                </button>
+                <span class="font-mono-num">
+                  {{
+                    item.cert.daysLeft === null
+                      ? '控制面未签发'
+                      : item.cert.daysLeft < 0
+                        ? `控制面已过期 ${Math.abs(item.cert.daysLeft)} 天`
+                        : `控制面剩 ${item.cert.daysLeft} 天`
+                  }}
+                  /
+                  {{
+                    item.ep.tlsDaysLeft === null
+                      ? '线上观测缺测'
+                      : item.ep.tlsDaysLeft < 0
+                        ? `线上观测已过期 ${Math.abs(item.ep.tlsDaysLeft)} 天`
+                        : `线上观测剩 ${item.ep.tlsDaysLeft} 天`
+                  }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-if="linkedManagedCerts.length === 0"
+            class="flex flex-wrap items-center justify-between gap-2 rounded border border-dashed border-border bg-muted/15 px-3 py-2.5"
+          >
+            <span class="text-ink-muted">
+              当前尚未为 <strong class="font-mono-num text-ink">{{ domain.domain }}</strong> 配置自动托管证书。
+            </span>
+            <Button size="xs" variant="default" @click="requestManagedCertificate">
+              <ShieldCheck class="h-3 w-3" />
+              <span>申请托管证书</span>
+            </Button>
+          </div>
+
+          <div v-else class="space-y-2">
+            <div
+              v-for="cert in linkedManagedCerts"
+              :key="cert.id"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/15 px-2.5 py-2"
+            >
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <ShieldCheck class="h-3.5 w-3.5 shrink-0 text-marker" />
+                  <span class="truncate font-semibold text-ink">{{ cert.name }}</span>
+                  <Badge :variant="getCertStatusMeta(cert.status).variant" size="xs">
+                    {{ getCertStatusMeta(cert.status).label }}
+                  </Badge>
+                  <Badge variant="outline" size="xs">
+                    {{ getAcmeCaShortLabel(cert.acmeCaProvider) }}
+                  </Badge>
+                </div>
+                <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-ink-muted">
+                  <span class="font-mono-num text-ink-2">
+                    {{
+                      cert.daysLeft === null
+                        ? '尚未签发'
+                        : cert.daysLeft < 0
+                          ? `控制面已过期 ${Math.abs(cert.daysLeft)} 天`
+                          : `控制面剩余 ${cert.daysLeft} 天`
+                    }}
+                  </span>
+                  <span class="font-mono-num">
+                    {{ cert.targetSummary.total > 0 ? `${cert.targetSummary.synced}/${cert.targetSummary.total} 目标已同步` : '仅托管模式' }}
+                  </span>
+                  <span v-if="cert.targetSummary.pendingCatchup > 0" class="text-status-warn">
+                    · 待补发 {{ cert.targetSummary.pendingCatchup }}
+                  </span>
+                </div>
+              </div>
+              <Button size="xs" variant="outline" class="shrink-0" @click="goToManagedCertificate(cert.id)">
+                <span>查看证书</span>
+                <ArrowUpRight class="h-3 w-3" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      </InkCard>
+    </template>
 
     <!-- 情况 A：DNS 在外部 / 未接入当前服务商（简洁一行提示 + 配置入口，不显示死解析表） -->
     <div

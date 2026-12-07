@@ -208,14 +208,15 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var prevStatusRaw string
 	var prevLastChanged *time.Time
 	var prevDigest string
 	err = tx.QueryRow(ctx, `
-		SELECT last_sample_changed_at, last_payload_digest
+		SELECT probe_status, last_sample_changed_at, last_payload_digest
 		FROM hosts
 		WHERE id = $1
 		FOR UPDATE
-	`, params.HostID).Scan(&prevLastChanged, &prevDigest)
+	`, params.HostID).Scan(&prevStatusRaw, &prevLastChanged, &prevDigest)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return IngestReportResult{}, ErrNotFound
@@ -446,6 +447,7 @@ func (s *PGStore) IngestProbeReport(ctx context.Context, params IngestReportPara
 
 	return IngestReportResult{
 		ProbeStatus:         probeStatus,
+		PreviousProbeStatus: protocol.ProbeStatus(prevStatusRaw),
 		IsRepeatedSample:    isRepeated,
 		LastSampleAt:        now,
 		LastSampleChangedAt: newLastChanged,
@@ -3370,6 +3372,14 @@ func (s *PGStore) UpdateDNSProviderAccountTestResult(ctx context.Context, id str
 	return nil
 }
 
+func isPGForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23503" || pgErr.Code == "23001"
+	}
+	return false
+}
+
 func (s *PGStore) DeleteDNSProviderAccount(ctx context.Context, id string, now time.Time) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -3378,11 +3388,21 @@ func (s *PGStore) DeleteDNSProviderAccount(ctx context.Context, id string, now t
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var provider string
-	if err := tx.QueryRow(ctx, `SELECT provider FROM dns_provider_accounts WHERE id = $1`, id).Scan(&provider); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT provider FROM dns_provider_accounts WHERE id = $1 FOR UPDATE`, id).Scan(&provider); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		return fmt.Errorf("lookup dns account %s: %w", id, err)
+	}
+
+	var refCount int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FROM dns_account_certificate_refs WHERE account_id = $1
+	`, id).Scan(&refCount); err != nil {
+		return fmt.Errorf("check certificate refs for dns account %s: %w", id, err)
+	}
+	if refCount > 0 {
+		return ErrResourceInUse
 	}
 
 	// Delete DNS records belonging to detached domains' provider without deleting registered_domains.
@@ -3406,6 +3426,9 @@ func (s *PGStore) DeleteDNSProviderAccount(ctx context.Context, id string, now t
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM dns_provider_accounts WHERE id = $1`, id); err != nil {
+		if isPGForeignKeyViolation(err) {
+			return ErrResourceInUse
+		}
 		return fmt.Errorf("delete dns account %s: %w", id, err)
 	}
 
@@ -4076,6 +4099,32 @@ func (s *PGStore) ReconcileOrphanedClaudeRuns(ctx context.Context, now time.Time
 	return int(msgTag.RowsAffected()), int(apprTag.RowsAffected()), nil
 }
 
+func (s *PGStore) ReconcileOrphanedCertificateRuns(ctx context.Context, now time.Time) (int, int, error) {
+	ts := now.UTC()
+	certTag, err := s.pool.Exec(ctx, `
+		UPDATE managed_certificates
+		SET status = 'failed',
+		    last_error = CASE WHEN last_error = '' THEN '控制面重启，证书签发任务已中断' ELSE last_error END,
+		    consecutive_failures = GREATEST(consecutive_failures, 1),
+		    updated_at = $1
+		WHERE status = 'issuing'
+	`, ts)
+	if err != nil {
+		return 0, 0, fmt.Errorf("reconcile orphaned issuing managed certificates: %w", err)
+	}
+	runTag, err := s.pool.Exec(ctx, `
+		UPDATE certificate_runs
+		SET status = 'failed',
+		    error_message = CASE WHEN error_message = '' THEN '控制面重启，证书执行任务已中断' ELSE error_message END,
+		    finished_at = COALESCE(finished_at, $1)
+		WHERE status = 'running'
+	`, ts)
+	if err != nil {
+		return int(certTag.RowsAffected()), 0, fmt.Errorf("reconcile orphaned running certificate runs: %w", err)
+	}
+	return int(certTag.RowsAffected()), int(runTag.RowsAffected()), nil
+}
+
 // ============================================================================
 // System Onboarding & Runtime Auth/Probe Overrides
 // ============================================================================
@@ -4384,6 +4433,1002 @@ func (s *PGStore) ResetClaudeCommandRules(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM claude_command_rules`)
 	if err != nil {
 		return fmt.Errorf("reset claude command rules: %w", err)
+	}
+	return nil
+}
+
+// ============================================================================
+// Shared DNS Account Certificate Reference Contract (PGStore)
+// ============================================================================
+
+func (s *PGStore) ListDNSAccountCertificateRefs(ctx context.Context, accountID string) ([]protocol.DNSAccountCertificateRef, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT certificate_id, certificate_name, usage
+		FROM dns_account_certificate_refs
+		WHERE account_id = $1
+		ORDER BY certificate_id ASC, usage ASC
+	`, strings.TrimSpace(accountID))
+	if err != nil {
+		return nil, fmt.Errorf("list dns account certificate refs %s: %w", accountID, err)
+	}
+	defer rows.Close()
+
+	out := []protocol.DNSAccountCertificateRef{}
+	for rows.Next() {
+		var ref protocol.DNSAccountCertificateRef
+		if err := rows.Scan(&ref.CertificateID, &ref.CertificateName, &ref.Usage); err != nil {
+			return nil, fmt.Errorf("scan dns account certificate ref: %w", err)
+		}
+		out = append(out, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PGStore) CountDNSAccountCertificateRefs(ctx context.Context) (map[string]int, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT account_id, COUNT(DISTINCT certificate_id)
+		FROM dns_account_certificate_refs
+		GROUP BY account_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("count dns account certificate refs: %w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var accID string
+		var cnt int
+		if err := rows.Scan(&accID, &cnt); err != nil {
+			return nil, fmt.Errorf("scan dns account certificate ref count: %w", err)
+		}
+		counts[accID] = cnt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return counts, nil
+}
+
+func (s *PGStore) ReplaceCertificateDNSAccountRefs(ctx context.Context, certificateID, certificateName string, refs []DNSAccountRefBinding, now time.Time) error {
+	certID := strings.TrimSpace(certificateID)
+	if certID == "" {
+		return errors.New("certificate id is required")
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin replace dns account cert refs tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM dns_account_certificate_refs WHERE certificate_id = $1`, certID); err != nil {
+		return fmt.Errorf("clear existing dns account cert refs for %s: %w", certID, err)
+	}
+
+	type refKey struct {
+		accountID string
+		usage     string
+	}
+	seen := make(map[refKey]struct{}, len(refs))
+	ts := now.UTC()
+	cleanName := strings.TrimSpace(certificateName)
+
+	for _, b := range refs {
+		accID := strings.TrimSpace(b.AccountID)
+		if accID == "" {
+			continue
+		}
+		usage := strings.TrimSpace(b.Usage)
+		if usage == "" {
+			usage = "default"
+		}
+		k := refKey{accountID: accID, usage: usage}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO dns_account_certificate_refs (account_id, certificate_id, certificate_name, usage, created_at)
+			VALUES ($1, $2, $3, $4, $5)
+		`, accID, certID, cleanName, usage, ts); err != nil {
+			if isPGForeignKeyViolation(err) {
+				return fmt.Errorf("dns provider account %s: %w", accID, ErrNotFound)
+			}
+			return fmt.Errorf("insert dns account cert ref (%s, %s, %s): %w", accID, certID, usage, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit replace dns account cert refs: %w", err)
+	}
+	return nil
+}
+
+// ============================================================================
+// ACME Accounts (PGStore)
+// ============================================================================
+
+func (s *PGStore) ListACMEAccounts(ctx context.Context) ([]ACMEAccountRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, name, ca_provider, directory_url, email,
+		       eab_kid, eab_hmac_key_enc, eab_hmac_key_masked,
+		       account_key_enc, account_key_masked, account_uri,
+		       is_default, status, last_error, created_at, updated_at
+		FROM acme_accounts
+		ORDER BY is_default DESC, created_at ASC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list acme accounts: %w", err)
+	}
+	defer rows.Close()
+
+	out := []ACMEAccountRecord{}
+	for rows.Next() {
+		var rec ACMEAccountRecord
+		if err := rows.Scan(
+			&rec.ID, &rec.Name, &rec.CAProvider, &rec.DirectoryURL, &rec.Email,
+			&rec.EABKID, &rec.EABHMACKeyEnc, &rec.EABHMACKeyMasked,
+			&rec.AccountKeyEnc, &rec.AccountKeyMasked, &rec.AccountURI,
+			&rec.IsDefault, &rec.Status, &rec.LastError, &rec.CreatedAt, &rec.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan acme account: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PGStore) GetACMEAccount(ctx context.Context, id string) (*ACMEAccountRecord, error) {
+	var rec ACMEAccountRecord
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, name, ca_provider, directory_url, email,
+		       eab_kid, eab_hmac_key_enc, eab_hmac_key_masked,
+		       account_key_enc, account_key_masked, account_uri,
+		       is_default, status, last_error, created_at, updated_at
+		FROM acme_accounts
+		WHERE id = $1
+	`, strings.TrimSpace(id)).Scan(
+		&rec.ID, &rec.Name, &rec.CAProvider, &rec.DirectoryURL, &rec.Email,
+		&rec.EABKID, &rec.EABHMACKeyEnc, &rec.EABHMACKeyMasked,
+		&rec.AccountKeyEnc, &rec.AccountKeyMasked, &rec.AccountURI,
+		&rec.IsDefault, &rec.Status, &rec.LastError, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get acme account %s: %w", id, err)
+	}
+	return &rec, nil
+}
+
+func (s *PGStore) UpsertACMEAccount(ctx context.Context, rec ACMEAccountRecord, now time.Time) (*ACMEAccountRecord, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin upsert acme account tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ts := now.UTC()
+	status := strings.TrimSpace(rec.Status)
+	if status == "" {
+		status = protocol.ACMEAccountStatusReady
+	}
+
+	if rec.IsDefault {
+		if _, err := tx.Exec(ctx, `
+			UPDATE acme_accounts SET is_default = FALSE, updated_at = $2
+			WHERE id <> $1 AND is_default = TRUE
+		`, rec.ID, ts); err != nil {
+			return nil, fmt.Errorf("clear previous default acme account: %w", err)
+		}
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO acme_accounts (
+			id, name, ca_provider, directory_url, email,
+			eab_kid, eab_hmac_key_enc, eab_hmac_key_masked,
+			account_key_enc, account_key_masked, account_uri,
+			is_default, status, last_error, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5,
+			$6, $7, $8,
+			$9, $10, $11,
+			$12, $13, $14, $15, $15
+		)
+		ON CONFLICT (id) DO UPDATE SET
+			name                = EXCLUDED.name,
+			directory_url       = EXCLUDED.directory_url,
+			email               = EXCLUDED.email,
+			eab_kid             = EXCLUDED.eab_kid,
+			eab_hmac_key_enc    = EXCLUDED.eab_hmac_key_enc,
+			eab_hmac_key_masked = EXCLUDED.eab_hmac_key_masked,
+			account_key_enc     = EXCLUDED.account_key_enc,
+			account_key_masked  = EXCLUDED.account_key_masked,
+			account_uri         = EXCLUDED.account_uri,
+			is_default          = EXCLUDED.is_default,
+			status              = EXCLUDED.status,
+			last_error          = EXCLUDED.last_error,
+			updated_at          = EXCLUDED.updated_at
+	`,
+		strings.TrimSpace(rec.ID),
+		strings.TrimSpace(rec.Name),
+		strings.TrimSpace(rec.CAProvider),
+		strings.TrimSpace(rec.DirectoryURL),
+		strings.TrimSpace(rec.Email),
+		strings.TrimSpace(rec.EABKID),
+		strings.TrimSpace(rec.EABHMACKeyEnc),
+		strings.TrimSpace(rec.EABHMACKeyMasked),
+		strings.TrimSpace(rec.AccountKeyEnc),
+		strings.TrimSpace(rec.AccountKeyMasked),
+		strings.TrimSpace(rec.AccountURI),
+		rec.IsDefault,
+		status,
+		strings.TrimSpace(rec.LastError),
+		ts,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("upsert acme account %s: %w", rec.ID, err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit upsert acme account: %w", err)
+	}
+	return s.GetACMEAccount(ctx, rec.ID)
+}
+
+func (s *PGStore) UpdateACMEAccountRegistration(ctx context.Context, id, accountURI, status, lastError string, now time.Time) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE acme_accounts
+		SET account_uri = $2,
+		    status = CASE WHEN $3 <> '' THEN $3 ELSE status END,
+		    last_error = $4,
+		    updated_at = $5
+		WHERE id = $1
+	`, strings.TrimSpace(id), strings.TrimSpace(accountURI), strings.TrimSpace(status), strings.TrimSpace(lastError), now.UTC())
+	if err != nil {
+		return fmt.Errorf("update acme account registration %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PGStore) DeleteACMEAccount(ctx context.Context, id string) error {
+	cleanID := strings.TrimSpace(id)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin delete acme account tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM acme_accounts WHERE id = $1 FOR UPDATE`, cleanID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("check acme account %s: %w", cleanID, err)
+	}
+
+	var refCount int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM managed_certificates WHERE acme_account_id = $1`, cleanID).Scan(&refCount); err != nil {
+		return fmt.Errorf("check managed certificates referencing acme account %s: %w", cleanID, err)
+	}
+	if refCount > 0 {
+		return ErrResourceInUse
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM acme_accounts WHERE id = $1`, cleanID)
+	if err != nil {
+		if isPGForeignKeyViolation(err) {
+			return ErrResourceInUse
+		}
+		return fmt.Errorf("delete acme account %s: %w", cleanID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit delete acme account %s: %w", cleanID, err)
+	}
+	return nil
+}
+
+func (s *PGStore) CountACMEAccountCertificates(ctx context.Context) (map[string]int, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT acme_account_id, COUNT(*)
+		FROM managed_certificates
+		GROUP BY acme_account_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("count acme account certificates: %w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var accID string
+		var cnt int
+		if err := rows.Scan(&accID, &cnt); err != nil {
+			return nil, fmt.Errorf("scan acme account certificate count: %w", err)
+		}
+		counts[accID] = cnt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return counts, nil
+}
+
+func (s *PGStore) ListACMEAccountCertificateRefs(ctx context.Context, acmeAccountID string) ([]protocol.DNSAccountCertificateRef, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, name
+		FROM managed_certificates
+		WHERE acme_account_id = $1
+		ORDER BY id ASC
+	`, strings.TrimSpace(acmeAccountID))
+	if err != nil {
+		return nil, fmt.Errorf("list acme account certificate refs %s: %w", acmeAccountID, err)
+	}
+	defer rows.Close()
+
+	out := []protocol.DNSAccountCertificateRef{}
+	for rows.Next() {
+		var ref protocol.DNSAccountCertificateRef
+		if err := rows.Scan(&ref.CertificateID, &ref.CertificateName); err != nil {
+			return nil, fmt.Errorf("scan acme account certificate ref: %w", err)
+		}
+		ref.Usage = "acme_account"
+		out = append(out, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ============================================================================
+// Managed Certificates & Execution Runs (PGStore)
+// ============================================================================
+
+func scanManagedCertificateRow(scan func(dest ...any) error) (ManagedCertificateRecord, error) {
+	var (
+		rec        ManagedCertificateRecord
+		domainsRaw []byte
+		rulesRaw   []byte
+		sansRaw    []byte
+	)
+	if err := scan(
+		&rec.ID, &rec.Name, &rec.ACMEAccountID,
+		&domainsRaw, &rec.RegisteredDomainID, &rec.HostnameEndpointID,
+		&rec.KeyAlgorithm, &rec.ValidationMode, &rec.DefaultDNSAccountID,
+		&rec.DelegationTargetFQDN, &rulesRaw,
+		&rec.AutoRenew, &rec.RenewBeforeDays, &rec.Status,
+		&rec.CertSerial, &rec.CertFingerprint, &rec.CertIssuer,
+		&rec.CertNotBefore, &rec.CertNotAfter, &sansRaw,
+		&rec.FullchainPEMEnc, &rec.PrivkeyPEMEnc,
+		&rec.LastIssuedAt, &rec.LastError, &rec.ConsecutiveFailures, &rec.NextRetryAt,
+		&rec.CreatedAt, &rec.UpdatedAt,
+	); err != nil {
+		return rec, err
+	}
+	rec.Domains = []string{}
+	if len(domainsRaw) > 0 {
+		_ = json.Unmarshal(domainsRaw, &rec.Domains)
+	}
+	rec.ValidationRules = []protocol.CertificateDomainValidationRule{}
+	if len(rulesRaw) > 0 {
+		_ = json.Unmarshal(rulesRaw, &rec.ValidationRules)
+	}
+	rec.CertSANs = []string{}
+	if len(sansRaw) > 0 {
+		_ = json.Unmarshal(sansRaw, &rec.CertSANs)
+	}
+	return rec, nil
+}
+
+const managedCertificateSelectCols = `
+	id, name, acme_account_id,
+	domains_json, registered_domain_id, hostname_endpoint_id,
+	key_algorithm, validation_mode, default_dns_account_id,
+	delegation_target_fqdn, validation_rules_json,
+	auto_renew, renew_before_days, status,
+	cert_serial, cert_fingerprint, cert_issuer,
+	cert_not_before, cert_not_after, cert_sans_json,
+	fullchain_pem_enc, privkey_pem_enc,
+	last_issued_at, last_error, consecutive_failures, next_retry_at,
+	created_at, updated_at
+`
+
+func (s *PGStore) ListManagedCertificates(ctx context.Context) ([]ManagedCertificateRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+managedCertificateSelectCols+`
+		FROM managed_certificates
+		ORDER BY created_at DESC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list managed certificates: %w", err)
+	}
+	defer rows.Close()
+
+	out := []ManagedCertificateRecord{}
+	for rows.Next() {
+		rec, err := scanManagedCertificateRow(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("scan managed certificate: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PGStore) GetManagedCertificate(ctx context.Context, id string) (*ManagedCertificateRecord, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT `+managedCertificateSelectCols+`
+		FROM managed_certificates
+		WHERE id = $1
+	`, strings.TrimSpace(id))
+	rec, err := scanManagedCertificateRow(row.Scan)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get managed certificate %s: %w", id, err)
+	}
+	return &rec, nil
+}
+
+func (s *PGStore) UpsertManagedCertificate(ctx context.Context, rec ManagedCertificateRecord, dnsRefs []DNSAccountRefBinding, now time.Time) (*ManagedCertificateRecord, error) {
+	if rec.Domains == nil {
+		rec.Domains = []string{}
+	}
+	if rec.ValidationRules == nil {
+		rec.ValidationRules = []protocol.CertificateDomainValidationRule{}
+	}
+	if rec.CertSANs == nil {
+		rec.CertSANs = []string{}
+	}
+	domainsBytes, err := json.Marshal(rec.Domains)
+	if err != nil {
+		return nil, fmt.Errorf("marshal domains_json: %w", err)
+	}
+	rulesBytes, err := json.Marshal(rec.ValidationRules)
+	if err != nil {
+		return nil, fmt.Errorf("marshal validation_rules_json: %w", err)
+	}
+	sansBytes, err := json.Marshal(rec.CertSANs)
+	if err != nil {
+		return nil, fmt.Errorf("marshal cert_sans_json: %w", err)
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin upsert managed certificate tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ts := now.UTC()
+	certID := strings.TrimSpace(rec.ID)
+	certName := strings.TrimSpace(rec.Name)
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO managed_certificates (
+			id, name, acme_account_id,
+			domains_json, registered_domain_id, hostname_endpoint_id,
+			key_algorithm, validation_mode, default_dns_account_id,
+			delegation_target_fqdn, validation_rules_json,
+			auto_renew, renew_before_days, status,
+			cert_serial, cert_fingerprint, cert_issuer,
+			cert_not_before, cert_not_after, cert_sans_json,
+			fullchain_pem_enc, privkey_pem_enc,
+			last_issued_at, last_error, consecutive_failures, next_retry_at,
+			created_at, updated_at
+		) VALUES (
+			$1, $2, $3,
+			$4::jsonb, $5, $6,
+			$7, $8, $9,
+			$10, $11::jsonb,
+			$12, $13, $14,
+			$15, $16, $17,
+			$18, $19, $20::jsonb,
+			$21, $22,
+			$23, $24, $25, $26,
+			$27, $27
+		)
+		ON CONFLICT (id) DO UPDATE SET
+			name                   = EXCLUDED.name,
+			acme_account_id        = EXCLUDED.acme_account_id,
+			domains_json           = EXCLUDED.domains_json,
+			registered_domain_id   = EXCLUDED.registered_domain_id,
+			hostname_endpoint_id   = EXCLUDED.hostname_endpoint_id,
+			key_algorithm          = EXCLUDED.key_algorithm,
+			validation_mode        = EXCLUDED.validation_mode,
+			default_dns_account_id = EXCLUDED.default_dns_account_id,
+			delegation_target_fqdn = EXCLUDED.delegation_target_fqdn,
+			validation_rules_json  = EXCLUDED.validation_rules_json,
+			auto_renew             = EXCLUDED.auto_renew,
+			renew_before_days      = EXCLUDED.renew_before_days,
+			updated_at             = EXCLUDED.updated_at
+	`,
+		certID, certName, strings.TrimSpace(rec.ACMEAccountID),
+		string(domainsBytes), strings.TrimSpace(rec.RegisteredDomainID), strings.TrimSpace(rec.HostnameEndpointID),
+		strings.TrimSpace(rec.KeyAlgorithm), strings.TrimSpace(rec.ValidationMode), strings.TrimSpace(rec.DefaultDNSAccountID),
+		strings.TrimSpace(rec.DelegationTargetFQDN), string(rulesBytes),
+		rec.AutoRenew, rec.RenewBeforeDays, strings.TrimSpace(rec.Status),
+		strings.TrimSpace(rec.CertSerial), strings.TrimSpace(rec.CertFingerprint), strings.TrimSpace(rec.CertIssuer),
+		rec.CertNotBefore, rec.CertNotAfter, string(sansBytes),
+		strings.TrimSpace(rec.FullchainPEMEnc), strings.TrimSpace(rec.PrivkeyPEMEnc),
+		rec.LastIssuedAt, strings.TrimSpace(rec.LastError), rec.ConsecutiveFailures, rec.NextRetryAt,
+		ts,
+	)
+	if err != nil {
+		if isPGForeignKeyViolation(err) {
+			return nil, fmt.Errorf("acme account %s: %w", rec.ACMEAccountID, ErrNotFound)
+		}
+		return nil, fmt.Errorf("upsert managed certificate %s: %w", certID, err)
+	}
+
+	// Atomically sync dns_account_certificate_refs within the same transaction.
+	if _, err := tx.Exec(ctx, `DELETE FROM dns_account_certificate_refs WHERE certificate_id = $1`, certID); err != nil {
+		return nil, fmt.Errorf("clear dns account cert refs for %s: %w", certID, err)
+	}
+	type refKey struct {
+		accID string
+		usage string
+	}
+	seen := make(map[refKey]struct{}, len(dnsRefs))
+	for _, b := range dnsRefs {
+		accID := strings.TrimSpace(b.AccountID)
+		if accID == "" {
+			continue
+		}
+		usage := strings.TrimSpace(b.Usage)
+		if usage == "" {
+			usage = "default"
+		}
+		k := refKey{accID: accID, usage: usage}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO dns_account_certificate_refs (account_id, certificate_id, certificate_name, usage, created_at)
+			VALUES ($1, $2, $3, $4, $5)
+		`, accID, certID, certName, usage, ts); err != nil {
+			if isPGForeignKeyViolation(err) {
+				return nil, fmt.Errorf("dns provider account %s: %w", accID, ErrNotFound)
+			}
+			return nil, fmt.Errorf("insert dns account cert ref (%s, %s, %s): %w", accID, certID, usage, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit upsert managed certificate %s: %w", certID, err)
+	}
+	return s.GetManagedCertificate(ctx, certID)
+}
+
+func (s *PGStore) UpdateManagedCertificateIssuanceState(ctx context.Context, rec ManagedCertificateRecord, now time.Time) (*ManagedCertificateRecord, error) {
+	if rec.CertSANs == nil {
+		rec.CertSANs = []string{}
+	}
+	sansBytes, err := json.Marshal(rec.CertSANs)
+	if err != nil {
+		return nil, fmt.Errorf("marshal cert_sans_json: %w", err)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE managed_certificates
+		SET status               = $2,
+		    cert_serial          = $3,
+		    cert_fingerprint     = $4,
+		    cert_issuer          = $5,
+		    cert_not_before      = $6,
+		    cert_not_after       = $7,
+		    cert_sans_json       = $8::jsonb,
+		    fullchain_pem_enc    = $9,
+		    privkey_pem_enc      = $10,
+		    last_issued_at       = $11,
+		    last_error           = $12,
+		    consecutive_failures = $13,
+		    next_retry_at        = $14,
+		    updated_at           = $15
+		WHERE id = $1
+	`,
+		strings.TrimSpace(rec.ID),
+		strings.TrimSpace(rec.Status),
+		strings.TrimSpace(rec.CertSerial),
+		strings.TrimSpace(rec.CertFingerprint),
+		strings.TrimSpace(rec.CertIssuer),
+		rec.CertNotBefore,
+		rec.CertNotAfter,
+		string(sansBytes),
+		strings.TrimSpace(rec.FullchainPEMEnc),
+		strings.TrimSpace(rec.PrivkeyPEMEnc),
+		rec.LastIssuedAt,
+		strings.TrimSpace(rec.LastError),
+		rec.ConsecutiveFailures,
+		rec.NextRetryAt,
+		now.UTC(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("update managed certificate issuance state %s: %w", rec.ID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetManagedCertificate(ctx, rec.ID)
+}
+
+func (s *PGStore) DeleteManagedCertificate(ctx context.Context, id string) error {
+	cleanID := strings.TrimSpace(id)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin delete managed certificate tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM dns_account_certificate_refs WHERE certificate_id = $1`, cleanID); err != nil {
+		return fmt.Errorf("delete dns refs for certificate %s: %w", cleanID, err)
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM managed_certificates WHERE id = $1`, cleanID)
+	if err != nil {
+		return fmt.Errorf("delete managed certificate %s: %w", cleanID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit delete managed certificate %s: %w", cleanID, err)
+	}
+	return nil
+}
+
+func (s *PGStore) CreateCertificateRun(ctx context.Context, run CertificateRunRecord) (*CertificateRunRecord, error) {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO certificate_runs (
+			id, certificate_id, target_id, target_name,
+			action, trigger_source, actor, status,
+			summary, output, error_message, cert_fingerprint,
+			started_at, finished_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+	`,
+		strings.TrimSpace(run.ID),
+		strings.TrimSpace(run.CertificateID),
+		strings.TrimSpace(run.TargetID),
+		strings.TrimSpace(run.TargetName),
+		strings.TrimSpace(run.Action),
+		strings.TrimSpace(run.TriggerSource),
+		strings.TrimSpace(run.Actor),
+		strings.TrimSpace(run.Status),
+		strings.TrimSpace(run.Summary),
+		run.Output,
+		strings.TrimSpace(run.ErrorMessage),
+		strings.TrimSpace(run.CertFingerprint),
+		run.StartedAt.UTC(),
+		run.FinishedAt,
+	)
+	if err != nil {
+		if isPGForeignKeyViolation(err) {
+			return nil, fmt.Errorf("managed certificate %s: %w", run.CertificateID, ErrNotFound)
+		}
+		return nil, fmt.Errorf("create certificate run %s: %w", run.ID, err)
+	}
+	cp := run
+	return &cp, nil
+}
+
+func (s *PGStore) UpdateCertificateRun(ctx context.Context, run CertificateRunRecord) (*CertificateRunRecord, error) {
+	var out CertificateRunRecord
+	err := s.pool.QueryRow(ctx, `
+		UPDATE certificate_runs
+		SET status           = $2,
+		    summary          = $3,
+		    output           = $4,
+		    error_message    = $5,
+		    cert_fingerprint = $6,
+		    finished_at      = $7
+		WHERE id = $1
+		RETURNING id, certificate_id, target_id, target_name,
+		          action, trigger_source, actor, status,
+		          summary, output, error_message, cert_fingerprint,
+		          started_at, finished_at
+	`,
+		strings.TrimSpace(run.ID),
+		strings.TrimSpace(run.Status),
+		strings.TrimSpace(run.Summary),
+		run.Output,
+		strings.TrimSpace(run.ErrorMessage),
+		strings.TrimSpace(run.CertFingerprint),
+		run.FinishedAt,
+	).Scan(
+		&out.ID, &out.CertificateID, &out.TargetID, &out.TargetName,
+		&out.Action, &out.TriggerSource, &out.Actor, &out.Status,
+		&out.Summary, &out.Output, &out.ErrorMessage, &out.CertFingerprint,
+		&out.StartedAt, &out.FinishedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("update certificate run %s: %w", run.ID, err)
+	}
+	return &out, nil
+}
+
+func (s *PGStore) ListCertificateRuns(ctx context.Context, certificateID string, limit int) ([]CertificateRunRecord, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, certificate_id, target_id, target_name,
+		       action, trigger_source, actor, status,
+		       summary, output, error_message, cert_fingerprint,
+		       started_at, finished_at
+		FROM certificate_runs
+		WHERE certificate_id = $1
+		ORDER BY started_at DESC, id DESC
+		LIMIT $2
+	`, strings.TrimSpace(certificateID), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list certificate runs %s: %w", certificateID, err)
+	}
+	defer rows.Close()
+
+	out := []CertificateRunRecord{}
+	for rows.Next() {
+		var r CertificateRunRecord
+		if err := rows.Scan(
+			&r.ID, &r.CertificateID, &r.TargetID, &r.TargetName,
+			&r.Action, &r.TriggerSource, &r.Actor, &r.Status,
+			&r.Summary, &r.Output, &r.ErrorMessage, &r.CertFingerprint,
+			&r.StartedAt, &r.FinishedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan certificate run: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ============================================================================
+// Certificate Deployment Targets (PGStore)
+// ============================================================================
+
+const certDeployTargetSelectCols = `
+	id, managed_certificate_id, name, enabled, target_type, host_id,
+	config_json, last_deployed_fingerprint, status, last_deployed_at,
+	last_error, created_at, updated_at
+`
+
+func scanCertDeployTargetRow(scan func(dest ...any) error) (CertificateDeployTargetRecord, error) {
+	var (
+		rec    CertificateDeployTargetRecord
+		cfgRaw []byte
+	)
+	if err := scan(
+		&rec.ID, &rec.ManagedCertificateID, &rec.Name, &rec.Enabled,
+		&rec.TargetType, &rec.HostID, &cfgRaw, &rec.LastDeployedFingerprint,
+		&rec.Status, &rec.LastDeployedAt, &rec.LastError,
+		&rec.CreatedAt, &rec.UpdatedAt,
+	); err != nil {
+		return rec, err
+	}
+	if len(cfgRaw) == 0 {
+		rec.ConfigJSON = json.RawMessage(`{}`)
+	} else {
+		rec.ConfigJSON = append(json.RawMessage(nil), cfgRaw...)
+	}
+	return rec, nil
+}
+
+func (s *PGStore) ListCertificateDeployTargets(ctx context.Context, certificateID string) ([]CertificateDeployTargetRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+certDeployTargetSelectCols+`
+		FROM certificate_deploy_targets
+		WHERE managed_certificate_id = $1
+		ORDER BY created_at ASC, id ASC
+	`, strings.TrimSpace(certificateID))
+	if err != nil {
+		return nil, fmt.Errorf("list certificate deploy targets %s: %w", certificateID, err)
+	}
+	defer rows.Close()
+
+	out := []CertificateDeployTargetRecord{}
+	for rows.Next() {
+		rec, err := scanCertDeployTargetRow(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("scan certificate deploy target: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PGStore) ListAllCertificateDeployTargets(ctx context.Context) ([]CertificateDeployTargetRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+certDeployTargetSelectCols+`
+		FROM certificate_deploy_targets
+		ORDER BY created_at ASC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list all certificate deploy targets: %w", err)
+	}
+	defer rows.Close()
+
+	out := []CertificateDeployTargetRecord{}
+	for rows.Next() {
+		rec, err := scanCertDeployTargetRow(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("scan certificate deploy target: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PGStore) ListCertificateDeployTargetsByHost(ctx context.Context, hostID string) ([]CertificateDeployTargetRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+certDeployTargetSelectCols+`
+		FROM certificate_deploy_targets
+		WHERE host_id = $1
+		ORDER BY created_at ASC, id ASC
+	`, strings.TrimSpace(hostID))
+	if err != nil {
+		return nil, fmt.Errorf("list certificate deploy targets by host %s: %w", hostID, err)
+	}
+	defer rows.Close()
+
+	out := []CertificateDeployTargetRecord{}
+	for rows.Next() {
+		rec, err := scanCertDeployTargetRow(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("scan certificate deploy target: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PGStore) GetCertificateDeployTarget(ctx context.Context, certificateID, targetID string) (*CertificateDeployTargetRecord, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT `+certDeployTargetSelectCols+`
+		FROM certificate_deploy_targets
+		WHERE managed_certificate_id = $1 AND id = $2
+	`, strings.TrimSpace(certificateID), strings.TrimSpace(targetID))
+	rec, err := scanCertDeployTargetRow(row.Scan)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get certificate deploy target %s: %w", targetID, err)
+	}
+	return &rec, nil
+}
+
+func (s *PGStore) UpsertCertificateDeployTarget(ctx context.Context, rec CertificateDeployTargetRecord, now time.Time) (*CertificateDeployTargetRecord, error) {
+	cfgStr := strings.TrimSpace(string(rec.ConfigJSON))
+	if cfgStr == "" {
+		cfgStr = "{}"
+	}
+	status := strings.TrimSpace(rec.Status)
+	if status == "" {
+		status = protocol.CertDeployTargetStatusIdle
+	}
+	ts := now.UTC()
+	targetID := strings.TrimSpace(rec.ID)
+	certID := strings.TrimSpace(rec.ManagedCertificateID)
+
+	// Config upsert ONLY mutates target configuration columns on conflict and
+	// preserves runtime deployment state (last_deployed_fingerprint, status,
+	// last_deployed_at, last_error) managed via UpdateCertificateDeployTargetState.
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO certificate_deploy_targets (
+			id, managed_certificate_id, name, enabled, target_type, host_id,
+			config_json, last_deployed_fingerprint, status, last_deployed_at,
+			last_error, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6,
+			$7::jsonb, $8, $9, $10,
+			$11, $12, $12
+		)
+		ON CONFLICT (id) DO UPDATE SET
+			name        = EXCLUDED.name,
+			enabled     = EXCLUDED.enabled,
+			target_type = EXCLUDED.target_type,
+			host_id     = EXCLUDED.host_id,
+			config_json = EXCLUDED.config_json,
+			updated_at  = EXCLUDED.updated_at
+		WHERE certificate_deploy_targets.managed_certificate_id = EXCLUDED.managed_certificate_id
+	`,
+		targetID,
+		certID,
+		strings.TrimSpace(rec.Name),
+		rec.Enabled,
+		strings.TrimSpace(rec.TargetType),
+		strings.TrimSpace(rec.HostID),
+		cfgStr,
+		strings.TrimSpace(rec.LastDeployedFingerprint),
+		status,
+		rec.LastDeployedAt,
+		strings.TrimSpace(rec.LastError),
+		ts,
+	)
+	if err != nil {
+		if isPGForeignKeyViolation(err) {
+			return nil, fmt.Errorf("managed certificate %s: %w", certID, ErrNotFound)
+		}
+		return nil, fmt.Errorf("upsert certificate deploy target %s: %w", targetID, err)
+	}
+	return s.GetCertificateDeployTarget(ctx, certID, targetID)
+}
+
+func (s *PGStore) UpdateCertificateDeployTargetState(
+	ctx context.Context,
+	targetID, status, lastDeployedFingerprint, lastError string,
+	lastDeployedAt *time.Time,
+	now time.Time,
+) (*CertificateDeployTargetRecord, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE certificate_deploy_targets
+		SET status                    = $2,
+		    last_deployed_fingerprint = $3,
+		    last_error                = $4,
+		    last_deployed_at          = $5,
+		    updated_at                = $6
+		WHERE id = $1
+		RETURNING `+certDeployTargetSelectCols+`
+	`,
+		strings.TrimSpace(targetID),
+		strings.TrimSpace(status),
+		strings.TrimSpace(lastDeployedFingerprint),
+		strings.TrimSpace(lastError),
+		lastDeployedAt,
+		now.UTC(),
+	)
+	rec, err := scanCertDeployTargetRow(row.Scan)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("update certificate deploy target state %s: %w", targetID, err)
+	}
+	return &rec, nil
+}
+
+func (s *PGStore) DeleteCertificateDeployTarget(ctx context.Context, certificateID, targetID string) error {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM certificate_deploy_targets
+		WHERE managed_certificate_id = $1 AND id = $2
+	`, strings.TrimSpace(certificateID), strings.TrimSpace(targetID))
+	if err != nil {
+		return fmt.Errorf("delete certificate deploy target %s: %w", targetID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

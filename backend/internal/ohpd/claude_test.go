@@ -753,11 +753,11 @@ func TestBuildAnthropicHistory_ReconstructsMultiTurnToolCalls(t *testing.T) {
 }
 
 func TestOpenWebSSHToolAndTextOffsetInterleaving(t *testing.T) {
-	if got := len(claudeToolCatalog(false)); got != 33 {
-		t.Fatalf("expected 33 default tools, got %d", got)
+	if got := len(claudeToolCatalog(false)); got != 34 {
+		t.Fatalf("expected 34 default tools, got %d", got)
 	}
-	if got := len(claudeToolCatalog(true)); got != 34 {
-		t.Fatalf("expected 34 tools with Plan 2 debug shell, got %d", got)
+	if got := len(claudeToolCatalog(true)); got != 35 {
+		t.Fatalf("expected 35 tools with Plan 2 debug shell, got %d", got)
 	}
 	// Verify UTF-16 code unit length matches JS string.length for BMP Chinese + surrogate-pair emoji!
 	if got := utf16CodeUnitLen("好🚀"); got != 3 {
@@ -1344,7 +1344,7 @@ func TestClaudeModelsMaxThinkingAndFullAccessTier(t *testing.T) {
 }
 
 func TestClaudeToolExecutionModeAndUnifiedTerminalStream(t *testing.T) {
-	// 1. Catalog invariant: exactly 20 "api" tools and 14 "ssh" tools (34 total).
+	// 1. Catalog invariant: exactly 21 "api" tools and 14 "ssh" tools (35 total).
 	specs := claudeToolCatalog(true)
 	apiCount, sshCount := 0, 0
 	for _, sp := range specs {
@@ -1357,8 +1357,8 @@ func TestClaudeToolExecutionModeAndUnifiedTerminalStream(t *testing.T) {
 			t.Fatalf("tool %q has unexpected ExecutionMode %q", sp.Name, sp.ExecutionMode)
 		}
 	}
-	if apiCount != 20 || sshCount != 14 {
-		t.Fatalf("expected 20 api + 14 ssh tools, got api=%d ssh=%d", apiCount, sshCount)
+	if apiCount != 21 || sshCount != 14 {
+		t.Fatalf("expected 21 api + 14 ssh tools, got api=%d ssh=%d", apiCount, sshCount)
 	}
 
 	tmp := t.TempDir()
@@ -1413,7 +1413,7 @@ func TestClaudeToolExecutionModeAndUnifiedTerminalStream(t *testing.T) {
 		return &mu, &chunks, fn
 	}
 
-	// 2. All 5 "api" tools MUST emit 0 OnChunk calls and set ExecutionMode == "api".
+	// 2. All 6 "api" tools MUST emit 0 OnChunk calls and set ExecutionMode == "api".
 	apiCases := []struct {
 		name string
 		args string
@@ -1422,6 +1422,7 @@ func TestClaudeToolExecutionModeAndUnifiedTerminalStream(t *testing.T) {
 		{"get_host_detail", `{"hostId":"host-stream"}`},
 		{"list_services", `{}`},
 		{"list_domains", `{}`},
+		{"list_certificates", `{}`},
 		{"open_web_ssh", `{"hostId":"host-stream"}`},
 	}
 	for _, tc := range apiCases {
@@ -2492,5 +2493,502 @@ func TestClaudeAPIFormat_OpenAIPersistenceValidationTestAndRunnerForwarding(t *t
 	_ = resp2.Body.Close()
 	if !strings.Contains(string(rawSSE), "OpenAI 直连正常") {
 		t.Fatalf("expected direct-api OpenAI SSE text_delta, got %s", string(rawSSE))
+	}
+}
+
+func TestClaudeListCertificatesTool_ReadOnlySecurityBoundaryMCPAndObservationPreservation(t *testing.T) {
+	// 1. Catalog invariant: list_certificates exists as read/api AND zero managed-certificate/ACME write tools exist.
+	var foundListCerts *ClaudeToolSpec
+	for _, sp := range claudeToolCatalog(true) {
+		lowerName := strings.ToLower(sp.Name)
+		if sp.Name == "list_certificates" {
+			cp := sp
+			foundListCerts = &cp
+			continue
+		}
+		if strings.Contains(lowerName, "cert") || strings.Contains(lowerName, "acme") ||
+			(sp.Domain != "bt_panel" && strings.Contains(lowerName, "ssl")) {
+			t.Fatalf("SECURITY VIOLATION: unexpected certificate-related tool %q (domain=%q category=%q) exposed to Claude", sp.Name, sp.Domain, sp.Category)
+		}
+	}
+	if foundListCerts == nil {
+		t.Fatal("expected list_certificates in claudeToolCatalog")
+	}
+	if foundListCerts.Domain != "host_read" || foundListCerts.Category != "read" || foundListCerts.ExecutionMode != "api" || foundListCerts.DefaultMode != ClaudeToolModeAuto {
+		t.Fatalf("expected list_certificates to be host_read/read/api/auto, got domain=%q category=%q mode=%q defaultMode=%q",
+			foundListCerts.Domain, foundListCerts.Category, foundListCerts.ExecutionMode, foundListCerts.DefaultMode)
+	}
+
+	const (
+		eabHMACSecret     = "c3VwZXItc2VjcmV0LWVhYi1obWFjLWtleS04ODk5"
+		cfSecretToken     = "cf-claude-cert-secret-token-776655"
+		shellSecretToken  = "custom-shell-secret-token-554433"
+		shellBearerSecret = "BearerShellToken991122"
+		customShellCmd    = "HOOK_TOKEN=" + shellSecretToken + " /usr/local/bin/reload-edge.sh --auth " + shellBearerSecret
+	)
+
+	srv, store, headers := newCertificatesTestServer(t)
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	srv.SetClock(func() time.Time { return now })
+
+	ca := newMockACMEServer(t)
+	dnsSrv := newMockMultiDNSHTTPServer(t, map[string]string{"obs.example.com": "zone-obs-1"})
+
+	srv.SetACMEHTTPClient(ca.httpClient())
+	srv.SetDNSProviderFactory(dnsSrv.providerFactory())
+	srv.SetTXTLookup(func(_ context.Context, host string) ([]string, error) {
+		return dnsSrv.txtValues(host), nil
+	})
+
+	// Local executor for online host file deploy + SSH runner stub for custom_shell failure testing.
+	tmpDir := t.TempDir()
+	localExec := NewLocalExecutor()
+	sshExec := NewSSHExecutor(srv.cfg, store)
+	sshExec.Runner = func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+		remoteCmd := ""
+		if len(args) > 0 {
+			remoteCmd = args[len(args)-1]
+		}
+		if strings.Contains(remoteCmd, "reload-edge.sh") {
+			return []byte("reloader failed with " + customShellCmd), fmt.Errorf("exit status 1")
+		}
+		return []byte("ok"), nil
+	}
+	srv.SetExecutor(&RouterExecutor{
+		LocalHostID: "host-cert-online",
+		Local:       localExec,
+		Remote:      sshExec,
+	})
+
+	// Register online host with read-only probe Nginx TLS observation (6 days left, old cert domain).
+	onlineReg := registerTestHostWithProbe(t, srv, store, headers, "host-cert-online", "Edge Online 01", "10.10.1.11", "root", now, false)
+	probeDaysLeft := 6
+	probeRep := doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", protocol.ProbeReport{
+		HostID:        "host-cert-online",
+		CredentialID:  onlineReg.CredentialID,
+		ProbeVersion:  "ohp-probe 0.4.0",
+		BootID:        "boot-cert-1",
+		Seq:           1,
+		CollectedAt:   now,
+		PayloadDigest: "digest-cert-online-1",
+		Inventory: &protocol.ProbeInventory{
+			NginxSites: []protocol.ProbeNginxSite{
+				{
+					Name:                  "api.obs.example.com",
+					ServerNames:           []string{"api.obs.example.com"},
+					ListenPorts:           []int{443},
+					ConfigPath:            "/etc/nginx/conf.d/api.conf",
+					TLSCertDomain:         "legacy.obs.example.com",
+					TLSDaysLeft:           &probeDaysLeft,
+					SSLCertificatePath:    filepath.Join(tmpDir, "fullchain.pem"),
+					SSLCertificateKeyPath: filepath.Join(tmpDir, "privkey.pem"),
+					Status:                "active",
+				},
+			},
+		},
+	}, probeHeaders(onlineReg))
+	if probeRep.Code != http.StatusOK {
+		t.Fatalf("probe report online host failed: %d %s", probeRep.Code, probeRep.Body.String())
+	}
+
+	// Register second online host (SSH custom_shell target) and third disconnected host (pending catchup target).
+	_ = registerTestHostWithProbe(t, srv, store, headers, "host-cert-shell", "Edge Shell 02", "10.10.1.12", "ops", now, true)
+	srv.SetClock(func() time.Time { return now.Add(-10 * time.Minute) })
+	_ = registerTestHostWithProbe(t, srv, store, headers, "host-cert-offline", "Edge Offline 03", "10.10.1.13", "root", now.Add(-10*time.Minute), true)
+	srv.SetClock(func() time.Time { return now })
+	// Trigger disconnect sweep so host-cert-offline is disconnected.
+	_, _ = srv.SweepNow(context.Background())
+
+	// Seed RegisteredDomain & HostnameEndpoint with independent 7-day read-only HTTPS observation.
+	dom, err := store.UpsertSyncedDomain(context.Background(), SyncedDomainUpsert{
+		Domain:   "obs.example.com",
+		Provider: "cloudflare",
+		Status:   "active",
+	}, now)
+	if err != nil {
+		t.Fatalf("seed registered domain: %v", err)
+	}
+	_, err = store.ApplyDiscoveryPlan(context.Background(), "host-cert-online", DiscoveryPlan{
+		Endpoints: []protocol.HostnameEndpoint{
+			{
+				ID:                 "ep-api-obs",
+				FQDN:               "api.obs.example.com",
+				RegisteredDomainID: dom.ID,
+				RecordType:         "A",
+				ExpectedValue:      "10.10.1.11",
+				LinkedHostID:       "host-cert-online",
+			},
+		},
+	}, now)
+	if err != nil {
+		t.Fatalf("seed hostname endpoint: %v", err)
+	}
+	epDaysLeft := 7
+	epExpAt := now.Add(7 * 24 * time.Hour)
+	obsIP := "10.10.1.11"
+	if _, err := store.RecordEndpointObservation(context.Background(), EndpointProbeObservation{
+		EndpointID:     "ep-api-obs",
+		ObservedValue:  &obsIP,
+		DNSMatch:       true,
+		DNSStatus:      "matched",
+		ObservedFrom:   "control-plane",
+		ObservedAt:     now,
+		TLSStatus:      "expiring_soon",
+		TLSIssuer:      "Legacy Observed CA",
+		TLSExpiresAt:   &epExpAt,
+		TLSDaysLeft:    &epDaysLeft,
+		EndpointHealth: "degraded",
+	}, now); err != nil {
+		t.Fatalf("record endpoint observation: %v", err)
+	}
+
+	// Seed ACME account with EAB + DNS account with secret.
+	acmeRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/acme-accounts", protocol.UpsertACMEAccountRequest{
+		Name:         "Custom EAB CA",
+		CAProvider:   protocol.ACMECAProviderCustom,
+		DirectoryURL: ca.directoryURL(),
+		Email:        "cert-ops@obs.example.com",
+		EABKID:       "eab-kid-claude-test",
+		EABHMACKey:   eabHMACSecret,
+	}, headers)
+	if acmeRec.Code != http.StatusCreated {
+		t.Fatalf("create acme account failed: %d %s", acmeRec.Code, acmeRec.Body.String())
+	}
+	var acmeResp protocol.ACMEAccountMutationResponse
+	_ = json.Unmarshal(acmeRec.Body.Bytes(), &acmeResp)
+
+	dnsRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/dns/accounts", protocol.UpsertDNSProviderAccountRequest{
+		Provider:           "cloudflare",
+		Name:               "Claude Cert CF",
+		CloudflareAPIToken: cfSecretToken,
+	}, headers)
+	if dnsRec.Code != http.StatusCreated {
+		t.Fatalf("create dns account failed: %d %s", dnsRec.Code, dnsRec.Body.String())
+	}
+	var dnsResp protocol.DNSProviderAccountMutationResponse
+	_ = json.Unmarshal(dnsRec.Body.Bytes(), &dnsResp)
+
+	// Create & issue Certificate 1 (linked to dom.ID & ep-api-obs).
+	autoRenew := true
+	renewBefore := 30
+	cert1Rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates", protocol.UpsertManagedCertificateRequest{
+		Name:                "Edge API Wildcard",
+		ACMEAccountID:       acmeResp.Account.ID,
+		Domains:             []string{"api.obs.example.com", "*.obs.example.com"},
+		RegisteredDomainID:  dom.ID,
+		HostnameEndpointID:  "ep-api-obs",
+		KeyAlgorithm:        protocol.CertKeyAlgoEC256,
+		ValidationMode:      protocol.CertValidationModeDirect,
+		DefaultDNSAccountID: dnsResp.Account.ID,
+		AutoRenew:           &autoRenew,
+		RenewBeforeDays:     &renewBefore,
+	}, headers)
+	if cert1Rec.Code != http.StatusCreated {
+		t.Fatalf("create cert1 failed: %d %s", cert1Rec.Code, cert1Rec.Body.String())
+	}
+	var cert1Resp protocol.ManagedCertificateMutationResponse
+	_ = json.Unmarshal(cert1Rec.Body.Bytes(), &cert1Resp)
+	cert1ID := cert1Resp.Certificate.ID
+
+	issueRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+cert1ID+"/issue", protocol.IssueManagedCertificateRequest{
+		Actor: "admin",
+	}, headers)
+	if issueRec.Code != http.StatusOK {
+		t.Fatalf("issue cert1 failed: %d %s", issueRec.Code, issueRec.Body.String())
+	}
+
+	// Bind 3 deployment targets to cert1:
+	//   (a) online local managed_host_file target -> succeeds!
+	//   (b) online SSH custom_shell target -> fails with error echoing customShellCmd!
+	//   (c) disconnected host target -> blocked_disconnected (needsCatchup=true)!
+	t1Rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+cert1ID+"/targets", protocol.UpsertCertificateDeployTargetRequest{
+		Name:       "Local Edge Nginx",
+		TargetType: protocol.CertDeployTargetTypeManagedHostFile,
+		HostID:     "host-cert-online",
+		Config: mustMarshalTargetConfig(t, protocol.ManagedHostFileTargetConfig{
+			CertPath:     filepath.Join(tmpDir, "fullchain.pem"),
+			KeyPath:      filepath.Join(tmpDir, "privkey.pem"),
+			ReloadAction: protocol.CertHostReloadNone,
+		}),
+	}, headers)
+	if t1Rec.Code != http.StatusCreated {
+		t.Fatalf("create target 1 failed: %d %s", t1Rec.Code, t1Rec.Body.String())
+	}
+
+	t2Rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+cert1ID+"/targets", protocol.UpsertCertificateDeployTargetRequest{
+		Name:            "Custom Shell Hook",
+		TargetType:      protocol.CertDeployTargetTypeManagedHostFile,
+		HostID:          "host-cert-shell",
+		ViaConfirmation: true,
+		Config: mustMarshalTargetConfig(t, protocol.ManagedHostFileTargetConfig{
+			CertPath:           "/etc/caddy/certs/fullchain.pem",
+			KeyPath:            "/etc/caddy/certs/privkey.pem",
+			ReloadAction:       protocol.CertHostReloadCustomShell,
+			CustomShellCommand: customShellCmd,
+		}),
+	}, headers)
+	if t2Rec.Code != http.StatusCreated {
+		t.Fatalf("create target 2 failed: %d %s", t2Rec.Code, t2Rec.Body.String())
+	}
+
+	t3Rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+cert1ID+"/targets", protocol.UpsertCertificateDeployTargetRequest{
+		Name:       "Offline Edge Target",
+		TargetType: protocol.CertDeployTargetTypeManagedHostFile,
+		HostID:     "host-cert-offline",
+		Config: mustMarshalTargetConfig(t, protocol.ManagedHostFileTargetConfig{
+			CertPath:     "/etc/nginx/ssl/fullchain.pem",
+			KeyPath:      "/etc/nginx/ssl/privkey.pem",
+			ReloadAction: protocol.CertHostReloadNone,
+		}),
+	}, headers)
+	if t3Rec.Code != http.StatusCreated {
+		t.Fatalf("create target 3 failed: %d %s", t3Rec.Code, t3Rec.Body.String())
+	}
+
+	// Deploy cert1 to all targets: target 1 succeeds, target 2 fails, target 3 blocked_disconnected.
+	depRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+cert1ID+"/deploy", protocol.DeployCertificateRequest{
+		ViaConfirmation: true,
+		Actor:           "admin",
+	}, headers)
+	if depRec.Code != http.StatusOK && depRec.Code != http.StatusConflict {
+		t.Fatalf("deploy cert1 unexpected status: %d %s", depRec.Code, depRec.Body.String())
+	}
+
+	// Grab decrypted privkeyPEM & ACME account key PEM from store to assert ZERO leakage of any key lines.
+	secKey, err := srv.btSecretKey()
+	if err != nil {
+		t.Fatalf("btSecretKey: %v", err)
+	}
+	storedCert1, err := store.GetManagedCertificate(context.Background(), cert1ID)
+	if err != nil || storedCert1 == nil {
+		t.Fatalf("load stored cert1: %v", err)
+	}
+	cert1PrivkeyPEM, err := btpanel.DecryptAPIKey(secKey, storedCert1.PrivkeyPEMEnc)
+	if err != nil || !strings.Contains(cert1PrivkeyPEM, "PRIVATE KEY") {
+		t.Fatalf("decrypt cert1 privkey: %v", err)
+	}
+	storedACME, err := store.GetACMEAccount(context.Background(), acmeResp.Account.ID)
+	if err != nil || storedACME == nil {
+		t.Fatalf("load stored acme: %v", err)
+	}
+	acmeAccountKeyPEM, err := btpanel.DecryptAPIKey(secKey, storedACME.AccountKeyEnc)
+	if err != nil || !strings.Contains(acmeAccountKeyPEM, "PRIVATE KEY") {
+		t.Fatalf("decrypt acme account key: %v", err)
+	}
+
+	// Create Certificate 2 in failed state with synthetic leaked secrets in LastError to verify defensive scrubbing.
+	cert2Rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates", protocol.UpsertManagedCertificateRequest{
+		Name:                "Broken Billing Cert",
+		ACMEAccountID:       acmeResp.Account.ID,
+		Domains:             []string{"billing.obs.example.com"},
+		KeyAlgorithm:        protocol.CertKeyAlgoEC256,
+		ValidationMode:      protocol.CertValidationModeDirect,
+		DefaultDNSAccountID: dnsResp.Account.ID,
+	}, headers)
+	if cert2Rec.Code != http.StatusCreated {
+		t.Fatalf("create cert2 failed: %d %s", cert2Rec.Code, cert2Rec.Body.String())
+	}
+	var cert2Resp protocol.ManagedCertificateMutationResponse
+	_ = json.Unmarshal(cert2Rec.Body.Bytes(), &cert2Resp)
+	storedCert2, _ := store.GetManagedCertificate(context.Background(), cert2Resp.Certificate.ID)
+	retryAt := now.Add(30 * time.Minute)
+	storedCert2.Status = protocol.ManagedCertStatusFailed
+	storedCert2.ConsecutiveFailures = 2
+	storedCert2.NextRetryAt = &retryAt
+	storedCert2.LastError = fmt.Sprintf("dns challenge failed with token=%s eab=%s key=%s", cfSecretToken, eabHMACSecret, cert1PrivkeyPEM)
+	if _, err := store.UpdateManagedCertificateIssuanceState(context.Background(), *storedCert2, now); err != nil {
+		t.Fatalf("seed failed cert2 state: %v", err)
+	}
+
+	// 2. Verify Observation Separation AFTER both issuance AND successful deployment:
+	//    linked HostnameEndpoint & probe NginxSite read-only TLS observations MUST remain completely untouched!
+	domainsRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/domains", nil, headers)
+	if domainsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/domains failed: %d %s", domainsRec.Code, domainsRec.Body.String())
+	}
+	var domainsPayload protocol.DomainsPayload
+	if err := json.Unmarshal(domainsRec.Body.Bytes(), &domainsPayload); err != nil {
+		t.Fatalf("unmarshal domains payload: %v", err)
+	}
+	var obsEndpoint *protocol.HostnameEndpoint
+	for i := range domainsPayload.Endpoints {
+		if domainsPayload.Endpoints[i].ID == "ep-api-obs" {
+			obsEndpoint = &domainsPayload.Endpoints[i]
+			break
+		}
+	}
+	if obsEndpoint == nil || obsEndpoint.TLSDaysLeft == nil || *obsEndpoint.TLSDaysLeft != 7 || obsEndpoint.TLSStatus != "expiring_soon" || obsEndpoint.TLSIssuer != "Legacy Observed CA" {
+		t.Fatalf("OBSERVATION VIOLATION: HostnameEndpoint TLS observation was mutated after cert issue+deploy: %+v", obsEndpoint)
+	}
+
+	hostDetailRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/host-cert-online/detail", nil, headers)
+	if hostDetailRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/hosts/host-cert-online/detail failed: %d %s", hostDetailRec.Code, hostDetailRec.Body.String())
+	}
+	var hostBundle protocol.HostDetailBundle
+	if err := json.Unmarshal(hostDetailRec.Body.Bytes(), &hostBundle); err != nil {
+		t.Fatalf("unmarshal host detail: %v", err)
+	}
+	if len(hostBundle.NginxSites) != 1 || hostBundle.NginxSites[0].TLSDaysLeft == nil || *hostBundle.NginxSites[0].TLSDaysLeft != 6 || hostBundle.NginxSites[0].TLSCertDomain != "legacy.obs.example.com" {
+		t.Fatalf("OBSERVATION VIOLATION: probe NginxSite TLS observation was mutated after cert issue+deploy: %+v", hostBundle.NginxSites)
+	}
+
+	// Helper asserting strict secret-free security boundary on any serialized output.
+	assertNoSecretLeak := func(label, raw string) {
+		t.Helper()
+		forbiddenLiterals := []string{
+			"PRIVATE KEY",
+			"customShellCommand",
+			"reload-edge.sh",
+			"HOOK_TOKEN",
+			shellSecretToken,
+			shellBearerSecret,
+			eabHMACSecret,
+			cfSecretToken,
+			"privkeyPem",
+			"fullchainPem",
+		}
+		for _, bad := range forbiddenLiterals {
+			if strings.Contains(raw, bad) {
+				t.Fatalf("SECURITY VIOLATION (%s): output leaked forbidden string %q\noutput=%s", label, bad, raw)
+			}
+		}
+		for _, pemText := range []string{cert1PrivkeyPEM, acmeAccountKeyPEM} {
+			for _, line := range strings.Split(pemText, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if len(trimmed) >= 24 && !strings.HasPrefix(trimmed, "-----") && strings.Contains(raw, trimmed) {
+					t.Fatalf("SECURITY VIOLATION (%s): output leaked PEM key body line %q", label, trimmed)
+				}
+			}
+		}
+	}
+
+	// 3. Enabled state via direct executeClaudeTool seam.
+	execRes := srv.executeClaudeTool(context.Background(), "list_certificates", json.RawMessage(`{}`), ClaudeToolExecContext{})
+	if execRes.Status != "success" || execRes.IsError || execRes.ExecutionMode != "api" || execRes.Category != "read" {
+		t.Fatalf("unexpected executeClaudeTool(list_certificates) result: %+v", execRes)
+	}
+	assertNoSecretLeak("executeClaudeTool", execRes.Output)
+
+	var toolOut struct {
+		PluginEnabled bool                                   `json:"pluginEnabled"`
+		Summary       protocol.ManagedCertificatesSummaryDTO `json:"summary"`
+		Certificates  []struct {
+			ID                  string                               `json:"id"`
+			Name                string                               `json:"name"`
+			Domains             []string                             `json:"domains"`
+			Status              string                               `json:"status"`
+			Issuer              string                               `json:"issuer"`
+			NotBefore           string                               `json:"notBefore"`
+			NotAfter            string                               `json:"notAfter"`
+			DaysLeft            *int                                 `json:"daysLeft"`
+			AutoRenew           bool                                 `json:"autoRenew"`
+			RenewBeforeDays     int                                  `json:"renewBeforeDays"`
+			LastIssuedAt        string                               `json:"lastIssuedAt"`
+			LastError           string                               `json:"lastError"`
+			ConsecutiveFailures int                                  `json:"consecutiveFailures"`
+			NextRetryAt         string                               `json:"nextRetryAt"`
+			TargetSummary       protocol.CertificateTargetSummaryDTO `json:"targetSummary"`
+			Targets             []struct {
+				ID             string `json:"id"`
+				Name           string `json:"name"`
+				TargetType     string `json:"targetType"`
+				HostID         string `json:"hostId"`
+				HostName       string `json:"hostName"`
+				Enabled        bool   `json:"enabled"`
+				Status         string `json:"status"`
+				NeedsCatchup   bool   `json:"needsCatchup"`
+				PendingCatchup bool   `json:"pendingCatchup"`
+				LastDeployedAt string `json:"lastDeployedAt"`
+				LastError      string `json:"lastError"`
+			} `json:"targets"`
+		} `json:"certificates"`
+	}
+	if err := json.Unmarshal([]byte(execRes.Output), &toolOut); err != nil {
+		t.Fatalf("unmarshal list_certificates output: %v\nraw=%s", err, execRes.Output)
+	}
+	if !toolOut.PluginEnabled || toolOut.Summary.Total != 2 || toolOut.Summary.Issued != 1 || toolOut.Summary.IssueFailed != 1 || toolOut.Summary.PendingCatchup != 1 || toolOut.Summary.DeployFailed != 1 {
+		t.Fatalf("unexpected list_certificates summary: enabled=%v summary=%+v", toolOut.PluginEnabled, toolOut.Summary)
+	}
+	if len(toolOut.Certificates) != 2 {
+		t.Fatalf("expected 2 certificates, got %d", len(toolOut.Certificates))
+	}
+
+	var sawIssued, sawFailed bool
+	for _, c := range toolOut.Certificates {
+		if c.ID == cert1ID {
+			sawIssued = true
+			if c.Status != protocol.ManagedCertStatusIssued || c.DaysLeft == nil || *c.DaysLeft < 80 || c.Issuer == "" || c.NotBefore == "" || c.NotAfter == "" || c.LastIssuedAt == "" || !c.AutoRenew || c.RenewBeforeDays != 30 {
+				t.Fatalf("unexpected issued cert metadata: %+v", c)
+			}
+			if len(c.Targets) != 3 {
+				t.Fatalf("expected 3 targets on cert1, got %d: %+v", len(c.Targets), c.Targets)
+			}
+			var sawSynced, sawBlockedCatchup, sawFailedTarget bool
+			for _, tgt := range c.Targets {
+				switch tgt.HostID {
+				case "host-cert-online":
+					sawSynced = tgt.Status == protocol.CertDeployTargetStatusSynced && !tgt.NeedsCatchup && tgt.HostName == "Edge Online 01" && tgt.LastDeployedAt != ""
+				case "host-cert-offline":
+					sawBlockedCatchup = tgt.Status == protocol.CertDeployTargetStatusBlockedDisconnected && tgt.NeedsCatchup && tgt.PendingCatchup && tgt.HostName == "Edge Offline 03"
+				case "host-cert-shell":
+					sawFailedTarget = tgt.Status == protocol.CertDeployTargetStatusFailed && tgt.LastError != "" && tgt.HostName == "Edge Shell 02"
+				}
+			}
+			if !sawSynced || !sawBlockedCatchup || !sawFailedTarget {
+				t.Fatalf("unexpected targets on cert1: synced=%v catchup=%v failed=%v targets=%+v", sawSynced, sawBlockedCatchup, sawFailedTarget, c.Targets)
+			}
+		}
+		if c.ID == cert2Resp.Certificate.ID {
+			sawFailed = true
+			if c.Status != protocol.ManagedCertStatusFailed || c.ConsecutiveFailures != 2 || c.NextRetryAt == "" || c.LastError == "" {
+				t.Fatalf("unexpected failed cert2 metadata: %+v", c)
+			}
+		}
+	}
+	if !sawIssued || !sawFailed {
+		t.Fatalf("missing expected certs in output: sawIssued=%v sawFailed=%v", sawIssued, sawFailed)
+	}
+
+	// 4. Enabled state via /api/v1/mcp (tools/list + tools/call).
+	mcpListRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 10, "method": "tools/list",
+	}, headers)
+	if mcpListRec.Code != http.StatusOK || !strings.Contains(mcpListRec.Body.String(), `"list_certificates"`) {
+		t.Fatalf("expected list_certificates in MCP tools/list: %d %s", mcpListRec.Code, mcpListRec.Body.String())
+	}
+
+	mcpCallRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+		"params": map[string]any{"name": "list_certificates", "arguments": map[string]any{}},
+	}, headers)
+	if mcpCallRec.Code != http.StatusOK || strings.Contains(mcpCallRec.Body.String(), `"isError":true`) || !strings.Contains(mcpCallRec.Body.String(), "Edge API Wildcard") {
+		t.Fatalf("unexpected MCP tools/call list_certificates response: %d %s", mcpCallRec.Code, mcpCallRec.Body.String())
+	}
+	assertNoSecretLeak("mcp_tools_call", mcpCallRec.Body.String())
+
+	// 5. Disabled state via BOTH executeClaudeTool AND MCP tools/call -> clean non-error disabled notice!
+	disabled := false
+	patchRec := doJSONReq(t, srv, http.MethodPatch, "/api/v1/plugins/certificates", protocol.PatchPluginRequest{
+		Enabled: &disabled,
+	}, headers)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("disable certificates plugin failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+
+	disExec := srv.executeClaudeTool(context.Background(), "list_certificates", json.RawMessage(`{}`), ClaudeToolExecContext{})
+	if disExec.Status != "success" || disExec.IsError {
+		t.Fatalf("expected non-error disabled notice from executeClaudeTool, got %+v", disExec)
+	}
+	if !strings.Contains(disExec.Output, `"pluginEnabled":false`) || strings.Contains(disExec.Output, "Edge API Wildcard") {
+		t.Fatalf("expected clean disabled notice without cert data, got %s", disExec.Output)
+	}
+
+	disMCP := doJSONReq(t, srv, http.MethodPost, "/api/v1/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+		"params": map[string]any{"name": "list_certificates", "arguments": map[string]any{}},
+	}, headers)
+	if disMCP.Code != http.StatusOK || strings.Contains(disMCP.Body.String(), `"isError":true`) || !strings.Contains(disMCP.Body.String(), `pluginEnabled`) || strings.Contains(disMCP.Body.String(), "Edge API Wildcard") {
+		t.Fatalf("expected non-error disabled notice from MCP tools/call, got %d %s", disMCP.Code, disMCP.Body.String())
 	}
 }

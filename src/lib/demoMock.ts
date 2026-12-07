@@ -22,10 +22,21 @@ import {
 import { ApiError, type RequestJsonOptions } from './http'
 import type { ApiHostDetailBundle, ApiPluginConfig, HostActionRequest } from './api'
 import type {
+  ACMEAccountDTO,
+  ACMECAProvider,
   AuditLogEntry,
   BtPanelOverview,
   BusinessService,
+  CertificateDeployItemResult,
+  CertificateDeployTargetDTO,
+  CertificateDomainValidationRule,
+  CertificateRunDTO,
+  CertificateTargetSummaryDTO,
+  CertHostReloadAction,
+  CertKeyAlgorithm,
+  CertValidationMode,
   ComposeFileResponse,
+  DNSAccountCertificateRef,
   DNSProviderAccountDTO,
   DNSProviderKind,
   DNSRecord,
@@ -36,7 +47,10 @@ import type {
   HostSSHConfig,
   HostnameEndpoint,
   KernelInfoResponse,
+  ManagedCertificateDTO,
+  ManagedCertificatesSummaryDTO,
   NetworkLiveResponse,
+  OnePanelSSLCertMetadata,
   OutdatedProbeHostDTO,
   PluginId,
   PluginSettingsDTO,
@@ -114,6 +128,11 @@ interface DemoState {
   domains: RegisteredDomain[]
   endpoints: HostnameEndpoint[]
   dnsAccounts: DNSProviderAccountDTO[]
+  dnsCertRefs: Record<string, DNSAccountCertificateRef[]>
+  acmeAccounts: ACMEAccountDTO[]
+  managedCertificates: ManagedCertificateDTO[]
+  certificateDeployTargets: Record<string, CertificateDeployTargetDTO[]>
+  certificateRuns: Record<string, CertificateRunDTO[]>
   dnsRecordsByDomain: Record<string, DNSRecord[]>
   plugins: ApiPluginConfig[]
   pluginSettings: Record<string, PluginSettingsDTO>
@@ -215,6 +234,15 @@ const DEMO_CLAUDE_TOOL_DOMAINS: ReadonlyArray<{
         name: 'list_domains',
         label: '查询域名列表',
         description: '列举托管域名、站点端点与证书状态',
+        category: 'read',
+        executionMode: 'api',
+        defaultMode: 'auto',
+        allowedModes: ['auto', 'confirm', 'deny'],
+      },
+      {
+        name: 'list_certificates',
+        label: '列出托管证书',
+        description: '只读列举托管证书有效期、部署目标健康与脱敏失败摘要（不含私钥）',
         category: 'read',
         executionMode: 'api',
         defaultMode: 'auto',
@@ -1185,13 +1213,17 @@ function createInitialDemoState(): DemoState {
           status: 'ok',
           configPath: '/etc/nginx/sites-enabled/ops-demo.dev.conf',
           tlsCertDomain: 'ops-demo.dev',
-          tlsDaysLeft: 68,
+          tlsDaysLeft: 88,
+          sslCertificatePath: '/etc/letsencrypt/live/ops-demo.dev/fullchain.pem',
+          sslCertificateKeyPath: '/etc/letsencrypt/live/ops-demo.dev/privkey.pem',
           httpCheckCode: 200,
           linkedServiceId: 'svc-edge-gateway',
           linkedEndpointIds: ['ep-ops-web'],
           configExcerpt: `server {
   listen 443 ssl http2;
   server_name ops-demo.dev www.ops-demo.dev;
+  ssl_certificate /etc/letsencrypt/live/ops-demo.dev/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/ops-demo.dev/privkey.pem;
   location / {
     proxy_pass http://127.0.0.1:3000;
     proxy_set_header Host $host;
@@ -1207,13 +1239,17 @@ function createInitialDemoState(): DemoState {
           status: 'ok',
           configPath: '/etc/nginx/sites-enabled/api.ops-demo.dev.conf',
           tlsCertDomain: 'api.ops-demo.dev',
-          tlsDaysLeft: 68,
+          tlsDaysLeft: 88,
+          sslCertificatePath: '/etc/letsencrypt/live/api.ops-demo.dev/fullchain.pem',
+          sslCertificateKeyPath: '/etc/letsencrypt/live/api.ops-demo.dev/privkey.pem',
           httpCheckCode: 200,
           linkedServiceId: 'svc-core-api',
           linkedEndpointIds: ['ep-ops-api'],
           configExcerpt: `server {
   listen 443 ssl http2;
   server_name api.ops-demo.dev;
+  ssl_certificate /etc/letsencrypt/live/api.ops-demo.dev/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/api.ops-demo.dev/privkey.pem;
   location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_read_timeout 60s;
@@ -1574,13 +1610,17 @@ function createInitialDemoState(): DemoState {
           status: 'ok',
           configPath: '/etc/nginx/sites-enabled/media.ops-demo.dev.conf',
           tlsCertDomain: 'media.ops-demo.dev',
-          tlsDaysLeft: 21,
+          tlsDaysLeft: 9,
+          sslCertificatePath: '/etc/nginx/ssl/media.ops-demo.dev/fullchain.pem',
+          sslCertificateKeyPath: '/etc/nginx/ssl/media.ops-demo.dev/privkey.pem',
           httpCheckCode: 200,
           linkedServiceId: 'svc-core-api',
           linkedEndpointIds: ['ep-ops-media'],
           configExcerpt: `server {
   listen 443 ssl http2;
   server_name media.ops-demo.dev;
+  ssl_certificate /etc/nginx/ssl/media.ops-demo.dev/fullchain.pem;
+  ssl_certificate_key /etc/nginx/ssl/media.ops-demo.dev/privkey.pem;
   client_max_body_size 50m;
   location / {
     proxy_pass http://127.0.0.1:8080;
@@ -1940,6 +1980,16 @@ function createInitialDemoState(): DemoState {
           edate: '0000-00-00',
           projectType: 'Proxy',
         },
+        {
+          id: 103,
+          name: 'docker-api.ops-demo.dev',
+          path: 'http://127.0.0.1:8080',
+          status: '1',
+          ps: '宝塔 13.x Docker 容器反代站点',
+          addtime: '2026-10-08 18:20:00',
+          edate: '0000-00-00',
+          projectType: 'Docker反代',
+        },
       ],
       projects: [
         {
@@ -1993,6 +2043,55 @@ function createInitialDemoState(): DemoState {
           backupCount: 7,
         },
       ],
+      fetchedAt: tsNow,
+      warnings: [],
+    },
+    'host-sg-app-01': {
+      binding: {
+        hostId: 'host-sg-app-01',
+        bound: true,
+        panelUrl: 'https://198.51.100.24:8888',
+        apiKeyMasked: 'bt-sg-...49a2',
+        skipTlsVerify: true,
+        btVersion: '13.0.2',
+        lastStatus: 'ok',
+        lastError: '',
+        lastCheckedAt: nowIso(-110),
+      },
+      system: {
+        system: 'Debian GNU/Linux 12 (x86_64)',
+        version: '13.0.2',
+        memTotalMb: 16384,
+        memRealUsedMb: 6120,
+      },
+      sites: [
+        {
+          id: 201,
+          name: 'media.ops-demo.dev',
+          path: '/www/wwwroot/media.ops-demo.dev',
+          status: '1',
+          ps: '新加坡媒体经典站点',
+          addtime: '2026-09-12 09:00:00',
+          edate: '0000-00-00',
+          projectType: 'PHP',
+        },
+        {
+          id: 202,
+          name: 'edge-app.ops-demo.dev',
+          path: 'http://127.0.0.1:9000',
+          status: '1',
+          ps: '宝塔 13.x Docker 应用站点',
+          addtime: '2026-10-20 11:30:00',
+          edate: '0000-00-00',
+          projectType: 'Docker反代',
+        },
+      ],
+      projects: [],
+      firewallRules: [
+        { id: 1, port: '443', ps: 'HTTPS', addtime: '2026-09-12', status: '1', protocol: 'tcp' },
+      ],
+      crontabs: [],
+      databases: [],
       fetchedAt: tsNow,
       warnings: [],
     },
@@ -2231,18 +2330,46 @@ function createInitialDemoState(): DemoState {
     },
   ]
 
+  const dnsCertRefs: Record<string, DNSAccountCertificateRef[]> = {
+    'acct-cf-demo': [
+      {
+        certificateId: 'cert-demo-wildcard',
+        certificateName: '*.ops-demo.dev',
+        usage: 'default',
+      },
+      {
+        certificateId: 'cert-demo-delegated',
+        certificateName: '外部商城委派证书',
+        usage: 'cname_delegation',
+      },
+    ],
+    'acct-ali-demo': [
+      {
+        certificateId: 'cert-demo-expiring',
+        certificateName: 'status.demo-cloud.io',
+        usage: 'default',
+      },
+      {
+        certificateId: 'cert-demo-retry-backoff',
+        certificateName: 'edge-lab.demo-cloud.io',
+        usage: 'default',
+      },
+    ],
+  }
+
   const dnsAccounts: DNSProviderAccountDTO[] = [
     {
       id: 'acct-cf-demo',
       provider: 'cloudflare',
       name: 'Cloudflare · demo-edge',
-      note: '边缘生产域权威 DNS',
+      note: '边缘生产域权威 DNS（与自动证书共享）',
       enabled: true,
       secretsMasked: { cloudflareApiToken: 'cf-demo-...91c0' },
       lastTestedAt: nowIso(-1800),
       lastTestOk: true,
       lastTestMessage: '连通成功，已发现 1 个 Zone',
       domainCount: 1,
+      certificateCount: 2,
       createdAt: nowIso(-86400 * 45),
       updatedAt: nowIso(-1800),
     },
@@ -2257,6 +2384,7 @@ function createInitialDemoState(): DemoState {
       lastTestOk: true,
       lastTestMessage: '连通成功，已发现 1 个域名',
       domainCount: 1,
+      certificateCount: 2,
       createdAt: nowIso(-86400 * 30),
       updatedAt: nowIso(-1800),
     },
@@ -2271,6 +2399,7 @@ function createInitialDemoState(): DemoState {
       lastTestOk: true,
       lastTestMessage: '腾讯云 DNS 已连通（1 个域名，64ms）',
       domainCount: 1,
+      certificateCount: 0,
       createdAt: nowIso(-86400 * 14),
       updatedAt: nowIso(-1800),
     },
@@ -2285,10 +2414,485 @@ function createInitialDemoState(): DemoState {
       lastTestOk: true,
       lastTestMessage: 'DNSPod Token 已连通（1 个域名，78ms）',
       domainCount: 1,
+      certificateCount: 0,
       createdAt: nowIso(-86400 * 90),
       updatedAt: nowIso(-1800),
     },
   ]
+
+  const acmeAccounts: ACMEAccountDTO[] = [
+    {
+      id: 'acme-le-prod-demo',
+      name: "Let's Encrypt 默认账户",
+      caProvider: 'letsencrypt',
+      directoryUrl: 'https://acme-v02.api.letsencrypt.org/directory',
+      email: 'ops@ops-demo.dev',
+      hasEabHmacKey: false,
+      hasAccountKey: true,
+      accountKeyMasked: 'ECDSA-P256 · sha256:7a3c1f...92e4b0',
+      accountUri: 'https://acme-v02.api.letsencrypt.org/acme/acct/demo-0001',
+      isDefault: true,
+      status: 'registered',
+      certificateCount: 3,
+      createdAt: nowIso(-86400 * 40),
+      updatedAt: nowIso(-7200),
+    },
+    {
+      id: 'acme-zerossl-demo',
+      name: 'ZeroSSL 备用 (EAB)',
+      caProvider: 'zerossl',
+      directoryUrl: 'https://acme.zerossl.com/v2/DV90',
+      email: 'certs@ops-demo.dev',
+      eabKid: 'zssl-demo-kid-8a21',
+      hasEabHmacKey: true,
+      eabHmacKeyMasked: 'zssl...9f3a',
+      hasAccountKey: true,
+      accountKeyMasked: 'ECDSA-P256 · sha256:4d91a2...c07e18',
+      accountUri: 'https://acme.zerossl.com/v2/DV90/account/demo-zssl-01',
+      isDefault: false,
+      status: 'registered',
+      certificateCount: 1,
+      createdAt: nowIso(-86400 * 15),
+      updatedAt: nowIso(-86400 * 15),
+    },
+    {
+      id: 'acme-le-staging-demo',
+      name: "Let's Encrypt Staging",
+      caProvider: 'letsencrypt_staging',
+      directoryUrl: 'https://acme-staging-v02.api.letsencrypt.org/directory',
+      email: 'staging@ops-demo.dev',
+      hasEabHmacKey: false,
+      hasAccountKey: true,
+      accountKeyMasked: 'ECDSA-P256 · sha256:e510b8...3a19d4',
+      isDefault: false,
+      status: 'ready',
+      certificateCount: 0,
+      createdAt: nowIso(-86400 * 7),
+      updatedAt: nowIso(-86400 * 7),
+    },
+  ]
+
+  const managedCertificates: ManagedCertificateDTO[] = [
+    {
+      id: 'cert-demo-wildcard',
+      name: '*.ops-demo.dev',
+      acmeAccountId: 'acme-le-prod-demo',
+      acmeAccountName: "Let's Encrypt 默认账户",
+      acmeCaProvider: 'letsencrypt',
+      domains: ['ops-demo.dev', '*.ops-demo.dev'],
+      registeredDomainId: 'dom-ops-demo',
+      keyAlgorithm: 'ec256',
+      validationMode: 'direct',
+      defaultDnsAccountId: 'acct-cf-demo',
+      defaultDnsAccountName: 'Cloudflare · demo-edge',
+      defaultDnsProvider: 'cloudflare',
+      validationRules: [],
+      autoRenew: true,
+      renewBeforeDays: 30,
+      status: 'issued',
+      hasCertificate: true,
+      certSerial: '049B2A7F88E1C001A43D',
+      certFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+      certIssuer: "Let's Encrypt E6",
+      certNotBefore: nowIso(-86400 * 2),
+      certNotAfter: nowIso(86400 * 88),
+      daysLeft: 88,
+      certSans: ['ops-demo.dev', '*.ops-demo.dev'],
+      lastIssuedAt: nowIso(-86400 * 2),
+      consecutiveFailures: 0,
+      targetSummary: { total: 5, enabled: 5, synced: 4, pendingCatchup: 1, failed: 0 },
+      createdAt: nowIso(-86400 * 40),
+      updatedAt: nowIso(-86400 * 2),
+    },
+    {
+      id: 'cert-demo-delegated',
+      name: '外部商城委派证书',
+      acmeAccountId: 'acme-zerossl-demo',
+      acmeAccountName: 'ZeroSSL 备用 (EAB)',
+      acmeCaProvider: 'zerossl',
+      domains: ['shop.external-demo.org', '*.external-demo.org'],
+      keyAlgorithm: 'ec256',
+      validationMode: 'cname_delegation',
+      defaultDnsAccountId: 'acct-cf-demo',
+      defaultDnsAccountName: 'Cloudflare · demo-edge',
+      defaultDnsProvider: 'cloudflare',
+      delegationTargetFqdn: '_acme-challenge.verify.ops-demo.dev',
+      validationRules: [],
+      autoRenew: true,
+      renewBeforeDays: 30,
+      status: 'issued',
+      hasCertificate: true,
+      certSerial: '77E3C109B2AA1045',
+      certFingerprint: '4c21e8f9a10b6d349871f2e3a4b5c6d7e8f90123456789abcdef0123456789ab',
+      certIssuer: 'ZeroSSL ECC Domain Secure Site CA',
+      certNotBefore: nowIso(-86400 * 32),
+      certNotAfter: nowIso(86400 * 58),
+      daysLeft: 58,
+      certSans: ['shop.external-demo.org', '*.external-demo.org'],
+      lastIssuedAt: nowIso(-86400 * 32),
+      consecutiveFailures: 0,
+      targetSummary: { total: 0, enabled: 0, synced: 0, pendingCatchup: 0, failed: 0 },
+      createdAt: nowIso(-86400 * 32),
+      updatedAt: nowIso(-86400 * 32),
+    },
+    {
+      id: 'cert-demo-expiring',
+      name: 'status.demo-cloud.io',
+      acmeAccountId: 'acme-le-prod-demo',
+      acmeAccountName: "Let's Encrypt 默认账户",
+      acmeCaProvider: 'letsencrypt',
+      domains: ['status.demo-cloud.io'],
+      registeredDomainId: 'dom-demo-cloud',
+      hostnameEndpointId: 'ep-cloud-status',
+      keyAlgorithm: 'rsa2048',
+      validationMode: 'direct',
+      defaultDnsAccountId: 'acct-ali-demo',
+      defaultDnsAccountName: 'Aliyun · demo-cn',
+      defaultDnsProvider: 'aliyun',
+      validationRules: [],
+      autoRenew: true,
+      renewBeforeDays: 30,
+      status: 'renew_due',
+      hasCertificate: true,
+      certSerial: '03AA90F12211BC78',
+      certFingerprint: 'e1209f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e',
+      certIssuer: "Let's Encrypt R11",
+      certNotBefore: nowIso(-86400 * 76),
+      certNotAfter: nowIso(86400 * 14),
+      daysLeft: 14,
+      certSans: ['status.demo-cloud.io'],
+      lastIssuedAt: nowIso(-86400 * 76),
+      consecutiveFailures: 0,
+      targetSummary: { total: 0, enabled: 0, synced: 0, pendingCatchup: 0, failed: 0 },
+      createdAt: nowIso(-86400 * 76),
+      updatedAt: nowIso(-86400 * 1),
+    },
+    {
+      id: 'cert-demo-retry-backoff',
+      name: 'edge-lab.demo-cloud.io',
+      acmeAccountId: 'acme-le-prod-demo',
+      acmeAccountName: "Let's Encrypt 默认账户",
+      acmeCaProvider: 'letsencrypt',
+      domains: ['edge-lab.demo-cloud.io'],
+      registeredDomainId: 'dom-demo-cloud',
+      keyAlgorithm: 'ec256',
+      validationMode: 'direct',
+      defaultDnsAccountId: 'acct-ali-demo',
+      defaultDnsAccountName: 'Aliyun · demo-cn',
+      defaultDnsProvider: 'aliyun',
+      validationRules: [],
+      autoRenew: true,
+      renewBeforeDays: 30,
+      status: 'failed',
+      hasCertificate: true,
+      certSerial: '05CD88E219FA0011',
+      certFingerprint: 'b7e41a2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f',
+      certIssuer: "Let's Encrypt E6",
+      certNotBefore: nowIso(-86400 * 71),
+      certNotAfter: nowIso(86400 * 19),
+      daysLeft: 19,
+      certSans: ['edge-lab.demo-cloud.io'],
+      lastIssuedAt: nowIso(-86400 * 71),
+      lastError:
+        'DNS-01 TXT 传播校验超时（_acme-challenge.edge-lab.demo-cloud.io），已自动清理临时 TXT 并进入指数退避重试',
+      consecutiveFailures: 2,
+      nextRetryAt: nowIso(1800),
+      targetSummary: { total: 0, enabled: 0, synced: 0, pendingCatchup: 0, failed: 0 },
+      createdAt: nowIso(-86400 * 71),
+      updatedAt: nowIso(-900),
+    },
+  ]
+
+  const certificateDeployTargets: Record<string, CertificateDeployTargetDTO[]> = {
+    'cert-demo-wildcard': [
+      {
+        id: 'ctgt-demo-hk-nginx',
+        managedCertificateId: 'cert-demo-wildcard',
+        name: 'hk-edge-01 · ops-demo.dev',
+        enabled: true,
+        targetType: 'managed_host_file',
+        hostId: 'host-hk-edge-01',
+        hostName: 'hk-edge-01',
+        hostProbeStatus: 'online',
+        config: {
+          certPath: '/etc/letsencrypt/live/ops-demo.dev/fullchain.pem',
+          keyPath: '/etc/letsencrypt/live/ops-demo.dev/privkey.pem',
+          reloadAction: 'nginx_reload',
+          rollbackOnFailure: true,
+          sourceNginxSiteName: 'ops-demo.dev',
+        },
+        lastDeployedFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        needsSync: false,
+        status: 'synced',
+        lastDeployedAt: nowIso(-86400 * 18 + 20),
+        createdAt: nowIso(-86400 * 35),
+        updatedAt: nowIso(-86400 * 18 + 20),
+      },
+      {
+        id: 'ctgt-demo-sg-docker',
+        managedCertificateId: 'cert-demo-wildcard',
+        name: 'sg-app-01 · media.ops-demo.dev',
+        enabled: true,
+        targetType: 'managed_host_file',
+        hostId: 'host-sg-app-01',
+        hostName: 'sg-app-01',
+        hostProbeStatus: 'online',
+        config: {
+          certPath: '/etc/nginx/ssl/media.ops-demo.dev/fullchain.pem',
+          keyPath: '/etc/nginx/ssl/media.ops-demo.dev/privkey.pem',
+          reloadAction: 'docker_nginx_reload',
+          dockerContainer: 'edge-nginx',
+          rollbackOnFailure: true,
+          sourceNginxSiteName: 'media.ops-demo.dev',
+        },
+        lastDeployedFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        needsSync: false,
+        status: 'synced',
+        lastDeployedAt: nowIso(-86400 * 18 + 32),
+        createdAt: nowIso(-86400 * 35),
+        updatedAt: nowIso(-86400 * 18 + 32),
+      },
+      {
+        id: 'ctgt-demo-sg-1panel',
+        managedCertificateId: 'cert-demo-wildcard',
+        name: 'sg-app-01 · 1Panel 网站证书 #12',
+        enabled: true,
+        targetType: 'one_panel_site',
+        hostId: 'host-sg-app-01',
+        hostName: 'sg-app-01',
+        hostProbeStatus: 'online',
+        config: {
+          deployMode: 'ssl_id',
+          sslId: 12,
+          sslPrimaryDomain: 'docs.example.test',
+          description: 'OH Pilot 自动托管（同步关联站点）',
+        },
+        lastDeployedFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        needsSync: false,
+        status: 'synced',
+        lastDeployedAt: nowIso(-86400 * 18 + 34),
+        createdAt: nowIso(-86400 * 30),
+        updatedAt: nowIso(-86400 * 18 + 34),
+      },
+      {
+        id: 'ctgt-demo-hk-bt-docker',
+        managedCertificateId: 'cert-demo-wildcard',
+        name: 'hk-edge-01 · 宝塔 docker-api.ops-demo.dev',
+        enabled: true,
+        targetType: 'bt_panel_site',
+        hostId: 'host-hk-edge-01',
+        hostName: 'hk-edge-01',
+        hostProbeStatus: 'online',
+        config: {
+          siteName: 'docker-api.ops-demo.dev',
+          siteType: 'docker',
+          siteId: 103,
+          projectType: 'Docker反代',
+        },
+        lastDeployedFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        needsSync: false,
+        status: 'synced',
+        lastDeployedAt: nowIso(-86400 * 18 + 33),
+        createdAt: nowIso(-86400 * 30),
+        updatedAt: nowIso(-86400 * 18 + 33),
+      },
+      {
+        id: 'ctgt-demo-tokyo-disc',
+        managedCertificateId: 'cert-demo-wildcard',
+        name: 'tokyo-db-01 · 备用网关 Caddy',
+        enabled: true,
+        targetType: 'managed_host_file',
+        hostId: 'host-tokyo-db-01',
+        hostName: 'tokyo-db-01',
+        hostProbeStatus: 'disconnected',
+        config: {
+          certPath: '/etc/caddy/ssl/ops-demo.dev/fullchain.pem',
+          keyPath: '/etc/caddy/ssl/ops-demo.dev/privkey.pem',
+          reloadAction: 'custom_shell',
+          customShellCommand: 'caddy reload --config /etc/caddy/Caddyfile',
+          rollbackOnFailure: true,
+        },
+        lastDeployedFingerprint: '',
+        needsSync: true,
+        status: 'blocked_disconnected',
+        lastError: '受管主机「tokyo-db-01」当前处于断联状态，已依据断联写保护拦截下发并标记目标为待补发。',
+        createdAt: nowIso(-86400 * 25),
+        updatedAt: nowIso(-86400 * 18 + 35),
+      },
+    ],
+  }
+
+  const certificateRuns: Record<string, CertificateRunDTO[]> = {
+    'cert-demo-wildcard': [
+      {
+        id: 'crun-demo-01-1panel',
+        certificateId: 'cert-demo-wildcard',
+        targetId: 'ctgt-demo-sg-1panel',
+        targetName: 'sg-app-01 · 1Panel 网站证书 #12',
+        action: 'deploy',
+        triggerSource: 'manual',
+        actor: DEMO_ACTOR,
+        status: 'success',
+        summary: '已通过 1Panel v2 覆盖更新网站证书 #12 并自动同步关联站点',
+        output: '[one-panel:v2] POST /websites/ssl/upload (mode=paste, sslID=12) succeeded; synced bound websites',
+        certFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        startedAt: nowIso(-86400 * 18 + 32),
+        finishedAt: nowIso(-86400 * 18 + 34),
+      },
+      {
+        id: 'crun-demo-01d',
+        certificateId: 'cert-demo-wildcard',
+        targetId: 'ctgt-demo-sg-docker',
+        targetName: 'sg-app-01 · media.ops-demo.dev',
+        action: 'catchup_deploy',
+        triggerSource: 'system:cert-renewer',
+        actor: 'system:cert-renewer',
+        status: 'success',
+        summary: '主机 sg-app-01 断联恢复上报后已自动补发最新证书并完成 Docker Nginx 重载',
+        output: [
+          '[catchup] detected host sg-app-01 online with pending target ctgt-demo-sg-docker',
+          '[backup] backed up existing files to /var/lib/ohp/backups/certificates/',
+          '[files] atomically deployed fullchain & privkey (0644/0600)',
+          '[docker exec edge-nginx nginx -t && nginx -s reload] ok',
+        ].join('\n'),
+        certFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        startedAt: nowIso(-86400 * 17 + 12),
+        finishedAt: nowIso(-86400 * 17 + 15),
+      },
+      {
+        id: 'crun-demo-01c',
+        certificateId: 'cert-demo-wildcard',
+        targetId: 'ctgt-demo-tokyo-disc',
+        targetName: 'tokyo-db-01 · 备用网关 Caddy',
+        action: 'deploy',
+        triggerSource: 'system:cert-renewer',
+        actor: 'system:cert-renewer',
+        status: 'blocked',
+        summary: '受管主机「tokyo-db-01」当前处于断联状态，已依据断联写保护拦截下发并标记目标为待补发。',
+        errorMessage: '受管主机「tokyo-db-01」当前处于断联状态，已拦截写入。',
+        certFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        startedAt: nowIso(-86400 * 18 + 34),
+        finishedAt: nowIso(-86400 * 18 + 35),
+      },
+      {
+        id: 'crun-demo-01-bt',
+        certificateId: 'cert-demo-wildcard',
+        targetId: 'ctgt-demo-hk-bt-docker',
+        targetName: 'hk-edge-01 · 宝塔 docker-api.ops-demo.dev',
+        action: 'deploy',
+        triggerSource: 'manual',
+        actor: DEMO_ACTOR,
+        status: 'success',
+        summary: '已通过宝塔 API (/mod/docker/com/set_site_ssl) 向 13.x Docker 站点「docker-api.ops-demo.dev」部署网站 SSL 证书',
+        output: '[bt-panel] POST /mod/docker/com/set_site_ssl site=docker-api.ops-demo.dev type=docker -> 站点 SSL 证书配置成功',
+        certFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        startedAt: nowIso(-86400 * 18 + 32),
+        finishedAt: nowIso(-86400 * 18 + 33),
+      },
+      {
+        id: 'crun-demo-01b',
+        certificateId: 'cert-demo-wildcard',
+        targetId: 'ctgt-demo-hk-nginx',
+        targetName: 'hk-edge-01 · ops-demo.dev',
+        action: 'deploy',
+        triggerSource: 'system:cert-renewer',
+        actor: 'system:cert-renewer',
+        status: 'success',
+        summary: '证书已原子写入 /etc/letsencrypt/live/ops-demo.dev/fullchain.pem 与 privkey.pem，并完成 nginx -t && nginx -s reload',
+        output: [
+          '[backup] backed up existing files to /var/lib/ohp/backups/certificates/',
+          '[files] atomically deployed fullchain=/etc/letsencrypt/live/ops-demo.dev/fullchain.pem (0644) & privkey=/etc/letsencrypt/live/ops-demo.dev/privkey.pem (0600)',
+          '[nginx -t] syntax is ok / test is successful',
+          '[nginx -s reload] signal process started',
+        ].join('\n'),
+        certFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        startedAt: nowIso(-86400 * 18 + 18),
+        finishedAt: nowIso(-86400 * 18 + 20),
+      },
+      {
+        id: 'crun-demo-01',
+        certificateId: 'cert-demo-wildcard',
+        action: 'renew',
+        triggerSource: 'system:cert-renewer',
+        actor: 'system:cert-renewer',
+        status: 'success',
+        summary: "自动巡检续期成功（Let's Encrypt E6，有效期 90 天）",
+        output: [
+          '[acme] directory discovered (https://acme-v02.api.letsencrypt.org/directory)',
+          '[dns-01] created TXT _acme-challenge.ops-demo.dev (zone=ops-demo.dev, provider=cloudflare)',
+          '[dns-01] TXT propagation verified for _acme-challenge.ops-demo.dev',
+          '[acme] authorization valid for ops-demo.dev & *.ops-demo.dev',
+          '[dns-01] cleaned up TXT _acme-challenge.ops-demo.dev',
+          "[x509] verified leaf ECDSA-P256 keypair, SANs=[ops-demo.dev *.ops-demo.dev]",
+        ].join('\n'),
+        certFingerprint: '9a8f12c40e7b53d188a1220cf9e7b13490a6d4f8c2e1b7a9d3f4c8e01234abcd',
+        startedAt: nowIso(-86400 * 18 - 18),
+        finishedAt: nowIso(-86400 * 18),
+      },
+    ],
+    'cert-demo-delegated': [
+      {
+        id: 'crun-demo-02',
+        certificateId: 'cert-demo-delegated',
+        action: 'issue',
+        triggerSource: 'manual',
+        actor: DEMO_ACTOR,
+        status: 'success',
+        summary: '签发成功（ZeroSSL ECC Domain Secure Site CA，CNAME 委派生效）',
+        output: [
+          '[cname] verified _acme-challenge.shop.external-demo.org -> _acme-challenge.verify.ops-demo.dev',
+          '[cname] verified _acme-challenge.external-demo.org -> _acme-challenge.verify.ops-demo.dev',
+          '[acme] directory discovered (https://acme.zerossl.com/v2/DV90)',
+          '[acme] account registered via RFC 8555 EAB (kid=zssl-demo-kid-8a21)',
+          '[dns-01] created TXT _acme-challenge.verify.ops-demo.dev (zone=ops-demo.dev, provider=cloudflare)',
+          '[dns-01] TXT propagation verified & cleaned up via defer',
+          '[x509] verified leaf ECDSA-P256 keypair & SAN coverage',
+        ].join('\n'),
+        certFingerprint: '4c21e8f9a10b6d349871f2e3a4b5c6d7e8f90123456789abcdef0123456789ab',
+        startedAt: nowIso(-86400 * 32 - 22),
+        finishedAt: nowIso(-86400 * 32),
+      },
+    ],
+    'cert-demo-expiring': [
+      {
+        id: 'crun-demo-03',
+        certificateId: 'cert-demo-expiring',
+        action: 'issue',
+        triggerSource: 'manual',
+        actor: DEMO_ACTOR,
+        status: 'success',
+        summary: "签发成功（Let's Encrypt R11，RSA 2048）",
+        output: [
+          '[dns-01] created TXT _acme-challenge.status.demo-cloud.io (zone=demo-cloud.io, provider=aliyun)',
+          '[dns-01] TXT propagation verified & cleaned up via defer',
+          '[x509] verified leaf RSA-2048 keypair, SANs=[status.demo-cloud.io]',
+        ].join('\n'),
+        certFingerprint: 'e1209f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e',
+        startedAt: nowIso(-86400 * 76 - 20),
+        finishedAt: nowIso(-86400 * 76),
+      },
+    ],
+    'cert-demo-retry-backoff': [
+      {
+        id: 'crun-demo-04b',
+        certificateId: 'cert-demo-retry-backoff',
+        action: 'renew',
+        triggerSource: 'system:cert-renewer',
+        actor: 'system:cert-renewer',
+        status: 'failed',
+        summary: '自动续期失败（连续第 2 次），已按 30 分钟指数退避推迟下次自动重试',
+        errorMessage: 'DNS-01 TXT 传播校验超时（_acme-challenge.edge-lab.demo-cloud.io），已自动清理临时 TXT',
+        output: [
+          '[acme] directory discovered (https://acme-v02.api.letsencrypt.org/directory)',
+          '[dns-01] created TXT _acme-challenge.edge-lab.demo-cloud.io (zone=demo-cloud.io, provider=aliyun)',
+          '[error] DNS-01 TXT 传播校验超时（_acme-challenge.edge-lab.demo-cloud.io）',
+          '[dns-01] cleaned up TXT _acme-challenge.edge-lab.demo-cloud.io',
+        ].join('\n'),
+        startedAt: nowIso(-920),
+        finishedAt: nowIso(-900),
+      },
+    ],
+  }
 
   const domains: RegisteredDomain[] = [
     {
@@ -2540,9 +3144,9 @@ function createInitialDemoState(): DemoState {
       observedAt: nowIso(-120),
       singlePointDisclaimer: '主控单点观测',
       tlsStatus: 'valid',
-      tlsIssuer: "Let's Encrypt R11",
-      tlsExpiresAt: nowIso(86400 * 68),
-      tlsDaysLeft: 68,
+      tlsIssuer: "Let's Encrypt E6",
+      tlsExpiresAt: nowIso(86400 * 88),
+      tlsDaysLeft: 88,
       httpStatus: 200,
       httpLatencyMs: 38,
       endpointHealth: 'ok',
@@ -2562,9 +3166,9 @@ function createInitialDemoState(): DemoState {
       observedAt: nowIso(-120),
       singlePointDisclaimer: '主控单点观测',
       tlsStatus: 'valid',
-      tlsIssuer: "Let's Encrypt R11",
-      tlsExpiresAt: nowIso(86400 * 68),
-      tlsDaysLeft: 68,
+      tlsIssuer: "Let's Encrypt E6",
+      tlsExpiresAt: nowIso(86400 * 88),
+      tlsDaysLeft: 88,
       httpStatus: 200,
       httpLatencyMs: 46,
       endpointHealth: 'ok',
@@ -2585,12 +3189,12 @@ function createInitialDemoState(): DemoState {
       singlePointDisclaimer: '主控单点观测',
       tlsStatus: 'expiring',
       tlsIssuer: "Let's Encrypt R11",
-      tlsExpiresAt: nowIso(86400 * 21),
-      tlsDaysLeft: 21,
+      tlsExpiresAt: nowIso(86400 * 9),
+      tlsDaysLeft: 9,
       httpStatus: 200,
       httpLatencyMs: 64,
       endpointHealth: 'degraded',
-      diagnosticNote: 'TLS 证书剩余 21 天，且关联异步服务 billing-worker 当前已退出。',
+      diagnosticNote: '控制面已续签通配符新证书（剩 88 天），但线上与探针仍返回 9 天后到期的旧证书（疑似容器内 Nginx 未重载），且关联异步服务 billing-worker 当前已退出。',
       linkedServiceId: 'svc-billing-worker',
       linkedHostId: 'host-sg-app-01',
       linkedNginxSiteId: 'nginx-sg-media',
@@ -2625,7 +3229,7 @@ function createInitialDemoState(): DemoState {
     categoryLabel: plugin.categoryLabel,
     contributes: plugin.contributes,
     defaultEnabled: plugin.defaultEnabled,
-    enabled: plugin.id === 'bt-panel' ? true : plugin.defaultEnabled,
+    enabled: plugin.id === 'bt-panel' || plugin.id === ONE_PANEL_ID ? true : plugin.defaultEnabled,
     disableImpactNote: plugin.disableImpactNote,
     updatedAt: tsNow,
   }))
@@ -2825,6 +3429,11 @@ function createInitialDemoState(): DemoState {
     domains,
     endpoints,
     dnsAccounts,
+    dnsCertRefs,
+    acmeAccounts,
+    managedCertificates,
+    certificateDeployTargets,
+    certificateRuns,
     dnsRecordsByDomain,
     plugins,
     pluginSettings: {
@@ -2929,6 +3538,34 @@ const ONE_PANEL_DEMO_RUNS: Record<number, OnePanelCronjobRun[]> = {
 const ONE_PANEL_DEMO_BACKUPS: OnePanelBackupRecord[] = [
   { id: 1, createdAt: '2026-12-06T02:00:00Z', fileName: 'docs-2026-12-06.tar.gz', source: 'LOCAL', status: 'Success' },
 ]
+const ONE_PANEL_DEMO_SSLS: OnePanelSSLCertMetadata[] = [
+  {
+    id: 12,
+    primaryDomain: 'docs.example.test',
+    domains: ['docs.example.test', '*.ops-demo.dev'],
+    provider: 'manual',
+    issuer: "Let's Encrypt E6",
+    organization: "Let's Encrypt",
+    status: 'ready',
+    startDate: '2026-11-18T00:00:00Z',
+    expireDate: '2027-02-16T00:00:00Z',
+    description: 'OH Pilot 自动托管（同步关联站点）',
+    autoRenew: false,
+  },
+  {
+    id: 15,
+    primaryDomain: 'preview.example.test',
+    domains: ['preview.example.test'],
+    provider: 'manual',
+    issuer: 'ZeroSSL ECC Domain Secure Site CA',
+    organization: 'ZeroSSL',
+    status: 'ready',
+    startDate: '2026-10-01T00:00:00Z',
+    expireDate: '2026-12-30T00:00:00Z',
+    description: '预览站点证书',
+    autoRenew: false,
+  },
+]
 const ONE_PANEL_DEMO_DOMAINS: Record<number, OnePanelDomain[]> = {
   1: [
     { id: 1, domain: 'docs.example.test', port: 443, ssl: true },
@@ -2940,7 +3577,7 @@ const ONE_PANEL_DEMO_DOMAINS: Record<number, OnePanelDomain[]> = {
 }
 
 // Demo edits survive a refresh within the same tab; a new tab/visit starts from the seed data.
-const DEMO_STATE_KEY = 'ohp-demo-state-v1'
+const DEMO_STATE_KEY = 'ohp-demo-state-v2'
 
 function loadDemoState(): DemoState {
   const initial = createInitialDemoState()
@@ -4591,9 +5228,29 @@ export async function handleDemoApiRequest<T>(
     )
   }
 
-  if (pathname === '/api/v1/domains/accounts') {
+  const isDnsPoolEnabled = () => isPluginEnabled('domains') || isPluginEnabled('certificates')
+
+  if (pathname === '/api/v1/dns/accounts' || pathname === '/api/v1/domains/accounts') {
+    if (!isDnsPoolEnabled()) {
+      return makeResponse(
+        403,
+        {
+          ok: false,
+          error: 'plugin_disabled',
+          pluginId: 'domains',
+          pluginIds: ['domains', 'certificates'],
+          message: '域名资产与自动证书插件均已停用，无法访问共享 DNS 账号池。',
+        },
+        rawUrl,
+        accept,
+      )
+    }
     if (method === 'GET') {
-      return makeResponse(200, { accounts: state.dnsAccounts }, rawUrl, accept)
+      const accounts = state.dnsAccounts.map((a) => ({
+        ...a,
+        certificateCount: (state.dnsCertRefs[a.id] ?? []).length,
+      }))
+      return makeResponse(200, { accounts }, rawUrl, accept)
     }
     if (method === 'POST') {
       const rawProv = String(body.provider || 'cloudflare')
@@ -4620,6 +5277,7 @@ export async function handleDemoApiRequest<T>(
         lastTestOk: true,
         lastTestMessage: '演示账号已保存',
         domainCount: 0,
+        certificateCount: 0,
         createdAt: nowIso(),
         updatedAt: nowIso(),
       }
@@ -4630,15 +5288,29 @@ export async function handleDemoApiRequest<T>(
         targetLabel: acct.name,
         action: 'dns_account_create',
         result: 'success',
-        detail: `演示模式已添加 DNS 账号「${acct.name}」。`,
+        detail: `演示模式已添加共享 DNS 账号「${acct.name}」。`,
         viaConfirmation: false,
       })
-      return makeResponse(201, { ok: true, account: acct, auditLog, message: '已添加演示 DNS 账号。' }, rawUrl, accept)
+      return makeResponse(201, { ok: true, account: acct, auditLog, message: '已添加演示共享 DNS 账号。' }, rawUrl, accept)
     }
   }
 
-  const dnsAcctMatch = pathname.match(/^\/api\/v1\/domains\/accounts\/([^/]+)$/)
+  const dnsAcctMatch = pathname.match(/^\/api\/v1\/(?:dns|domains)\/accounts\/([^/]+)$/)
   if (dnsAcctMatch) {
+    if (!isDnsPoolEnabled()) {
+      return makeResponse(
+        403,
+        {
+          ok: false,
+          error: 'plugin_disabled',
+          pluginId: 'domains',
+          pluginIds: ['domains', 'certificates'],
+          message: '域名资产与自动证书插件均已停用，无法访问共享 DNS 账号池。',
+        },
+        rawUrl,
+        accept,
+      )
+    }
     const id = decodeURIComponent(dnsAcctMatch[1]!)
     const idx = state.dnsAccounts.findIndex((a) => a.id === id)
     if (idx === -1) return makeResponse(404, { error: 'DNS 账号不存在' }, rawUrl, accept)
@@ -4649,6 +5321,7 @@ export async function handleDemoApiRequest<T>(
         name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : prev.name,
         note: typeof body.note === 'string' ? body.note : prev.note,
         enabled: typeof body.enabled === 'boolean' ? body.enabled : prev.enabled,
+        certificateCount: (state.dnsCertRefs[id] ?? []).length,
         updatedAt: nowIso(),
       }
       state.dnsAccounts[idx] = updated
@@ -4657,10 +5330,43 @@ export async function handleDemoApiRequest<T>(
           dom.providerAccountName = updated.name
         }
       }
-      return makeResponse(200, { ok: true, account: updated, message: '已更新 DNS 账号。' }, rawUrl, accept)
+      return makeResponse(200, { ok: true, account: updated, message: '已更新共享 DNS 账号。' }, rawUrl, accept)
     }
     if (method === 'DELETE') {
       const removed = state.dnsAccounts[idx]!
+      const refs = state.dnsCertRefs[id] ?? []
+      if (refs.length > 0) {
+        const refNames = refs.map((r) => `${r.certificateName} (${r.certificateId})`).join('、')
+        const msg = `该 DNS 账号仍被 ${refs.length} 条托管证书或 DNS 验证委派规则引用（${refNames}），请先解绑后再删除。`
+        const auditLog = recordAudit({
+          actor: String(body.actor || DEMO_ACTOR),
+          targetType: 'domain',
+          targetLabel: removed.name,
+          action: 'dns_account_delete',
+          result: 'blocked',
+          detail: msg,
+          viaConfirmation: Boolean(body.viaConfirmation),
+        })
+        return makeResponse(
+          409,
+          { ok: false, referencedByCertificates: refs, auditLog, message: msg },
+          rawUrl,
+          accept,
+        )
+      }
+      if (!body.viaConfirmation) {
+        const msg = '执行「删除共享 DNS 账号」前需要完成二次确认，本次操作已取消。'
+        const auditLog = recordAudit({
+          actor: String(body.actor || DEMO_ACTOR),
+          targetType: 'domain',
+          targetLabel: removed.name,
+          action: 'dns_account_delete',
+          result: 'blocked',
+          detail: msg,
+          viaConfirmation: false,
+        })
+        return makeResponse(400, { ok: false, auditLog, message: msg }, rawUrl, accept)
+      }
       state.dnsAccounts = state.dnsAccounts.filter((a) => a.id !== id)
       for (const dom of state.domains) {
         if (dom.providerAccountId === id) {
@@ -4678,15 +5384,29 @@ export async function handleDemoApiRequest<T>(
         targetLabel: removed.name,
         action: 'dns_account_delete',
         result: 'success',
-        detail: `演示模式已移除 DNS 账号「${removed.name}」。`,
-        viaConfirmation: Boolean(body.viaConfirmation),
+        detail: `演示模式已移除共享 DNS 账号「${removed.name}」。`,
+        viaConfirmation: true,
       })
-      return makeResponse(200, { ok: true, auditLog, message: '已移除 DNS 账号。' }, rawUrl, accept)
+      return makeResponse(200, { ok: true, auditLog, message: '已移除共享 DNS 账号。' }, rawUrl, accept)
     }
   }
 
-  const dnsAcctTestMatch = pathname.match(/^\/api\/v1\/domains\/accounts\/([^/]+)\/test$/)
+  const dnsAcctTestMatch = pathname.match(/^\/api\/v1\/(?:dns|domains)\/accounts\/([^/]+)\/test$/)
   if (dnsAcctTestMatch && method === 'POST') {
+    if (!isDnsPoolEnabled()) {
+      return makeResponse(
+        403,
+        {
+          ok: false,
+          error: 'plugin_disabled',
+          pluginId: 'domains',
+          pluginIds: ['domains', 'certificates'],
+          message: '域名资产与自动证书插件均已停用，无法访问共享 DNS 账号池。',
+        },
+        rawUrl,
+        accept,
+      )
+    }
     const id = decodeURIComponent(dnsAcctTestMatch[1]!)
     const acct = state.dnsAccounts.find((a) => a.id === id)
     const prov = acct?.provider ?? 'cloudflare'
@@ -4713,7 +5433,24 @@ export async function handleDemoApiRequest<T>(
     )
   }
 
-  if (pathname === '/api/v1/domains/providers/test' && method === 'POST') {
+  if (
+    (pathname === '/api/v1/dns/providers/test' || pathname === '/api/v1/domains/providers/test') &&
+    method === 'POST'
+  ) {
+    if (!isDnsPoolEnabled()) {
+      return makeResponse(
+        403,
+        {
+          ok: false,
+          error: 'plugin_disabled',
+          pluginId: 'domains',
+          pluginIds: ['domains', 'certificates'],
+          message: '域名资产与自动证书插件均已停用，无法访问共享 DNS 账号池。',
+        },
+        rawUrl,
+        accept,
+      )
+    }
     const rawProv = typeof body.provider === 'string' ? body.provider.trim() : ''
     const isDraftProvider =
       rawProv === 'cloudflare' ||
@@ -4771,7 +5508,2154 @@ export async function handleDemoApiRequest<T>(
     )
   }
 
+  // ==================== Certificates Plugin: Multi-ACME Accounts ====================
+  const ACME_DIR_DEFAULTS: Record<ACMECAProvider, string> = {
+    letsencrypt: 'https://acme-v02.api.letsencrypt.org/directory',
+    letsencrypt_staging: 'https://acme-staging-v02.api.letsencrypt.org/directory',
+    zerossl: 'https://acme.zerossl.com/v2/DV90',
+    google: 'https://dv.acme-v02.api.pki.goog/directory',
+    custom: '',
+  }
+  const ACME_NAME_DEFAULTS: Record<ACMECAProvider, string> = {
+    letsencrypt: "Let's Encrypt 默认账户",
+    letsencrypt_staging: "Let's Encrypt Staging",
+    zerossl: 'ZeroSSL 账户',
+    google: 'Google Trust Services',
+    custom: '自定义 ACME 账户',
+  }
+  const maskDemoSecret = (raw: string): string => {
+    const s = raw.trim()
+    if (!s) return ''
+    if (s.length <= 4) return '****'
+    if (s.length <= 10) return `${s.slice(0, 2)}...${s.slice(-2)}`
+    return `${s.slice(0, 4)}...${s.slice(-4)}`
+  }
+  const isHttpsAcmeUrl = (raw: string): boolean => {
+    try {
+      const u = new URL(raw.trim())
+      return u.protocol === 'https:' && Boolean(u.hostname) && !u.username && !u.password
+    } catch {
+      return false
+    }
+  }
+
+  if (pathname === '/api/v1/certificates/acme-accounts') {
+    if (!isPluginEnabled('certificates')) {
+      return makeResponse(
+        403,
+        {
+          ok: false,
+          error: 'plugin_disabled',
+          pluginId: 'certificates',
+          message: '插件「自动证书」当前已停用。',
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    if (method === 'GET') {
+      return makeResponse(200, { accounts: state.acmeAccounts }, rawUrl, accept)
+    }
+    if (method === 'POST') {
+      const rawCa = String(body.caProvider || 'letsencrypt').trim().toLowerCase()
+      const caProvider: ACMECAProvider =
+        rawCa === 'letsencrypt_staging' ||
+        rawCa === 'zerossl' ||
+        rawCa === 'google' ||
+        rawCa === 'custom'
+          ? rawCa
+          : 'letsencrypt'
+      const email = String(body.email || '').trim()
+      if (!email || !email.includes('@')) {
+        return makeResponse(400, { ok: false, error: '联系邮箱格式无效' }, rawUrl, accept)
+      }
+      const dirUrl = String(body.directoryUrl || '').trim() || ACME_DIR_DEFAULTS[caProvider]
+      if (!isHttpsAcmeUrl(dirUrl)) {
+        return makeResponse(
+          400,
+          { ok: false, error: 'ACME Directory URL 必须使用合法的 https:// 地址' },
+          rawUrl,
+          accept,
+        )
+      }
+      const eabKid = String(body.eabKid || '').trim()
+      const eabHmac = String(body.eabHmacKey || '').trim()
+      if ((caProvider === 'zerossl' || caProvider === 'google') && (!eabKid || !eabHmac)) {
+        return makeResponse(
+          400,
+          { ok: false, error: 'ZeroSSL 与 Google Trust Services 必须完整填写 EAB KID 与 EAB HMAC 密钥' },
+          rawUrl,
+          accept,
+        )
+      }
+      const isDefault =
+        typeof body.isDefault === 'boolean' ? body.isDefault : state.acmeAccounts.length === 0
+      if (isDefault) {
+        state.acmeAccounts = state.acmeAccounts.map((a) => ({ ...a, isDefault: false }))
+      }
+      const id = nextId('acme')
+      const acct: ACMEAccountDTO = {
+        id,
+        name: String(body.name || '').trim() || ACME_NAME_DEFAULTS[caProvider],
+        caProvider,
+        directoryUrl: dirUrl,
+        email,
+        ...(eabKid ? { eabKid } : {}),
+        hasEabHmacKey: Boolean(eabHmac),
+        ...(eabHmac ? { eabHmacKeyMasked: maskDemoSecret(eabHmac) } : {}),
+        hasAccountKey: true,
+        accountKeyMasked: `ECDSA-P256 · sha256:${id.slice(-6)}...demo99`,
+        isDefault,
+        status: 'ready',
+        certificateCount: 0,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      }
+      state.acmeAccounts = isDefault ? [acct, ...state.acmeAccounts] : [...state.acmeAccounts, acct]
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'certificate',
+        targetLabel: `${acct.name} (${acct.caProvider})`,
+        action: 'acme_account_create',
+        result: 'success',
+        detail: `演示模式已创建 ${acct.caProvider} ACME 账户「${acct.name}」（私钥=${acct.accountKeyMasked}）。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(
+        201,
+        { ok: true, account: acct, auditLog, message: `已创建 ACME 账户「${acct.name}」` },
+        rawUrl,
+        accept,
+      )
+    }
+  }
+
+  const acmeAcctMatch = pathname.match(/^\/api\/v1\/certificates\/acme-accounts\/([^/]+)$/)
+  if (acmeAcctMatch) {
+    if (!isPluginEnabled('certificates')) {
+      return makeResponse(
+        403,
+        {
+          ok: false,
+          error: 'plugin_disabled',
+          pluginId: 'certificates',
+          message: '插件「自动证书」当前已停用。',
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    const id = decodeURIComponent(acmeAcctMatch[1]!)
+    const idx = state.acmeAccounts.findIndex((a) => a.id === id)
+    if (idx === -1) return makeResponse(404, { error: 'ACME 账户不存在' }, rawUrl, accept)
+
+    if (method === 'PUT') {
+      const prev = state.acmeAccounts[idx]!
+      const nextDir = String(body.directoryUrl || '').trim() || prev.directoryUrl
+      if (!isHttpsAcmeUrl(nextDir)) {
+        return makeResponse(
+          400,
+          { ok: false, error: 'ACME Directory URL 必须使用合法的 https:// 地址' },
+          rawUrl,
+          accept,
+        )
+      }
+      const shouldClearEab = Boolean(body.clearEab)
+      if (shouldClearEab && (prev.caProvider === 'zerossl' || prev.caProvider === 'google')) {
+        return makeResponse(
+          400,
+          { ok: false, error: 'ZeroSSL 与 Google Trust Services 必须保留 EAB 凭据' },
+          rawUrl,
+          accept,
+        )
+      }
+      const nextDefault = typeof body.isDefault === 'boolean' ? body.isDefault : prev.isDefault
+      if (nextDefault) {
+        state.acmeAccounts = state.acmeAccounts.map((a) => ({ ...a, isDefault: a.id === id }))
+      }
+      const newHmac = String(body.eabHmacKey || '').trim()
+      const certCount = state.managedCertificates.filter((c) => c.acmeAccountId === id).length
+      const updated: ACMEAccountDTO = {
+        ...prev,
+        name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : prev.name,
+        email: typeof body.email === 'string' && body.email.trim() ? body.email.trim() : prev.email,
+        directoryUrl: nextDir,
+        eabKid: shouldClearEab
+          ? undefined
+          : typeof body.eabKid === 'string' && body.eabKid.trim()
+            ? body.eabKid.trim()
+            : prev.eabKid,
+        hasEabHmacKey: shouldClearEab ? false : newHmac ? true : prev.hasEabHmacKey,
+        eabHmacKeyMasked: shouldClearEab
+          ? undefined
+          : newHmac
+            ? maskDemoSecret(newHmac)
+            : prev.eabHmacKeyMasked,
+        certificateCount: certCount,
+        accountUri: nextDir !== prev.directoryUrl ? undefined : prev.accountUri,
+        status: nextDir !== prev.directoryUrl ? 'ready' : prev.status,
+        isDefault: nextDefault,
+        updatedAt: nowIso(),
+      }
+      state.acmeAccounts[idx] = updated
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'certificate',
+        targetLabel: `${updated.name} (${updated.caProvider})`,
+        action: 'acme_account_update',
+        result: 'success',
+        detail: `演示模式已更新 ACME 账户「${updated.name}」。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(
+        200,
+        { ok: true, account: updated, auditLog, message: `已更新 ACME 账户「${updated.name}」` },
+        rawUrl,
+        accept,
+      )
+    }
+
+    if (method === 'DELETE') {
+      const removed = state.acmeAccounts[idx]!
+      if (!body.viaConfirmation) {
+        const msg = '执行「删除 ACME 账户」前需要完成二次确认，本次操作已取消。'
+        const auditLog = recordAudit({
+          actor: String(body.actor || DEMO_ACTOR),
+          targetType: 'certificate',
+          targetLabel: `${removed.name} (${removed.caProvider})`,
+          action: 'acme_account_delete',
+          result: 'blocked',
+          detail: msg,
+          viaConfirmation: false,
+        })
+        return makeResponse(400, { ok: false, auditLog, message: msg }, rawUrl, accept)
+      }
+      const refCerts: DNSAccountCertificateRef[] = state.managedCertificates
+        .filter((c) => c.acmeAccountId === id)
+        .map((c) => ({ certificateId: c.id, certificateName: c.name, usage: 'acme_account' }))
+      if (refCerts.length > 0) {
+        const msg = `ACME 账户「${removed.name}」仍被 ${refCerts.length} 张托管证书引用，请先切换账户或删除关联证书后再试。`
+        const auditLog = recordAudit({
+          actor: String(body.actor || DEMO_ACTOR),
+          targetType: 'certificate',
+          targetLabel: `${removed.name} (${removed.caProvider})`,
+          action: 'acme_account_delete',
+          result: 'blocked',
+          detail: msg,
+          viaConfirmation: true,
+        })
+        return makeResponse(
+          409,
+          { ok: false, referencedByCertificates: refCerts, auditLog, message: msg },
+          rawUrl,
+          accept,
+        )
+      }
+      state.acmeAccounts = state.acmeAccounts.filter((a) => a.id !== id)
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'certificate',
+        targetLabel: `${removed.name} (${removed.caProvider})`,
+        action: 'acme_account_delete',
+        result: 'success',
+        detail: `演示模式已删除 ACME 账户「${removed.name}」。`,
+        viaConfirmation: true,
+      })
+      return makeResponse(
+        200,
+        { ok: true, account: removed, auditLog, message: `已删除 ACME 账户「${removed.name}」` },
+        rawUrl,
+        accept,
+      )
+    }
+  }
+
+  // ==================== Certificates Plugin: Managed Certificates, CNAME Verify & PEM Export ====================
+  const syncDemoCertRefs = () => {
+    const nextRefs: Record<string, DNSAccountCertificateRef[]> = {}
+    const addRef = (accId: string | undefined, certId: string, certName: string, usage: string) => {
+      if (!accId) return
+      const list = nextRefs[accId] ?? []
+      if (!list.some((r) => r.certificateId === certId && r.usage === usage)) {
+        list.push({ certificateId: certId, certificateName: certName, usage })
+      }
+      nextRefs[accId] = list
+    }
+    const acmeCounts: Record<string, number> = {}
+    for (const c of state.managedCertificates) {
+      acmeCounts[c.acmeAccountId] = (acmeCounts[c.acmeAccountId] ?? 0) + 1
+      if (c.defaultDnsAccountId) {
+        addRef(
+          c.defaultDnsAccountId,
+          c.id,
+          c.name,
+          c.validationMode === 'cname_delegation' ? 'cname_delegation' : 'default',
+        )
+      }
+      for (const r of c.validationRules) {
+        if (r.dnsAccountId) {
+          addRef(r.dnsAccountId, c.id, c.name, r.mode === 'cname_delegation' ? 'cname_delegation' : 'direct')
+        }
+      }
+    }
+    state.dnsCertRefs = nextRefs
+    state.dnsAccounts = state.dnsAccounts.map((a) => {
+      const uniqueCerts = new Set((nextRefs[a.id] ?? []).map((r) => r.certificateId))
+      return { ...a, certificateCount: uniqueCerts.size }
+    })
+    state.acmeAccounts = state.acmeAccounts.map((a) => ({
+      ...a,
+      certificateCount: acmeCounts[a.id] ?? 0,
+    }))
+  }
+
+  const syncDemoCertTargetSummaries = () => {
+    const hostById = new Map(state.hosts.map((h) => [h.id, h]))
+    state.managedCertificates = state.managedCertificates.map((cert) => {
+      const fp = cert.certFingerprint ?? ''
+      const list = (state.certificateDeployTargets[cert.id] ?? []).map((t) => {
+        const h = hostById.get(t.hostId)
+        return {
+          ...t,
+          hostName: h?.name ?? t.hostName ?? t.hostId,
+          hostProbeStatus: h?.probeStatus ?? t.hostProbeStatus ?? 'online',
+          needsSync: t.enabled && Boolean(fp) && (t.lastDeployedFingerprint ?? '') !== fp,
+        }
+      })
+      state.certificateDeployTargets[cert.id] = list
+      const sum: CertificateTargetSummaryDTO = {
+        total: list.length,
+        enabled: 0,
+        synced: 0,
+        pendingCatchup: 0,
+        failed: 0,
+      }
+      for (const t of list) {
+        if (!t.enabled) continue
+        sum.enabled++
+        if (t.status === 'synced') {
+          if (!fp || t.lastDeployedFingerprint === fp) sum.synced++
+          else sum.pendingCatchup++
+        } else if (t.status === 'blocked_disconnected' || t.status === 'pending_retry') {
+          sum.pendingCatchup++
+        } else if (t.status === 'failed') {
+          sum.failed++
+        }
+      }
+      return { ...cert, targetSummary: sum }
+    })
+  }
+
+  const summarizeDemoCerts = (): ManagedCertificatesSummaryDTO => {
+    syncDemoCertTargetSummaries()
+    const sum: ManagedCertificatesSummaryDTO = {
+      total: state.managedCertificates.length,
+      issued: 0,
+      pending: 0,
+      expiringSoon: 0,
+      failed: 0,
+      issueFailed: 0,
+      pendingCatchup: 0,
+      deployFailed: 0,
+      attentionCount: 0,
+    }
+    for (const c of state.managedCertificates) {
+      const expiring =
+        c.status === 'renew_due' ||
+        (c.hasCertificate && c.daysLeft !== null && c.daysLeft <= c.renewBeforeDays)
+      if (c.status === 'issued' || c.status === 'renew_due') sum.issued++
+      else if (c.status === 'pending' || c.status === 'issuing') sum.pending++
+      else if (c.status === 'failed') {
+        sum.failed++
+        sum.issueFailed++
+      }
+      if (expiring) sum.expiringSoon++
+      sum.pendingCatchup += c.targetSummary.pendingCatchup
+      sum.deployFailed += c.targetSummary.failed
+      if (
+        expiring ||
+        c.status === 'failed' ||
+        c.targetSummary.pendingCatchup > 0 ||
+        c.targetSummary.failed > 0
+      ) {
+        sum.attentionCount++
+      }
+    }
+    return sum
+  }
+
+  const challengeFqdnFor = (dom: string) => {
+    const clean = dom.trim().toLowerCase().replace(/\.+$/, '')
+    return `_acme-challenge.${clean.startsWith('*.') ? clean.slice(2) : clean}`
+  }
+
+  const certDisabledResponse = () =>
+    makeResponse<T>(
+      403,
+      {
+        ok: false,
+        error: 'plugin_disabled',
+        pluginId: 'certificates',
+        message: '插件「自动证书」当前已停用。',
+      },
+      rawUrl,
+      accept,
+    )
+
+  if (pathname === '/api/v1/certificates/verify-cname' && method === 'POST') {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const rawItems = Array.isArray(body.items)
+      ? (body.items as Array<{ domain?: string; delegationTargetFqdn?: string }>)
+      : (Array.isArray(body.domains)
+          ? (body.domains as string[])
+          : typeof body.domain === 'string' && body.domain.trim()
+            ? [body.domain]
+            : []
+        ).map((d) => ({ domain: d, delegationTargetFqdn: String(body.delegationTargetFqdn || '') }))
+    if (rawItems.length === 0) {
+      return makeResponse(400, { ok: false, error: '请提供待检测的域名与 CNAME 委派目标' }, rawUrl, accept)
+    }
+    const results = rawItems.map((it) => {
+      const dom = String(it.domain || '').trim().toLowerCase().replace(/\.+$/, '')
+      const target = String(it.delegationTargetFqdn || '').trim().toLowerCase().replace(/\.+$/, '')
+      const challengeFqdn = challengeFqdnFor(dom)
+      const guidance = `${challengeFqdn} CNAME ${target}`
+      const matched = target.length > 0 && !target.includes('mismatch') && !target.includes('wrong')
+      return {
+        domain: dom,
+        challengeFqdn,
+        expectedTarget: target,
+        observedCname: matched ? target : 'unconfigured.example.invalid',
+        matched,
+        guidance,
+        message: matched
+          ? `演示模式检测通过：${challengeFqdn} → ${target} 已生效。`
+          : `演示模式检测到 CNAME 未匹配，请在外部 DNS 添加：${guidance}`,
+      }
+    })
+    const allOk = results.every((r) => r.matched)
+    return makeResponse(
+      200,
+      {
+        ok: allOk,
+        results,
+        message: allOk
+          ? `全部 ${results.length} 条 CNAME 验证委派已生效。`
+          : '部分 CNAME 验证委派未匹配，请按指引完成 DNS 配置。',
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  if (pathname === '/api/v1/certificates') {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    if (method === 'GET') {
+      return makeResponse(
+        200,
+        { certificates: state.managedCertificates, summary: summarizeDemoCerts() },
+        rawUrl,
+        accept,
+      )
+    }
+    if (method === 'POST') {
+      const rawDomains = Array.isArray(body.domains)
+        ? (body.domains as unknown[]).map((d) => String(d || '').trim().toLowerCase().replace(/\.+$/, '')).filter(Boolean)
+        : []
+      const domains = Array.from(new Set(rawDomains))
+      if (domains.length === 0) {
+        return makeResponse(400, { ok: false, error: '请至少填写一个有效域名' }, rawUrl, accept)
+      }
+      const acmeAcct = state.acmeAccounts.find((a) => a.id === String(body.acmeAccountId || ''))
+      if (!acmeAcct) {
+        return makeResponse(400, { ok: false, error: '所选 ACME 账户不存在' }, rawUrl, accept)
+      }
+      const valMode: CertValidationMode =
+        body.validationMode === 'cname_delegation' ? 'cname_delegation' : 'direct'
+      const defDnsId = String(body.defaultDnsAccountId || '').trim()
+      const defDns = state.dnsAccounts.find((d) => d.id === defDnsId)
+      const rules = Array.isArray(body.validationRules)
+        ? (body.validationRules as CertificateDomainValidationRule[]).map((r) => {
+            const dAcc = state.dnsAccounts.find((d) => d.id === r.dnsAccountId)
+            return {
+              ...r,
+              dnsAccountName: dAcc?.name,
+              dnsProvider: dAcc?.provider,
+              challengeRecordName: challengeFqdnFor(r.domain),
+            }
+          })
+        : []
+      const algo: CertKeyAlgorithm =
+        body.keyAlgorithm === 'rsa2048' || body.keyAlgorithm === 'rsa4096' ? body.keyAlgorithm : 'ec256'
+      const id = nextId('cert')
+      const cert: ManagedCertificateDTO = {
+        id,
+        name: String(body.name || '').trim() || domains[0]!,
+        acmeAccountId: acmeAcct.id,
+        acmeAccountName: acmeAcct.name,
+        acmeCaProvider: acmeAcct.caProvider,
+        domains,
+        registeredDomainId: typeof body.registeredDomainId === 'string' ? body.registeredDomainId || undefined : undefined,
+        hostnameEndpointId: typeof body.hostnameEndpointId === 'string' ? body.hostnameEndpointId || undefined : undefined,
+        keyAlgorithm: algo,
+        validationMode: valMode,
+        defaultDnsAccountId: defDns?.id,
+        defaultDnsAccountName: defDns?.name,
+        defaultDnsProvider: defDns?.provider,
+        delegationTargetFqdn:
+          valMode === 'cname_delegation' && typeof body.delegationTargetFqdn === 'string'
+            ? body.delegationTargetFqdn.trim() || undefined
+            : undefined,
+        validationRules: rules,
+        autoRenew: typeof body.autoRenew === 'boolean' ? body.autoRenew : true,
+        renewBeforeDays: typeof body.renewBeforeDays === 'number' ? body.renewBeforeDays : 30,
+        status: 'pending',
+        hasCertificate: false,
+        daysLeft: null,
+        certSans: [],
+        consecutiveFailures: 0,
+        targetSummary: { total: 0, enabled: 0, synced: 0, pendingCatchup: 0, failed: 0 },
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      }
+      state.managedCertificates = [cert, ...state.managedCertificates]
+      state.certificateDeployTargets[id] = []
+      state.certificateRuns[id] = []
+      syncDemoCertRefs()
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'certificate',
+        targetLabel: cert.name,
+        action: 'certificate_create',
+        result: 'success',
+        detail: `演示模式已创建托管证书「${cert.name}」（域名=${cert.domains.join(', ')}）。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(
+        201,
+        { ok: true, certificate: cert, auditLog, message: `已创建托管证书「${cert.name}」` },
+        rawUrl,
+        accept,
+      )
+    }
+  }
+
+  const validateDemoHostFilePath = (raw: string): string | null => {
+    const p = raw.trim()
+    if (!p || !p.startsWith('/')) return '必须使用以 / 开头的规范绝对路径'
+    if (p.includes('..') || p.includes('\0') || p.includes('//')) return `路径格式非法：${p}`
+    const forbidden = [
+      '/proc',
+      '/sys',
+      '/dev',
+      '/boot',
+      '/etc/systemd',
+      '/lib/systemd',
+      '/usr/lib/systemd',
+      '/etc/pam.d',
+      '/etc/sudoers',
+      '/etc/sudoers.d',
+      '/etc/shadow',
+      '/etc/passwd',
+      '/etc/ssh',
+    ]
+    if (p === '/' || forbidden.some((pre) => p === pre || p.startsWith(`${pre}/`))) {
+      return `禁止写入系统敏感目录：${p}`
+    }
+    return null
+  }
+
+  const runDemoDeployTargets = (
+    cert: ManagedCertificateDTO,
+    targetIds: string[] | null,
+    actor: string,
+    viaConfirmation: boolean,
+  ): { status: number; payload: Record<string, unknown> } => {
+    syncDemoCertTargetSummaries()
+    if (!cert.hasCertificate || !cert.certFingerprint) {
+      return {
+        status: 409,
+        payload: { ok: false, results: [], message: '该托管证书尚未签发，请先完成签发后再下发。' },
+      }
+    }
+    const allTargets = state.certificateDeployTargets[cert.id] ?? []
+    const selected = targetIds
+      ? allTargets.filter((t) => targetIds.includes(t.id))
+      : allTargets.filter((t) => t.enabled)
+    if (selected.length === 0) {
+      return {
+        status: 400,
+        payload: { ok: false, results: [], message: '当前托管证书没有已启用的部署目标。' },
+      }
+    }
+    if (targetIds && selected.some((t) => !t.enabled)) {
+      return {
+        status: 400,
+        payload: { ok: false, results: [], message: '该部署目标已停用，请先启用后再下发。' },
+      }
+    }
+
+    const fp = cert.certFingerprint
+    const results: CertificateDeployItemResult[] = []
+    let succeededCount = 0
+    let blockedCount = 0
+    let failedCount = 0
+
+    for (const t of selected) {
+      const host = state.hosts.find((h) => h.id === t.hostId)
+      if (!host || host.probeStatus === 'disconnected') {
+        blockedCount++
+        const msg = `受管主机「${host?.name ?? t.hostId}」当前处于断联状态，已依据断联写保护拦截下发并标记目标「${t.name}」为待补发。`
+        const updatedTarget: CertificateDeployTargetDTO = {
+          ...t,
+          status: 'blocked_disconnected',
+          lastError: msg,
+          needsSync: true,
+          updatedAt: nowIso(),
+        }
+        state.certificateDeployTargets[cert.id] = (state.certificateDeployTargets[cert.id] ?? []).map((x) =>
+          x.id === t.id ? updatedTarget : x,
+        )
+        const run: CertificateRunDTO = {
+          id: nextId('crun'),
+          certificateId: cert.id,
+          targetId: t.id,
+          targetName: t.name,
+          action: 'deploy',
+          triggerSource: 'manual',
+          actor,
+          status: 'blocked',
+          summary: msg,
+          errorMessage: msg,
+          certFingerprint: fp,
+          startedAt: nowIso(-1),
+          finishedAt: nowIso(),
+        }
+        state.certificateRuns[cert.id] = [run, ...(state.certificateRuns[cert.id] ?? [])]
+        const auditLog = recordAudit({
+          actor,
+          hostId: t.hostId,
+          targetType: 'certificate',
+          targetLabel: `${cert.name} → ${t.name}`,
+          action: 'certificate_deploy',
+          result: 'blocked',
+          detail: msg,
+          viaConfirmation,
+        })
+        results.push({
+          targetId: t.id,
+          targetName: t.name,
+          hostId: t.hostId,
+          hostName: host?.name ?? t.hostId,
+          ok: false,
+          blocked: true,
+          httpStatus: 409,
+          status: 'blocked_disconnected',
+          message: msg,
+          target: updatedTarget,
+          run,
+          auditLog,
+        })
+        continue
+      }
+
+      if (t.targetType === 'one_panel_site') {
+        if (!isPluginEnabled(ONE_PANEL_ID)) {
+          blockedCount++
+          const msg = `插件「1Panel」当前已停用，已拦截向主机「${host.name}」的 1Panel 网站下发证书。`
+          const updatedTarget: CertificateDeployTargetDTO = {
+            ...t,
+            status: 'failed',
+            lastError: msg,
+            needsSync: true,
+            updatedAt: nowIso(),
+          }
+          state.certificateDeployTargets[cert.id] = (state.certificateDeployTargets[cert.id] ?? []).map((x) =>
+            x.id === t.id ? updatedTarget : x,
+          )
+          const run: CertificateRunDTO = {
+            id: nextId('crun'),
+            certificateId: cert.id,
+            targetId: t.id,
+            targetName: t.name,
+            action: 'deploy',
+            triggerSource: 'manual',
+            actor,
+            status: 'blocked',
+            summary: msg,
+            errorMessage: msg,
+            certFingerprint: fp,
+            startedAt: nowIso(-1),
+            finishedAt: nowIso(),
+          }
+          state.certificateRuns[cert.id] = [run, ...(state.certificateRuns[cert.id] ?? [])]
+          const auditLog = recordAudit({
+            actor,
+            hostId: host.id,
+            targetType: 'certificate',
+            targetLabel: `${cert.name} → ${t.name} (${host.name})`,
+            action: 'certificate_deploy',
+            result: 'blocked',
+            detail: msg,
+            viaConfirmation,
+          })
+          results.push({
+            targetId: t.id,
+            targetName: t.name,
+            hostId: host.id,
+            hostName: host.name,
+            ok: false,
+            error: 'plugin_disabled',
+            pluginId: ONE_PANEL_ID,
+            blocked: true,
+            httpStatus: 403,
+            status: 'failed',
+            message: msg,
+            target: updatedTarget,
+            run,
+            auditLog,
+          })
+          continue
+        }
+
+        const binding = state.pluginSettings[`${ONE_PANEL_ID}:${host.id}`]
+        const apiVersion = savedOnePanelAPIVersion(binding?.config)
+        const panelUrl =
+          binding?.configured && binding.secretsMasked.apiKey
+            ? normalizePanelUrl(binding.config.panelUrl ?? '')
+            : null
+        if (!panelUrl || !apiVersion) {
+          failedCount++
+          const msg = `主机「${host.name}」尚未配置 1Panel 面板地址、API 代际与密钥，请先在主机详情「1Panel」页签保存凭据。`
+          const updatedTarget: CertificateDeployTargetDTO = {
+            ...t,
+            status: 'failed',
+            lastError: msg,
+            needsSync: true,
+            updatedAt: nowIso(),
+          }
+          state.certificateDeployTargets[cert.id] = (state.certificateDeployTargets[cert.id] ?? []).map((x) =>
+            x.id === t.id ? updatedTarget : x,
+          )
+          const run: CertificateRunDTO = {
+            id: nextId('crun'),
+            certificateId: cert.id,
+            targetId: t.id,
+            targetName: t.name,
+            action: 'deploy',
+            triggerSource: 'manual',
+            actor,
+            status: 'failed',
+            summary: msg,
+            errorMessage: msg,
+            certFingerprint: fp,
+            startedAt: nowIso(-1),
+            finishedAt: nowIso(),
+          }
+          state.certificateRuns[cert.id] = [run, ...(state.certificateRuns[cert.id] ?? [])]
+          const auditLog = recordAudit({
+            actor,
+            hostId: host.id,
+            targetType: 'certificate',
+            targetLabel: `${cert.name} → ${t.name} (${host.name})`,
+            action: 'certificate_deploy',
+            result: 'failed',
+            detail: msg,
+            viaConfirmation,
+          })
+          results.push({
+            targetId: t.id,
+            targetName: t.name,
+            hostId: host.id,
+            hostName: host.name,
+            ok: false,
+            httpStatus: 400,
+            status: 'failed',
+            message: msg,
+            target: updatedTarget,
+            run,
+            auditLog,
+          })
+          continue
+        }
+
+        succeededCount++
+        const isWebsiteMode = t.config.deployMode === 'website_id'
+        const summary = isWebsiteMode
+          ? `演示模式已通过 1Panel ${apiVersion} 为网站 #${t.config.websiteId ?? '—'}${t.config.websiteName ? ` (${t.config.websiteName})` : ''} 绑定上传新证书并重载 HTTPS`
+          : `演示模式已通过 1Panel ${apiVersion} 覆盖更新网站证书 #${t.config.sslId ?? '—'} 并自动同步关联站点`
+        if (isWebsiteMode && typeof t.config.websiteId === 'number') {
+          const catalog = getDemoOnePanelCatalog(host.id)
+          const site = catalog.websites.find((s) => s.id === t.config.websiteId)
+          if (site) site.protocol = 'HTTPS'
+        }
+        const updatedTarget: CertificateDeployTargetDTO = {
+          ...t,
+          status: 'synced',
+          lastDeployedFingerprint: fp,
+          lastDeployedAt: nowIso(),
+          lastError: undefined,
+          needsSync: false,
+          updatedAt: nowIso(),
+        }
+        state.certificateDeployTargets[cert.id] = (state.certificateDeployTargets[cert.id] ?? []).map((x) =>
+          x.id === t.id ? updatedTarget : x,
+        )
+        const run: CertificateRunDTO = {
+          id: nextId('crun'),
+          certificateId: cert.id,
+          targetId: t.id,
+          targetName: t.name,
+          action: 'deploy',
+          triggerSource: 'manual',
+          actor,
+          status: 'success',
+          summary,
+          output: isWebsiteMode
+            ? `[one-panel:${apiVersion}] POST /websites/${t.config.websiteId}/https (enable=true, type=manual, importType=paste) succeeded`
+            : `[one-panel:${apiVersion}] POST /websites/ssl/upload (mode=paste, sslID=${t.config.sslId}) succeeded; synced bound websites`,
+          certFingerprint: fp,
+          startedAt: nowIso(-1),
+          finishedAt: nowIso(),
+        }
+        state.certificateRuns[cert.id] = [run, ...(state.certificateRuns[cert.id] ?? [])]
+        const auditLog = recordAudit({
+          actor,
+          hostId: host.id,
+          targetType: 'certificate',
+          targetLabel: `${cert.name} → ${t.name} (${host.name})`,
+          action: 'certificate_deploy',
+          result: 'success',
+          detail: `${summary}（仅网站 SSL，未触碰面板控制台 HTTPS，未修改探针只读 TLS 观测）。`,
+          viaConfirmation,
+        })
+        results.push({
+          targetId: t.id,
+          targetName: t.name,
+          hostId: host.id,
+          hostName: host.name,
+          ok: true,
+          httpStatus: 200,
+          status: 'synced',
+          message: summary,
+          target: updatedTarget,
+          run,
+          auditLog,
+        })
+        continue
+      }
+
+      if (t.targetType === 'bt_panel_site') {
+        if (!isPluginEnabled('bt-panel')) {
+          blockedCount++
+          const msg = '插件「宝塔面板桥接」(bt-panel) 当前已停用，已拦截向宝塔站点下发 SSL 证书。'
+          const updatedTarget: CertificateDeployTargetDTO = {
+            ...t,
+            status: 'failed',
+            lastError: msg,
+            needsSync: true,
+            updatedAt: nowIso(),
+          }
+          state.certificateDeployTargets[cert.id] = (state.certificateDeployTargets[cert.id] ?? []).map((x) =>
+            x.id === t.id ? updatedTarget : x,
+          )
+          const run: CertificateRunDTO = {
+            id: nextId('crun'),
+            certificateId: cert.id,
+            targetId: t.id,
+            targetName: t.name,
+            action: 'deploy',
+            triggerSource: 'manual',
+            actor,
+            status: 'blocked',
+            summary: msg,
+            errorMessage: msg,
+            certFingerprint: fp,
+            startedAt: nowIso(-1),
+            finishedAt: nowIso(),
+          }
+          state.certificateRuns[cert.id] = [run, ...(state.certificateRuns[cert.id] ?? [])]
+          const auditLog = recordAudit({
+            actor,
+            hostId: host.id,
+            targetType: 'certificate',
+            targetLabel: `${cert.name} → ${t.name} (${host.name})`,
+            action: 'certificate_deploy',
+            result: 'blocked',
+            detail: msg,
+            viaConfirmation,
+          })
+          results.push({
+            targetId: t.id,
+            targetName: t.name,
+            hostId: host.id,
+            hostName: host.name,
+            ok: false,
+            error: 'plugin_disabled',
+            pluginId: 'bt-panel',
+            blocked: true,
+            httpStatus: 403,
+            status: 'failed',
+            message: msg,
+            target: updatedTarget,
+            run,
+            auditLog,
+          })
+          continue
+        }
+
+        const btOv = state.btOverviews[host.id]
+        if (!btOv?.binding.bound) {
+          failedCount++
+          const msg = `目标主机「${host.name}」尚未配置宝塔面板绑定凭据，请先在单机「宝塔面板」页签完成接入。`
+          const updatedTarget: CertificateDeployTargetDTO = {
+            ...t,
+            status: 'failed',
+            lastError: msg,
+            needsSync: true,
+            updatedAt: nowIso(),
+          }
+          state.certificateDeployTargets[cert.id] = (state.certificateDeployTargets[cert.id] ?? []).map((x) =>
+            x.id === t.id ? updatedTarget : x,
+          )
+          const run: CertificateRunDTO = {
+            id: nextId('crun'),
+            certificateId: cert.id,
+            targetId: t.id,
+            targetName: t.name,
+            action: 'deploy',
+            triggerSource: 'manual',
+            actor,
+            status: 'failed',
+            summary: msg,
+            errorMessage: msg,
+            certFingerprint: fp,
+            startedAt: nowIso(-1),
+            finishedAt: nowIso(),
+          }
+          state.certificateRuns[cert.id] = [run, ...(state.certificateRuns[cert.id] ?? [])]
+          const auditLog = recordAudit({
+            actor,
+            hostId: host.id,
+            targetType: 'certificate',
+            targetLabel: `${cert.name} → ${t.name} (${host.name})`,
+            action: 'certificate_deploy',
+            result: 'failed',
+            detail: msg,
+            viaConfirmation,
+          })
+          results.push({
+            targetId: t.id,
+            targetName: t.name,
+            hostId: host.id,
+            hostName: host.name,
+            ok: false,
+            httpStatus: 400,
+            status: 'failed',
+            message: msg,
+            target: updatedTarget,
+            run,
+            auditLog,
+          })
+          continue
+        }
+
+        succeededCount++
+        const siteName = String(t.config.siteName || t.name)
+        const isDocker = t.config.siteType === 'docker'
+        const endpoint = isDocker ? '/mod/docker/com/set_site_ssl' : '/site?action=SetSSL'
+        const siteTypeLabel = isDocker ? '13.x Docker 站点' : '经典站点'
+        const summary = `演示模式已通过宝塔 API (${endpoint}) 向${siteTypeLabel}「${siteName}」部署网站 SSL 证书`
+        const updatedTarget: CertificateDeployTargetDTO = {
+          ...t,
+          status: 'synced',
+          lastDeployedFingerprint: fp,
+          lastDeployedAt: nowIso(),
+          lastError: undefined,
+          needsSync: false,
+          updatedAt: nowIso(),
+        }
+        state.certificateDeployTargets[cert.id] = (state.certificateDeployTargets[cert.id] ?? []).map((x) =>
+          x.id === t.id ? updatedTarget : x,
+        )
+        const run: CertificateRunDTO = {
+          id: nextId('crun'),
+          certificateId: cert.id,
+          targetId: t.id,
+          targetName: t.name,
+          action: 'deploy',
+          triggerSource: 'manual',
+          actor,
+          status: 'success',
+          summary,
+          output: `[bt-panel] POST ${endpoint} site=${siteName} type=${isDocker ? 'docker' : 'classic'} -> 站点 SSL 证书配置成功`,
+          certFingerprint: fp,
+          startedAt: nowIso(-1),
+          finishedAt: nowIso(),
+        }
+        state.certificateRuns[cert.id] = [run, ...(state.certificateRuns[cert.id] ?? [])]
+        const auditLog = recordAudit({
+          actor,
+          hostId: host.id,
+          targetType: 'certificate',
+          targetLabel: `${cert.name} → ${t.name} (${host.name})`,
+          action: 'certificate_deploy',
+          result: 'success',
+          detail: `${summary}（仅网站 SSL，未修改宝塔面板控制台 HTTPS 及探针只读 TLS 观测）。`,
+          viaConfirmation,
+        })
+        results.push({
+          targetId: t.id,
+          targetName: t.name,
+          hostId: host.id,
+          hostName: host.name,
+          ok: true,
+          httpStatus: 200,
+          status: 'synced',
+          message: summary,
+          target: updatedTarget,
+          run,
+          auditLog,
+        })
+        continue
+      }
+
+      succeededCount++
+      const reloadAction = String(t.config.reloadAction || 'none')
+      const summary =
+        reloadAction === 'custom_shell'
+          ? `演示模式已原子写入 ${t.config.certPath} (0644) & ${t.config.keyPath} (0600)，并以 sshUser 执行 sh -c（无 sudo -n）成功`
+          : `演示模式已原子写入 ${t.config.certPath} (0644) & ${t.config.keyPath} (0600)，并完成 ${reloadAction}`
+      const updatedTarget: CertificateDeployTargetDTO = {
+        ...t,
+        status: 'synced',
+        lastDeployedFingerprint: fp,
+        lastDeployedAt: nowIso(),
+        lastError: undefined,
+        needsSync: false,
+        updatedAt: nowIso(),
+      }
+      state.certificateDeployTargets[cert.id] = (state.certificateDeployTargets[cert.id] ?? []).map((x) =>
+        x.id === t.id ? updatedTarget : x,
+      )
+      const run: CertificateRunDTO = {
+        id: nextId('crun'),
+        certificateId: cert.id,
+        targetId: t.id,
+        targetName: t.name,
+        action: 'deploy',
+        triggerSource: 'manual',
+        actor,
+        status: 'success',
+        summary,
+        output: [
+          `[backup] saved backup files in /var/lib/ohp/backups/certificates/`,
+          `[files] atomically deployed fullchain=${t.config.certPath} (0644) & privkey=${t.config.keyPath} (0600)`,
+          reloadAction === 'custom_shell'
+            ? `[custom_shell] sh -c ${JSON.stringify(t.config.customShellCommand || '')} (no sudo -n) -> exit 0`
+            : `[reload] ${reloadAction} succeeded`,
+        ].join('\n'),
+        certFingerprint: fp,
+        startedAt: nowIso(-1),
+        finishedAt: nowIso(),
+      }
+      state.certificateRuns[cert.id] = [run, ...(state.certificateRuns[cert.id] ?? [])]
+      const auditLog = recordAudit({
+        actor,
+        hostId: t.hostId,
+        targetType: 'certificate',
+        targetLabel: `${cert.name} → ${t.name} (${host.name})`,
+        action: 'certificate_deploy',
+        result: 'success',
+        detail: `${summary}（未修改探针只读 TLS 观测）。`,
+        viaConfirmation,
+      })
+      results.push({
+        targetId: t.id,
+        targetName: t.name,
+        hostId: t.hostId,
+        hostName: host.name,
+        ok: true,
+        httpStatus: 200,
+        status: 'synced',
+        message: summary,
+        target: updatedTarget,
+        run,
+        auditLog,
+      })
+    }
+
+    syncDemoCertTargetSummaries()
+    const refreshedCert = state.managedCertificates.find((c) => c.id === cert.id)!
+    const single = Boolean(targetIds && targetIds.length === 1 && results.length === 1)
+    const allOk = succeededCount === selected.length && blockedCount === 0 && failedCount === 0
+    const status = single
+      ? results[0]!.httpStatus
+      : allOk || succeededCount > 0
+        ? 200
+        : blockedCount > 0 && failedCount === 0
+          ? results[0]!.httpStatus
+          : results[0]?.httpStatus === 400
+            ? 400
+            : 502
+    const topError = single
+      ? results[0]!.error
+      : blockedCount > 0 && failedCount === 0 && succeededCount === 0
+        ? results[0]?.error
+        : undefined
+    const topPluginId = single
+      ? results[0]!.pluginId
+      : blockedCount > 0 && failedCount === 0 && succeededCount === 0
+        ? results[0]?.pluginId
+        : undefined
+    const formatAllBlockedMessage = (): string => {
+      let discCnt = 0
+      let pluginDisCnt = 0
+      let retryCnt = 0
+      for (const item of results) {
+        if (!item.blocked) continue
+        if (item.error === 'plugin_disabled' || item.pluginId) pluginDisCnt++
+        else if (item.status === 'blocked_disconnected') discCnt++
+        else if (item.status === 'pending_retry') retryCnt++
+      }
+      if (pluginDisCnt === blockedCount) {
+        return `托管证书「${cert.name}」全部 ${blockedCount} 个目标因关联插件停用已拦截，请启用对应插件后重新下发。`
+      }
+      if (discCnt === blockedCount) {
+        return `托管证书「${cert.name}」全部 ${blockedCount} 个目标因受管主机断联已拦截，已标记待补发。`
+      }
+      if (retryCnt === blockedCount) {
+        return `托管证书「${cert.name}」全部 ${blockedCount} 个目标因安全护栏暂缓，已标记待重试。`
+      }
+      const parts: string[] = []
+      if (discCnt > 0) parts.push(`主机断联 ${discCnt} 个（已标记待补发）`)
+      if (pluginDisCnt > 0) parts.push(`插件停用已拦截 ${pluginDisCnt} 个`)
+      if (retryCnt > 0) parts.push(`护栏暂缓 ${retryCnt} 个（待重试）`)
+      return parts.length > 0
+        ? `托管证书「${cert.name}」全部 ${blockedCount} 个目标已被安全护栏拦截：${parts.join('，')}。`
+        : `托管证书「${cert.name}」全部 ${blockedCount} 个目标已被安全护栏拦截。`
+    }
+    const message = single
+      ? results[0]!.message
+      : allOk
+        ? `托管证书「${cert.name}」已成功下发至全部 ${succeededCount} 个启用目标。`
+        : succeededCount > 0
+          ? `托管证书「${cert.name}」部分完成下发：成功 ${succeededCount} 个，护栏拦截 ${blockedCount} 个，失败 ${failedCount} 个。`
+          : blockedCount > 0 && failedCount === 0
+            ? formatAllBlockedMessage()
+            : `托管证书「${cert.name}」下发失败：成功 ${succeededCount} 个，拦截 ${blockedCount} 个，失败 ${failedCount} 个。`
+    return {
+      status,
+      payload: {
+        ok: allOk,
+        ...(topError ? { error: topError } : {}),
+        ...(topPluginId ? { pluginId: topPluginId } : {}),
+        certificate: refreshedCert,
+        target: single ? results[0]!.target : undefined,
+        run: single ? results[0]!.run : undefined,
+        auditLog: single ? results[0]!.auditLog : undefined,
+        totalTargets: selected.length,
+        succeededCount,
+        blockedCount,
+        failedCount,
+        results,
+        message,
+      },
+    }
+  }
+
+  const certOnePanelOptsMatch = pathname.match(/^\/api\/v1\/certificates\/hosts\/([^/]+)\/one-panel\/options$/)
+  if (certOnePanelOptsMatch && method === 'GET') {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    if (!isPluginEnabled(ONE_PANEL_ID)) {
+      return makeResponse(
+        403,
+        { ok: false, error: 'plugin_disabled', pluginId: ONE_PANEL_ID, message: '1Panel 插件当前已停用' },
+        rawUrl,
+        accept,
+      )
+    }
+    const hostId = decodeURIComponent(certOnePanelOptsMatch[1]!)
+    const host = state.hosts.find((h) => h.id === hostId)
+    if (!host) return makeResponse(404, { error: '未找到目标受管主机。' }, rawUrl, accept)
+    const binding = state.pluginSettings[`${ONE_PANEL_ID}:${host.id}`]
+    const apiVersion = savedOnePanelAPIVersion(binding?.config)
+    const panelUrl =
+      binding?.configured && binding.secretsMasked.apiKey
+        ? normalizePanelUrl(binding.config.panelUrl ?? '')
+        : null
+    if (!panelUrl || !apiVersion) {
+      return makeResponse(
+        200,
+        {
+          hostId: host.id,
+          hostName: host.name,
+          pluginEnabled: true,
+          configured: false,
+          websites: [],
+          certificates: [],
+          message: `主机「${host.name}」尚未配置 1Panel 接入凭据，请先在主机详情「1Panel」页签保存面板地址、API 代际与密钥。`,
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    const panel = getDemoOnePanelCatalog(host.id)
+    return makeResponse(
+      200,
+      {
+        hostId: host.id,
+        hostName: host.name,
+        pluginEnabled: true,
+        configured: true,
+        apiVersion,
+        websites: clone(panel.websites),
+        certificates: clone(ONE_PANEL_DEMO_SSLS),
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const certHostBtSitesMatch = pathname.match(/^\/api\/v1\/certificates\/hosts\/([^/]+)\/bt-panel\/sites$/)
+  if (certHostBtSitesMatch && method === 'GET') {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    if (!isPluginEnabled('bt-panel')) {
+      return makeResponse(
+        403,
+        {
+          ok: false,
+          error: 'plugin_disabled',
+          pluginId: 'bt-panel',
+          message: '插件「宝塔面板桥接」(bt-panel) 当前已停用。',
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    const hostId = decodeURIComponent(certHostBtSitesMatch[1]!)
+    const host = state.hosts.find((h) => h.id === hostId)
+    if (!host) return makeResponse(404, { error: 'host not found' }, rawUrl, accept)
+    const btOv = state.btOverviews[hostId]
+    if (!btOv?.binding.bound) {
+      return makeResponse(
+        200,
+        {
+          hostId,
+          pluginEnabled: true,
+          bound: false,
+          sites: [],
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    return makeResponse(
+      200,
+      {
+        hostId,
+        pluginEnabled: true,
+        bound: true,
+        panelUrl: btOv.binding.panelUrl,
+        btVersion: btOv.binding.btVersion,
+        sites: btOv.sites.map((s) => ({
+          id: s.id,
+          name: s.name,
+          siteType: s.projectType.toLowerCase().includes('docker') ? 'docker' : 'classic',
+          projectType: s.projectType,
+          status: s.status,
+          path: s.path,
+          ps: s.ps,
+        })),
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const certTargetDeployMatch = pathname.match(/^\/api\/v1\/certificates\/([^/]+)\/targets\/([^/]+)\/deploy$/)
+  if (certTargetDeployMatch && method === 'POST') {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const certId = decodeURIComponent(certTargetDeployMatch[1]!)
+    const targetId = decodeURIComponent(certTargetDeployMatch[2]!)
+    const cert = state.managedCertificates.find((c) => c.id === certId)
+    if (!cert) return makeResponse(404, { error: '托管证书不存在' }, rawUrl, accept)
+    const target = (state.certificateDeployTargets[certId] ?? []).find((t) => t.id === targetId)
+    if (!target) return makeResponse(404, { error: '证书部署目标不存在' }, rawUrl, accept)
+    const actor = String(body.actor || DEMO_ACTOR)
+    if (!body.viaConfirmation) {
+      const msg = '执行「单目标立即下发证书」前需要完成二次确认，本次操作已取消。'
+      const auditLog = recordAudit({
+        actor,
+        hostId: target.hostId,
+        targetType: 'certificate',
+        targetLabel: `${cert.name} → ${target.name}`,
+        action: 'certificate_deploy',
+        result: 'blocked',
+        detail: msg,
+        viaConfirmation: false,
+      })
+      return makeResponse(400, { ok: false, auditLog, results: [], message: msg }, rawUrl, accept)
+    }
+    const { status, payload } = runDemoDeployTargets(cert, [targetId], actor, true)
+    return makeResponse(status, payload, rawUrl, accept)
+  }
+
+  const certDeployMatch = pathname.match(/^\/api\/v1\/certificates\/([^/]+)\/deploy$/)
+  if (certDeployMatch && method === 'POST') {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const certId = decodeURIComponent(certDeployMatch[1]!)
+    const cert = state.managedCertificates.find((c) => c.id === certId)
+    if (!cert) return makeResponse(404, { error: '托管证书不存在' }, rawUrl, accept)
+    const actor = String(body.actor || DEMO_ACTOR)
+    if (!body.viaConfirmation) {
+      const msg = '执行「立即下发托管证书」前需要完成二次确认，本次操作已取消。'
+      const auditLog = recordAudit({
+        actor,
+        targetType: 'certificate',
+        targetLabel: cert.name,
+        action: 'certificate_deploy',
+        result: 'blocked',
+        detail: msg,
+        viaConfirmation: false,
+      })
+      return makeResponse(400, { ok: false, auditLog, results: [], message: msg }, rawUrl, accept)
+    }
+    const { status, payload } = runDemoDeployTargets(cert, null, actor, true)
+    return makeResponse(status, payload, rawUrl, accept)
+  }
+
+  const certTargetItemMatch = pathname.match(/^\/api\/v1\/certificates\/([^/]+)\/targets\/([^/]+)$/)
+  if (certTargetItemMatch) {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const certId = decodeURIComponent(certTargetItemMatch[1]!)
+    const targetId = decodeURIComponent(certTargetItemMatch[2]!)
+    const cert = state.managedCertificates.find((c) => c.id === certId)
+    if (!cert) return makeResponse(404, { error: '托管证书不存在' }, rawUrl, accept)
+    const list = state.certificateDeployTargets[certId] ?? []
+    const existing = list.find((t) => t.id === targetId)
+    if (!existing) return makeResponse(404, { error: '证书部署目标不存在' }, rawUrl, accept)
+
+    if (method === 'PUT') {
+      const actor = String(body.actor || DEMO_ACTOR)
+      const hostId = String(body.hostId || existing.hostId).trim()
+      const host = state.hosts.find((h) => h.id === hostId)
+      if (!host) return makeResponse(400, { error: `目标主机 (${hostId}) 不存在` }, rawUrl, accept)
+      const targetType = String(body.targetType || existing.targetType || 'managed_host_file').trim()
+      const cfg = (body.config && typeof body.config === 'object'
+        ? body.config
+        : existing.config) as Record<string, unknown>
+
+      if (targetType === 'one_panel_site') {
+        const deployMode = String(cfg.deployMode || '').trim().toLowerCase()
+        if (deployMode !== 'ssl_id' && deployMode !== 'website_id') {
+          return makeResponse(400, { error: '请选择有效的 1Panel 部署模式（ssl_id 或 website_id）' }, rawUrl, accept)
+        }
+        const sslId = deployMode === 'ssl_id' ? Number(cfg.sslId) : undefined
+        const websiteId = deployMode === 'website_id' ? Number(cfg.websiteId) : undefined
+        if (deployMode === 'ssl_id' && (!sslId || !Number.isSafeInteger(sslId) || sslId < 1)) {
+          return makeResponse(400, { error: '请填写有效的 1Panel 网站证书 ID（sslId）' }, rawUrl, accept)
+        }
+        if (deployMode === 'website_id' && (!websiteId || !Number.isSafeInteger(websiteId) || websiteId < 1)) {
+          return makeResponse(400, { error: '请填写有效的 1Panel 网站 ID（websiteId）' }, rawUrl, accept)
+        }
+        const nextConfig =
+          deployMode === 'ssl_id'
+            ? {
+                deployMode: 'ssl_id' as const,
+                sslId,
+                sslPrimaryDomain:
+                  typeof cfg.sslPrimaryDomain === 'string' ? cfg.sslPrimaryDomain.trim() || undefined : undefined,
+                description:
+                  typeof cfg.description === 'string' ? cfg.description.trim() || undefined : undefined,
+              }
+            : {
+                deployMode: 'website_id' as const,
+                websiteId,
+                websiteName:
+                  typeof cfg.websiteName === 'string' ? cfg.websiteName.trim() || undefined : undefined,
+              }
+        const destChanged =
+          host.id !== existing.hostId ||
+          targetType !== existing.targetType ||
+          deployMode !== String(existing.config.deployMode || '') ||
+          (deployMode === 'ssl_id' && sslId !== existing.config.sslId) ||
+          (deployMode === 'website_id' && websiteId !== existing.config.websiteId)
+        const updated: CertificateDeployTargetDTO = {
+          ...existing,
+          name: String(body.name || '').trim() || existing.name,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : existing.enabled,
+          targetType: 'one_panel_site',
+          hostId: host.id,
+          hostName: host.name,
+          hostProbeStatus: host.probeStatus,
+          config: nextConfig,
+          ...(destChanged
+            ? { status: 'idle', lastDeployedFingerprint: '', lastDeployedAt: undefined, lastError: undefined }
+            : {}),
+          updatedAt: nowIso(),
+        }
+        state.certificateDeployTargets[certId] = list.map((x) => (x.id === targetId ? updated : x))
+        syncDemoCertTargetSummaries()
+        const refreshedCert = state.managedCertificates.find((c) => c.id === certId)!
+        const refreshedTarget = (state.certificateDeployTargets[certId] ?? []).find((x) => x.id === targetId)!
+        const auditLog = recordAudit({
+          actor,
+          hostId: host.id,
+          targetType: 'certificate',
+          targetLabel: `${cert.name} → ${refreshedTarget.name}`,
+          action: 'certificate_target_update',
+          result: 'success',
+          detail: `演示模式已更新 1Panel 网站证书目标「${refreshedTarget.name}」（deployMode=${deployMode}）。`,
+          viaConfirmation: Boolean(body.viaConfirmation),
+        })
+        return makeResponse(
+          200,
+          { ok: true, target: refreshedTarget, certificate: refreshedCert, auditLog, message: `已更新部署目标「${refreshedTarget.name}」` },
+          rawUrl,
+          accept,
+        )
+      }
+
+      if (targetType === 'bt_panel_site') {
+        const siteName = String(cfg.siteName || '').trim()
+        if (!siteName || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,254}$/.test(siteName)) {
+          return makeResponse(400, { error: '宝塔站点名称无效' }, rawUrl, accept)
+        }
+        const siteType = cfg.siteType === 'docker' ? 'docker' : 'classic'
+        const siteId = typeof cfg.siteId === 'number' && cfg.siteId > 0 ? cfg.siteId : undefined
+        const projectType = typeof cfg.projectType === 'string' ? cfg.projectType.trim() || undefined : undefined
+        const destChanged =
+          host.id !== existing.hostId ||
+          existing.targetType !== 'bt_panel_site' ||
+          siteName !== String(existing.config.siteName || '') ||
+          siteType !== String(existing.config.siteType || 'classic')
+        const updated: CertificateDeployTargetDTO = {
+          ...existing,
+          name: String(body.name || '').trim() || existing.name,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : existing.enabled,
+          targetType: 'bt_panel_site',
+          hostId: host.id,
+          hostName: host.name,
+          hostProbeStatus: host.probeStatus,
+          config: {
+            siteName,
+            siteType,
+            siteId,
+            projectType: projectType || (siteType === 'docker' ? 'Docker' : undefined),
+          },
+          ...(destChanged
+            ? { status: 'idle', lastDeployedFingerprint: '', lastDeployedAt: undefined, lastError: undefined }
+            : {}),
+          updatedAt: nowIso(),
+        }
+        state.certificateDeployTargets[certId] = list.map((x) => (x.id === targetId ? updated : x))
+        syncDemoCertTargetSummaries()
+        const refreshedCert = state.managedCertificates.find((c) => c.id === certId)!
+        const refreshedTarget = (state.certificateDeployTargets[certId] ?? []).find((x) => x.id === targetId)!
+        const auditLog = recordAudit({
+          actor,
+          hostId: host.id,
+          targetType: 'certificate',
+          targetLabel: `${cert.name} → ${refreshedTarget.name}`,
+          action: 'certificate_target_update',
+          result: 'success',
+          detail: `演示模式已更新宝塔站点部署目标「${refreshedTarget.name}」（siteName=${siteName}, siteType=${siteType}）。`,
+          viaConfirmation: Boolean(body.viaConfirmation),
+        })
+        return makeResponse(
+          200,
+          { ok: true, target: refreshedTarget, certificate: refreshedCert, auditLog, message: `已更新部署目标「${refreshedTarget.name}」` },
+          rawUrl,
+          accept,
+        )
+      }
+
+      const certPath = String(cfg.certPath || '').trim()
+      const keyPath = String(cfg.keyPath || '').trim()
+      const err1 = validateDemoHostFilePath(certPath)
+      if (err1) return makeResponse(400, { error: `证书公钥链路径无效：${err1}` }, rawUrl, accept)
+      const err2 = validateDemoHostFilePath(keyPath)
+      if (err2) return makeResponse(400, { error: `证书私钥路径无效：${err2}` }, rawUrl, accept)
+      if (certPath === keyPath) {
+        return makeResponse(400, { error: '证书公钥链路径与私钥路径不能相同' }, rawUrl, accept)
+      }
+      const reloadAction = String(cfg.reloadAction || 'none') as CertHostReloadAction
+      const customShellCommand = String(cfg.customShellCommand || '').trim()
+      if ((reloadAction === 'systemd_reload' || reloadAction === 'systemd_restart') && String(cfg.systemdUnit || '').trim() === 'ohpd.service') {
+        return makeResponse(400, { error: '禁止操作核心服务 ohpd.service' }, rawUrl, accept)
+      }
+      if (reloadAction === 'custom_shell') {
+        if (!customShellCommand) {
+          return makeResponse(400, { error: '请填写自定义后置 Shell 命令文本' }, rawUrl, accept)
+        }
+        if (!body.viaConfirmation) {
+          const msg = '修改包含自定义后置 Shell 命令的证书部署目标前需要完成二次确认，本次操作已取消。'
+          const auditLog = recordAudit({
+            actor,
+            hostId: host.id,
+            targetType: 'certificate',
+            targetLabel: `${cert.name} → ${String(body.name || existing.name)}`,
+            action: 'certificate_target_update',
+            result: 'blocked',
+            detail: `${msg}（customShellCommand=${customShellCommand}）`,
+            viaConfirmation: false,
+          })
+          return makeResponse(400, { ok: false, auditLog, message: msg }, rawUrl, accept)
+        }
+      }
+      const destChanged =
+        host.id !== existing.hostId ||
+        certPath !== String(existing.config.certPath || '') ||
+        keyPath !== String(existing.config.keyPath || '')
+      const updated: CertificateDeployTargetDTO = {
+        ...existing,
+        name: String(body.name || '').trim() || existing.name,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : existing.enabled,
+        hostId: host.id,
+        hostName: host.name,
+        hostProbeStatus: host.probeStatus,
+        config: {
+          certPath,
+          keyPath,
+          reloadAction,
+          systemdUnit: typeof cfg.systemdUnit === 'string' ? cfg.systemdUnit.trim() || undefined : undefined,
+          dockerContainer: typeof cfg.dockerContainer === 'string' ? cfg.dockerContainer.trim() || undefined : undefined,
+          customShellCommand: reloadAction === 'custom_shell' ? customShellCommand : undefined,
+          rollbackOnFailure: cfg.rollbackOnFailure !== false,
+          sourceNginxSiteName:
+            typeof cfg.sourceNginxSiteName === 'string' ? cfg.sourceNginxSiteName.trim() || undefined : undefined,
+        },
+        ...(destChanged
+          ? { status: 'idle', lastDeployedFingerprint: '', lastDeployedAt: undefined, lastError: undefined }
+          : {}),
+        updatedAt: nowIso(),
+      }
+      state.certificateDeployTargets[certId] = list.map((x) => (x.id === targetId ? updated : x))
+      syncDemoCertTargetSummaries()
+      const refreshedCert = state.managedCertificates.find((c) => c.id === certId)!
+      const refreshedTarget = (state.certificateDeployTargets[certId] ?? []).find((x) => x.id === targetId)!
+      const auditLog = recordAudit({
+        actor,
+        hostId: host.id,
+        targetType: 'certificate',
+        targetLabel: `${cert.name} → ${refreshedTarget.name}`,
+        action: 'certificate_target_update',
+        result: 'success',
+        detail:
+          reloadAction === 'custom_shell'
+            ? `演示模式已更新部署目标「${refreshedTarget.name}」，customShellCommand=${customShellCommand}`
+            : `演示模式已更新部署目标「${refreshedTarget.name}」（${certPath}, ${reloadAction}）。`,
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(
+        200,
+        { ok: true, target: refreshedTarget, certificate: refreshedCert, auditLog, message: `已更新部署目标「${refreshedTarget.name}」` },
+        rawUrl,
+        accept,
+      )
+    }
+
+    if (method === 'DELETE') {
+      const actor = String(body.actor || DEMO_ACTOR)
+      if (!body.viaConfirmation) {
+        const msg = '执行「删除证书部署目标」前需要完成二次确认，本次操作已取消。'
+        const auditLog = recordAudit({
+          actor,
+          hostId: existing.hostId,
+          targetType: 'certificate',
+          targetLabel: `${cert.name} → ${existing.name}`,
+          action: 'certificate_target_delete',
+          result: 'blocked',
+          detail: msg,
+          viaConfirmation: false,
+        })
+        return makeResponse(400, { ok: false, auditLog, message: msg }, rawUrl, accept)
+      }
+      state.certificateDeployTargets[certId] = list.filter((x) => x.id !== targetId)
+      syncDemoCertTargetSummaries()
+      const refreshedCert = state.managedCertificates.find((c) => c.id === certId)!
+      const auditLog = recordAudit({
+        actor,
+        hostId: existing.hostId,
+        targetType: 'certificate',
+        targetLabel: `${cert.name} → ${existing.name}`,
+        action: 'certificate_target_delete',
+        result: 'success',
+        detail: `演示模式已删除部署目标「${existing.name}」（仅移除控制面记录，绝不删除目标机磁盘上的证书文件）。`,
+        viaConfirmation: true,
+      })
+      return makeResponse(
+        200,
+        { ok: true, target: existing, certificate: refreshedCert, auditLog, message: `已删除部署目标「${existing.name}」（仅删除控制面记录）` },
+        rawUrl,
+        accept,
+      )
+    }
+  }
+
+  const certTargetsMatch = pathname.match(/^\/api\/v1\/certificates\/([^/]+)\/targets$/)
+  if (certTargetsMatch) {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const certId = decodeURIComponent(certTargetsMatch[1]!)
+    const cert = state.managedCertificates.find((c) => c.id === certId)
+    if (!cert) return makeResponse(404, { error: '托管证书不存在' }, rawUrl, accept)
+
+    if (method === 'GET') {
+      syncDemoCertTargetSummaries()
+      return makeResponse(
+        200,
+        { certificateId: certId, targets: state.certificateDeployTargets[certId] ?? [] },
+        rawUrl,
+        accept,
+      )
+    }
+
+    if (method === 'POST') {
+      const actor = String(body.actor || DEMO_ACTOR)
+      const hostId = String(body.hostId || '').trim()
+      const host = state.hosts.find((h) => h.id === hostId)
+      if (!host) return makeResponse(400, { error: '请选择有效的目标受管主机' }, rawUrl, accept)
+      const targetType = String(body.targetType || 'managed_host_file').trim()
+      const cfg = (body.config && typeof body.config === 'object' ? body.config : {}) as Record<string, unknown>
+
+      if (targetType === 'one_panel_site') {
+        const deployMode = String(cfg.deployMode || '').trim().toLowerCase()
+        if (deployMode !== 'ssl_id' && deployMode !== 'website_id') {
+          return makeResponse(400, { error: '请选择有效的 1Panel 部署模式（ssl_id 或 website_id）' }, rawUrl, accept)
+        }
+        const sslId = deployMode === 'ssl_id' ? Number(cfg.sslId) : undefined
+        const websiteId = deployMode === 'website_id' ? Number(cfg.websiteId) : undefined
+        if (deployMode === 'ssl_id' && (!sslId || !Number.isSafeInteger(sslId) || sslId < 1)) {
+          return makeResponse(400, { error: '请填写有效的 1Panel 网站证书 ID（sslId）' }, rawUrl, accept)
+        }
+        if (deployMode === 'website_id' && (!websiteId || !Number.isSafeInteger(websiteId) || websiteId < 1)) {
+          return makeResponse(400, { error: '请填写有效的 1Panel 网站 ID（websiteId）' }, rawUrl, accept)
+        }
+        const nextConfig =
+          deployMode === 'ssl_id'
+            ? {
+                deployMode: 'ssl_id' as const,
+                sslId,
+                sslPrimaryDomain:
+                  typeof cfg.sslPrimaryDomain === 'string' ? cfg.sslPrimaryDomain.trim() || undefined : undefined,
+                description:
+                  typeof cfg.description === 'string' ? cfg.description.trim() || undefined : undefined,
+              }
+            : {
+                deployMode: 'website_id' as const,
+                websiteId,
+                websiteName:
+                  typeof cfg.websiteName === 'string' ? cfg.websiteName.trim() || undefined : undefined,
+              }
+        const name = String(body.name || '').trim() || `${host.name} · 1Panel`
+        const created: CertificateDeployTargetDTO = {
+          id: nextId('ctgt'),
+          managedCertificateId: certId,
+          name,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : true,
+          targetType: 'one_panel_site',
+          hostId: host.id,
+          hostName: host.name,
+          hostProbeStatus: host.probeStatus,
+          config: nextConfig,
+          lastDeployedFingerprint: '',
+          needsSync: Boolean(cert.certFingerprint),
+          status: 'idle',
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        }
+        state.certificateDeployTargets[certId] = [...(state.certificateDeployTargets[certId] ?? []), created]
+        syncDemoCertTargetSummaries()
+        const refreshedCert = state.managedCertificates.find((c) => c.id === certId)!
+        const refreshedTarget = (state.certificateDeployTargets[certId] ?? []).find((x) => x.id === created.id)!
+        const auditLog = recordAudit({
+          actor,
+          hostId: host.id,
+          targetType: 'certificate',
+          targetLabel: `${cert.name} → ${refreshedTarget.name}`,
+          action: 'certificate_target_create',
+          result: 'success',
+          detail: `演示模式已新增 1Panel 网站证书目标「${refreshedTarget.name}」（deployMode=${deployMode}）。`,
+          viaConfirmation: Boolean(body.viaConfirmation),
+        })
+        return makeResponse(
+          201,
+          { ok: true, target: refreshedTarget, certificate: refreshedCert, auditLog, message: `已添加部署目标「${refreshedTarget.name}」` },
+          rawUrl,
+          accept,
+        )
+      }
+
+      if (targetType === 'bt_panel_site') {
+        const siteName = String(cfg.siteName || '').trim()
+        if (!siteName || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,254}$/.test(siteName)) {
+          return makeResponse(400, { error: '宝塔站点名称无效' }, rawUrl, accept)
+        }
+        const siteType = cfg.siteType === 'docker' ? 'docker' : 'classic'
+        const siteId = typeof cfg.siteId === 'number' && cfg.siteId > 0 ? cfg.siteId : undefined
+        const projectType = typeof cfg.projectType === 'string' ? cfg.projectType.trim() || undefined : undefined
+        const name = String(body.name || '').trim() || `${host.name} · 宝塔 ${siteName}`
+        const created: CertificateDeployTargetDTO = {
+          id: nextId('ctgt'),
+          managedCertificateId: certId,
+          name,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : true,
+          targetType: 'bt_panel_site',
+          hostId: host.id,
+          hostName: host.name,
+          hostProbeStatus: host.probeStatus,
+          config: {
+            siteName,
+            siteType,
+            siteId,
+            projectType: projectType || (siteType === 'docker' ? 'Docker' : undefined),
+          },
+          lastDeployedFingerprint: '',
+          needsSync: Boolean(cert.certFingerprint),
+          status: 'idle',
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        }
+        state.certificateDeployTargets[certId] = [...(state.certificateDeployTargets[certId] ?? []), created]
+        syncDemoCertTargetSummaries()
+        const refreshedCert = state.managedCertificates.find((c) => c.id === certId)!
+        const refreshedTarget = (state.certificateDeployTargets[certId] ?? []).find((x) => x.id === created.id)!
+        const auditLog = recordAudit({
+          actor,
+          hostId: host.id,
+          targetType: 'certificate',
+          targetLabel: `${cert.name} → ${refreshedTarget.name}`,
+          action: 'certificate_target_create',
+          result: 'success',
+          detail: `演示模式已新增宝塔站点部署目标「${refreshedTarget.name}」（siteName=${siteName}, siteType=${siteType}）。`,
+          viaConfirmation: Boolean(body.viaConfirmation),
+        })
+        return makeResponse(
+          201,
+          { ok: true, target: refreshedTarget, certificate: refreshedCert, auditLog, message: `已添加部署目标「${refreshedTarget.name}」` },
+          rawUrl,
+          accept,
+        )
+      }
+
+      const certPath = String(cfg.certPath || '').trim()
+      const keyPath = String(cfg.keyPath || '').trim()
+      const err1 = validateDemoHostFilePath(certPath)
+      if (err1) return makeResponse(400, { error: `证书公钥链路径无效：${err1}` }, rawUrl, accept)
+      const err2 = validateDemoHostFilePath(keyPath)
+      if (err2) return makeResponse(400, { error: `证书私钥路径无效：${err2}` }, rawUrl, accept)
+      if (certPath === keyPath) {
+        return makeResponse(400, { error: '证书公钥链路径与私钥路径不能相同' }, rawUrl, accept)
+      }
+      const reloadAction = String(cfg.reloadAction || 'none') as CertHostReloadAction
+      const customShellCommand = String(cfg.customShellCommand || '').trim()
+      if ((reloadAction === 'systemd_reload' || reloadAction === 'systemd_restart') && String(cfg.systemdUnit || '').trim() === 'ohpd.service') {
+        return makeResponse(400, { error: '禁止操作核心服务 ohpd.service' }, rawUrl, accept)
+      }
+      const name = String(body.name || '').trim() || `${host.name} · managed_host_file`
+      if (reloadAction === 'custom_shell') {
+        if (!customShellCommand) {
+          return makeResponse(400, { error: '请填写自定义后置 Shell 命令文本' }, rawUrl, accept)
+        }
+        if (!body.viaConfirmation) {
+          const msg = '保存包含自定义后置 Shell 命令的证书部署目标前需要完成二次确认，本次操作已取消。'
+          const auditLog = recordAudit({
+            actor,
+            hostId: host.id,
+            targetType: 'certificate',
+            targetLabel: `${cert.name} → ${name}`,
+            action: 'certificate_target_create',
+            result: 'blocked',
+            detail: `${msg}（customShellCommand=${customShellCommand}）`,
+            viaConfirmation: false,
+          })
+          return makeResponse(400, { ok: false, auditLog, message: msg }, rawUrl, accept)
+        }
+      }
+
+      const created: CertificateDeployTargetDTO = {
+        id: nextId('ctgt'),
+        managedCertificateId: certId,
+        name,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : true,
+        targetType: 'managed_host_file',
+        hostId: host.id,
+        hostName: host.name,
+        hostProbeStatus: host.probeStatus,
+        config: {
+          certPath,
+          keyPath,
+          reloadAction,
+          systemdUnit: typeof cfg.systemdUnit === 'string' ? cfg.systemdUnit.trim() || undefined : undefined,
+          dockerContainer: typeof cfg.dockerContainer === 'string' ? cfg.dockerContainer.trim() || undefined : undefined,
+          customShellCommand: reloadAction === 'custom_shell' ? customShellCommand : undefined,
+          rollbackOnFailure: cfg.rollbackOnFailure !== false,
+          sourceNginxSiteName:
+            typeof cfg.sourceNginxSiteName === 'string' ? cfg.sourceNginxSiteName.trim() || undefined : undefined,
+        },
+        lastDeployedFingerprint: '',
+        needsSync: Boolean(cert.certFingerprint),
+        status: 'idle',
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      }
+      state.certificateDeployTargets[certId] = [...(state.certificateDeployTargets[certId] ?? []), created]
+      syncDemoCertTargetSummaries()
+      const refreshedCert = state.managedCertificates.find((c) => c.id === certId)!
+      const refreshedTarget = (state.certificateDeployTargets[certId] ?? []).find((x) => x.id === created.id)!
+      const auditLog = recordAudit({
+        actor,
+        hostId: host.id,
+        targetType: 'certificate',
+        targetLabel: `${cert.name} → ${refreshedTarget.name}`,
+        action: 'certificate_target_create',
+        result: 'success',
+        detail:
+          reloadAction === 'custom_shell'
+            ? `演示模式已新增部署目标「${refreshedTarget.name}」，customShellCommand=${customShellCommand}`
+            : `演示模式已新增部署目标「${refreshedTarget.name}」（${certPath}, ${reloadAction}）。`,
+        viaConfirmation: Boolean(body.viaConfirmation),
+      })
+      return makeResponse(
+        201,
+        { ok: true, target: refreshedTarget, certificate: refreshedCert, auditLog, message: `已添加部署目标「${refreshedTarget.name}」` },
+        rawUrl,
+        accept,
+      )
+    }
+  }
+
+  const certRunsMatch = pathname.match(/^\/api\/v1\/certificates\/([^/]+)\/runs$/)
+  if (certRunsMatch && method === 'GET') {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const id = decodeURIComponent(certRunsMatch[1]!)
+    if (!state.managedCertificates.some((c) => c.id === id)) {
+      return makeResponse(404, { error: '托管证书不存在' }, rawUrl, accept)
+    }
+    return makeResponse(200, { certificateId: id, runs: state.certificateRuns[id] ?? [] }, rawUrl, accept)
+  }
+
+  const certIssueMatch = pathname.match(/^\/api\/v1\/certificates\/([^/]+)\/issue$/)
+  if (certIssueMatch && method === 'POST') {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const id = decodeURIComponent(certIssueMatch[1]!)
+    const idx = state.managedCertificates.findIndex((c) => c.id === id)
+    if (idx === -1) return makeResponse(404, { error: '托管证书不存在' }, rawUrl, accept)
+    const prev = state.managedCertificates[idx]!
+    const forceReissue = Boolean(body.forceReissue)
+    if (forceReissue && !body.viaConfirmation) {
+      const msg = '执行「强制重签托管证书」前需要完成二次确认，本次操作已取消。'
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'certificate',
+        targetLabel: prev.name,
+        action: 'certificate_force_reissue',
+        result: 'blocked',
+        detail: msg,
+        viaConfirmation: false,
+      })
+      return makeResponse(400, { ok: false, auditLog, message: msg }, rawUrl, accept)
+    }
+    const action = prev.hasCertificate ? 'renew' : 'issue'
+    const fp = `${id.slice(-8)}${Date.now().toString(16)}00112233445566778899aabbccddeeff`.slice(0, 64)
+    const issuer =
+      prev.acmeCaProvider === 'zerossl'
+        ? 'ZeroSSL ECC Domain Secure Site CA'
+        : prev.acmeCaProvider === 'google'
+          ? 'GTS CA 1P5'
+          : "Let's Encrypt E6"
+    const updated: ManagedCertificateDTO = {
+      ...prev,
+      status: 'issued',
+      hasCertificate: true,
+      certSerial: Date.now().toString(16).toUpperCase(),
+      certFingerprint: fp,
+      certIssuer: issuer,
+      certNotBefore: nowIso(),
+      certNotAfter: nowIso(86400 * 90),
+      daysLeft: 90,
+      certSans: [...prev.domains],
+      lastIssuedAt: nowIso(),
+      lastError: undefined,
+      consecutiveFailures: 0,
+      nextRetryAt: undefined,
+      updatedAt: nowIso(),
+    }
+    state.managedCertificates[idx] = updated
+    syncDemoCertTargetSummaries()
+    const latestCert = state.managedCertificates[idx]!
+    const run: CertificateRunDTO = {
+      id: nextId('crun'),
+      certificateId: id,
+      action,
+      triggerSource: 'manual',
+      actor: String(body.actor || DEMO_ACTOR),
+      status: 'success',
+      summary: `演示模式${forceReissue ? '强制重签' : '签发'}成功（${issuer}，90 天有效）`,
+      output: [
+        `[acme] directory ready (${prev.acmeCaProvider || 'letsencrypt'})`,
+        ...prev.domains.map((d) => `[dns-01] created & verified TXT ${challengeFqdnFor(d)} -> cleaned up via defer`),
+        `[x509] verified local ${prev.keyAlgorithm} keypair & SANs=${JSON.stringify(prev.domains)}`,
+      ].join('\n'),
+      certFingerprint: fp,
+      startedAt: nowIso(-2),
+      finishedAt: nowIso(),
+    }
+    state.certificateRuns[id] = [run, ...(state.certificateRuns[id] ?? [])]
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      targetType: 'certificate',
+      targetLabel: updated.name,
+      action: forceReissue ? 'certificate_force_reissue' : 'certificate_issue',
+      result: 'success',
+      detail: `演示模式已完成托管证书「${updated.name}」${forceReissue ? '强制重签' : '签发'}（指纹=${fp.slice(0, 16)}），未修改任何探针或入口只读观测。`,
+      viaConfirmation: Boolean(body.viaConfirmation),
+    })
+      return makeResponse(
+      200,
+      { ok: true, certificate: latestCert, run, auditLog, message: `托管证书「${latestCert.name}」签发成功` },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const certDownloadMatch = pathname.match(/^\/api\/v1\/certificates\/([^/]+)\/download$/)
+  if (certDownloadMatch && (method === 'GET' || method === 'POST')) {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const id = decodeURIComponent(certDownloadMatch[1]!)
+    const cert = state.managedCertificates.find((c) => c.id === id)
+    if (!cert) return makeResponse(404, { error: '托管证书不存在' }, rawUrl, accept)
+    if (!cert.hasCertificate) {
+      return makeResponse(409, { error: '该托管证书尚未签发，暂无可导出的 PEM 文件' }, rawUrl, accept)
+    }
+    const part = String(body.part || qs.get('part') || 'fullchain').toLowerCase()
+    const actor = String(body.actor || qs.get('actor') || DEMO_ACTOR)
+    const isSecretPart = part === 'privkey' || part === 'bundle'
+    if (isSecretPart && method !== 'POST') {
+      return makeResponse(405, { error: '导出私钥或打包 ZIP 必须使用 POST 请求并完成二次确认' }, rawUrl, accept)
+    }
+    const action =
+      part === 'privkey'
+        ? 'certificate_export_privkey'
+        : part === 'bundle'
+          ? 'certificate_export_bundle'
+          : 'certificate_export_fullchain'
+    if (isSecretPart && !Boolean(body.viaConfirmation)) {
+      recordAudit({
+        actor,
+        targetType: 'certificate',
+        targetLabel: cert.name,
+        action,
+        result: 'blocked',
+        detail: `导出托管证书「${cert.name}」的敏感私钥文件（${part}）前需要完成二次确认，本次操作已取消。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(
+        400,
+        { error: '导出证书私钥或打包文件前需要完成二次确认，本次操作已取消。' },
+        rawUrl,
+        accept,
+      )
+    }
+    const slug = (cert.domains[0] || cert.name).replace(/^\*\./, 'wildcard-').replace(/[^a-z0-9.-]/gi, '-')
+    const demoCertPem = [
+      '-----BEGIN CERTIFICATE-----',
+      `T0hQLURFTU8tU1lOVEhFVElDLUNFUlQgRk9SIDogJHtDRVJUfQ==`,
+      `# Demo synthetic certificate placeholder for ${cert.domains.join(', ')} (NOT a real TLS cert)`,
+      '-----END CERTIFICATE-----',
+    ].join('\n')
+    const demoKeyPem = [
+      '-----BEGIN PRIVATE KEY-----',
+      'T0hQLURFTU8tU1lOVEhFVElDLVBMQUNFSE9MREVSIEtFWSBPTkxZ',
+      `# Demo synthetic placeholder for ${cert.name} (NOT a real private key)`,
+      '-----END PRIVATE KEY-----',
+    ].join('\n')
+    recordAudit({
+      actor,
+      targetType: 'certificate',
+      targetLabel: cert.name,
+      action,
+      result: 'success',
+      detail: `演示模式导出了托管证书「${cert.name}」(${part})，已附带 Cache-Control: no-store 语义并写入审计。`,
+      viaConfirmation: isSecretPart,
+    })
+    if (part === 'privkey') {
+      return makeResponse(
+        200,
+        {
+          filename: `${slug}-privkey.pem`,
+          contentType: 'application/x-pem-file; charset=utf-8',
+          content: demoKeyPem,
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    if (part === 'bundle') {
+      return makeResponse(
+        200,
+        {
+          filename: `${slug}-bundle-demo.pem`,
+          contentType: 'application/x-pem-file; charset=utf-8',
+          content: `${demoCertPem}\n\n${demoKeyPem}\n`,
+        },
+        rawUrl,
+        accept,
+      )
+    }
+    return makeResponse(
+      200,
+      {
+        filename: `${slug}-fullchain.pem`,
+        contentType: 'application/x-pem-file; charset=utf-8',
+        content: demoCertPem,
+      },
+      rawUrl,
+      accept,
+    )
+  }
+
+  const certItemMatch = pathname.match(/^\/api\/v1\/certificates\/([^/]+)$/)
+  if (certItemMatch) {
+    if (!isPluginEnabled('certificates')) return certDisabledResponse()
+    const id = decodeURIComponent(certItemMatch[1]!)
+    const idx = state.managedCertificates.findIndex((c) => c.id === id)
+    if (idx === -1) return makeResponse(404, { error: '托管证书不存在' }, rawUrl, accept)
+
+    if (method === 'GET') {
+      syncDemoCertTargetSummaries()
+      return makeResponse(
+        200,
+        {
+          certificate: state.managedCertificates[idx]!,
+          targets: state.certificateDeployTargets[id] ?? [],
+          runs: state.certificateRuns[id] ?? [],
+        },
+        rawUrl,
+        accept,
+      )
+    }
+
+    if (method === 'PUT') {
+      const prev = state.managedCertificates[idx]!
+      const rawDomains = Array.isArray(body.domains)
+        ? (body.domains as unknown[]).map((d) => String(d || '').trim().toLowerCase().replace(/\.+$/, '')).filter(Boolean)
+        : prev.domains
+      const domains = Array.from(new Set(rawDomains))
+      const acmeAcct = state.acmeAccounts.find((a) => a.id === String(body.acmeAccountId || prev.acmeAccountId))
+      const valMode: CertValidationMode =
+        body.validationMode === 'cname_delegation'
+          ? 'cname_delegation'
+          : body.validationMode === 'direct'
+            ? 'direct'
+            : prev.validationMode
+      const defDnsId =
+        typeof body.defaultDnsAccountId === 'string'
+          ? body.defaultDnsAccountId.trim()
+          : (prev.defaultDnsAccountId ?? '')
+      const defDns = state.dnsAccounts.find((d) => d.id === defDnsId)
+      const rules = Array.isArray(body.validationRules)
+        ? (body.validationRules as CertificateDomainValidationRule[]).map((r) => {
+            const dAcc = state.dnsAccounts.find((d) => d.id === r.dnsAccountId)
+            return {
+              ...r,
+              dnsAccountName: dAcc?.name,
+              dnsProvider: dAcc?.provider,
+              challengeRecordName: challengeFqdnFor(r.domain),
+            }
+          })
+        : prev.validationRules
+      const updated: ManagedCertificateDTO = {
+        ...prev,
+        name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : prev.name,
+        acmeAccountId: acmeAcct?.id ?? prev.acmeAccountId,
+        acmeAccountName: acmeAcct?.name ?? prev.acmeAccountName,
+        acmeCaProvider: acmeAcct?.caProvider ?? prev.acmeCaProvider,
+        domains,
+        keyAlgorithm:
+          body.keyAlgorithm === 'ec256' || body.keyAlgorithm === 'rsa2048' || body.keyAlgorithm === 'rsa4096'
+            ? body.keyAlgorithm
+            : prev.keyAlgorithm,
+        validationMode: valMode,
+        defaultDnsAccountId: defDns?.id,
+        defaultDnsAccountName: defDns?.name,
+        defaultDnsProvider: defDns?.provider,
+        delegationTargetFqdn:
+          valMode === 'cname_delegation' && typeof body.delegationTargetFqdn === 'string'
+            ? body.delegationTargetFqdn.trim() || undefined
+            : undefined,
+        validationRules: rules,
+        autoRenew: typeof body.autoRenew === 'boolean' ? body.autoRenew : prev.autoRenew,
+        renewBeforeDays:
+          typeof body.renewBeforeDays === 'number' ? body.renewBeforeDays : prev.renewBeforeDays,
+        updatedAt: nowIso(),
+      }
+      state.managedCertificates[idx] = updated
+      syncDemoCertRefs()
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'certificate',
+        targetLabel: updated.name,
+        action: 'certificate_update',
+        result: 'success',
+        detail: `演示模式已更新托管证书「${updated.name}」。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(
+        200,
+        { ok: true, certificate: updated, auditLog, message: `已更新托管证书「${updated.name}」` },
+        rawUrl,
+        accept,
+      )
+    }
+
+    if (method === 'DELETE') {
+      const removed = state.managedCertificates[idx]!
+      if (!body.viaConfirmation) {
+        const msg = '执行「删除托管证书」前需要完成二次确认，本次操作已取消。'
+        const auditLog = recordAudit({
+          actor: String(body.actor || DEMO_ACTOR),
+          targetType: 'certificate',
+          targetLabel: removed.name,
+          action: 'certificate_delete',
+          result: 'blocked',
+          detail: msg,
+          viaConfirmation: false,
+        })
+        return makeResponse(400, { ok: false, auditLog, message: msg }, rawUrl, accept)
+      }
+      state.managedCertificates = state.managedCertificates.filter((c) => c.id !== id)
+      delete state.certificateDeployTargets[id]
+      delete state.certificateRuns[id]
+      syncDemoCertRefs()
+      const auditLog = recordAudit({
+        actor: String(body.actor || DEMO_ACTOR),
+        targetType: 'certificate',
+        targetLabel: removed.name,
+        action: 'certificate_delete',
+        result: 'success',
+        detail: `演示模式已删除托管证书「${removed.name}」（仅删除控制面记录，未删除任何目标主机文件）。`,
+        viaConfirmation: true,
+      })
+      return makeResponse(
+        200,
+        { ok: true, certificate: removed, auditLog, message: `已删除托管证书「${removed.name}」` },
+        rawUrl,
+        accept,
+      )
+    }
+  }
+
   if (pathname === '/api/v1/domains/sync' && method === 'POST') {
+    if (!isPluginEnabled('domains')) {
+      return makeResponse(
+        403,
+        { ok: false, error: 'plugin_disabled', pluginId: 'domains', message: '插件「域名资产」当前已停用。' },
+        rawUrl,
+        accept,
+      )
+    }
     const now = nowIso()
     for (const d of state.domains) d.lastSyncedAt = now
     const totalRecs = Object.values(state.dnsRecordsByDomain).reduce((s, r) => s + r.length, 0)
@@ -5529,10 +8413,141 @@ export async function streamDemoClaudeMessage(
     const isWebSshIntent =
       /web\s*ssh|打开终端|打开\s*ssh|终端|terminal|交互式/.test(lower) &&
       !/重启|restart|修复|fix/.test(lower)
+    const isCertIntent =
+      /证书|cert|tls|ssl|续期|漂移|acme/.test(lower) &&
+      !/重启|restart|修复|fix|启动|start|清理/.test(lower)
     const isWriteIntent = /重启|restart|修复|fix|启动|start|清理|写|billing-worker/.test(lower)
     const isTokyoIntent = /tokyo|东京|postgres|主库/.test(lower)
 
-    if (isWebSshIntent) {
+    if (isCertIntent) {
+      if (thinkingEffort !== 'off') {
+        emit({
+          type: 'thinking_delta',
+          data: {
+            delta:
+              '调用只读工具 list_certificates 检查控制面托管证书、到期天数、失败退避与待补发目标（严格不含私钥、ACME 密钥、EAB 或自定义命令）。',
+          },
+        })
+        await sleepAbortable(180, runSignal)
+      }
+
+      const tcId = nextId('tc')
+      const startedAt = nowIso()
+      emit({
+        type: 'tool_start',
+        data: {
+          toolCallId: tcId,
+          toolName: 'list_certificates',
+          category: 'read',
+          executionMode: 'api',
+          summary: '只读查询托管证书与部署目标状态摘要',
+          textOffset: 0,
+        },
+      })
+      await sleepAbortable(200, runSignal)
+
+      const certPluginEnabled = isPluginEnabled('certificates')
+      if (!certPluginEnabled) {
+        const disabledPayload = {
+          pluginEnabled: false,
+          pluginId: 'certificates',
+          message: '自动证书（certificates）插件当前已停用，无法查询托管证书列表。',
+        }
+        const tcDone: ClaudeToolCallRecord = {
+          id: tcId,
+          toolName: 'list_certificates',
+          category: 'read',
+          executionMode: 'api',
+          summary: '自动证书（certificates）插件当前已停用',
+          status: 'success',
+          output: JSON.stringify(disabledPayload),
+          durationMs: 28,
+          textOffset: 0,
+          startedAt,
+          finishedAt: nowIso(),
+        }
+        accToolCalls.push(tcDone)
+        emit({ type: 'tool_done', data: { toolCall: tcDone } })
+        await emitTextStreamed(
+          '当前 **自动证书（`certificates`）插件已停用**，只读工具 `list_certificates` 无法查询托管证书。请先前往「插件与设置」启用后再重试。',
+          emit,
+          runSignal,
+        )
+      } else {
+        const safeCerts = state.managedCertificates.map((c) => {
+          const tgts = (state.certificateDeployTargets[c.id] ?? []).map((t) => ({
+            id: t.id,
+            name: t.name,
+            targetType: t.targetType,
+            hostId: t.hostId,
+            hostName: t.hostName,
+            enabled: t.enabled,
+            status: t.status,
+            needsCatchup:
+              t.enabled &&
+              (t.status === 'blocked_disconnected' || t.status === 'pending_retry' || t.needsSync),
+            pendingCatchup:
+              t.enabled &&
+              (t.status === 'blocked_disconnected' || t.status === 'pending_retry' || t.needsSync),
+            lastDeployedAt: t.lastDeployedAt,
+            lastError: t.lastError,
+          }))
+          return {
+            id: c.id,
+            name: c.name,
+            domains: c.domains,
+            status: c.status,
+            issuer: c.certIssuer,
+            notBefore: c.certNotBefore,
+            notAfter: c.certNotAfter,
+            daysLeft: c.daysLeft,
+            autoRenew: c.autoRenew,
+            renewBeforeDays: c.renewBeforeDays,
+            lastIssuedAt: c.lastIssuedAt,
+            lastError: c.lastError,
+            consecutiveFailures: c.consecutiveFailures,
+            nextRetryAt: c.nextRetryAt,
+            targetSummary: c.targetSummary,
+            targets: tgts,
+          }
+        })
+        const summary = {
+          total: state.managedCertificates.length,
+          issued: state.managedCertificates.filter((c) => c.status === 'issued' || c.status === 'renew_due').length,
+          expiringSoon: state.managedCertificates.filter(
+            (c) => c.status === 'renew_due' || (c.hasCertificate && c.daysLeft !== null && c.daysLeft <= c.renewBeforeDays),
+          ).length,
+          issueFailed: state.managedCertificates.filter((c) => c.status === 'failed').length,
+          pendingCatchup: state.managedCertificates.reduce((acc, c) => acc + c.targetSummary.pendingCatchup, 0),
+          deployFailed: state.managedCertificates.reduce((acc, c) => acc + c.targetSummary.failed, 0),
+        }
+        const tcDone: ClaudeToolCallRecord = {
+          id: tcId,
+          toolName: 'list_certificates',
+          category: 'read',
+          executionMode: 'api',
+          summary: `列出 ${summary.total} 张托管证书（即将到期 ${summary.expiringSoon}，签发失败 ${summary.issueFailed}，待补发 ${summary.pendingCatchup}）`,
+          status: 'success',
+          output: JSON.stringify({ pluginEnabled: true, summary, certificates: safeCerts }),
+          durationMs: 36,
+          textOffset: 0,
+          startedAt,
+          finishedAt: nowIso(),
+        }
+        accToolCalls.push(tcDone)
+        emit({ type: 'tool_done', data: { toolCall: tcDone } })
+
+        await emitTextStreamed(
+          `已通过只读工具 \`list_certificates\` 完成托管证书巡检（不含任何私钥、ACME 密钥或自定义 Shell 命令）：\n\n` +
+            `- **\`*.ops-demo.dev\`**：控制面已续签有效（剩 **88 天**），但存在 **1 个断联待补发目标**（\`tokyo-db-01\`），且 \`media.ops-demo.dev\` 的只读观测仍返回 9 天后到期旧证书，建议排查 \`sg-app-01\` 容器内 Nginx 是否已重载。\n` +
+            `- **\`status.demo-cloud.io\`**：控制面证书剩 **14 天**（待续期）。\n` +
+            `- **\`edge-lab.demo-cloud.io\`**：自动续期连续失败 **2 次**（DNS-01 TXT 传播超时），当前处于指数退避窗口。\n\n` +
+            `> 安全边界：原生 AI 仅支持只读排查证书状态，如需签发、重签或下发请前往「自动证书」页面由管理员手动操作。`,
+          emit,
+          runSignal,
+        )
+      }
+    } else if (isWebSshIntent) {
       if (thinkingEffort !== 'off') {
         emit({
           type: 'thinking_delta',

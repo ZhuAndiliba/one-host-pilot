@@ -2,6 +2,7 @@ package ohpd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -96,9 +97,14 @@ type MemStore struct {
 	projects       map[string]protocol.Project
 	services       map[string]protocol.BusinessService
 	instances      map[string]protocol.DeploymentInstance
-	domains        map[string]protocol.RegisteredDomain
-	dnsAccounts    map[string]*DNSProviderAccountRecord
-	dnsRecords     map[string][]protocol.DNSRecord
+	domains         map[string]protocol.RegisteredDomain
+	dnsAccounts     map[string]*DNSProviderAccountRecord
+	dnsCertRefs     map[string][]protocol.DNSAccountCertificateRef // keyed by accountID
+	acmeAccounts    map[string]*ACMEAccountRecord
+	managedCerts      map[string]*ManagedCertificateRecord
+	certDeployTargets map[string]*CertificateDeployTargetRecord
+	certRuns          map[string][]*CertificateRunRecord
+	dnsRecords      map[string][]protocol.DNSRecord
 	endpoints      map[string]protocol.HostnameEndpoint
 	claudeConfig   *ClaudeConfigRecord
 	claudePolicies map[string]*ClaudeHostPolicyRecord
@@ -132,6 +138,11 @@ func NewMemStore() *MemStore {
 		instances:       make(map[string]protocol.DeploymentInstance),
 		domains:         make(map[string]protocol.RegisteredDomain),
 		dnsAccounts:     make(map[string]*DNSProviderAccountRecord),
+		dnsCertRefs:     make(map[string][]protocol.DNSAccountCertificateRef),
+		acmeAccounts:    make(map[string]*ACMEAccountRecord),
+		managedCerts:      make(map[string]*ManagedCertificateRecord),
+		certDeployTargets: make(map[string]*CertificateDeployTargetRecord),
+		certRuns:          make(map[string][]*CertificateRunRecord),
 		dnsRecords:      make(map[string][]protocol.DNSRecord),
 		endpoints:       make(map[string]protocol.HostnameEndpoint),
 		claudeConfig:    &defClaude,
@@ -296,6 +307,7 @@ func (m *MemStore) IngestProbeReport(_ context.Context, params IngestReportParam
 		return IngestReportResult{}, ErrNotFound
 	}
 
+	prevStatus := h.ProbeStatus
 	now := params.ReceivedAt.UTC()
 	newLastChanged, isRepeated, status := ComputeFreshnessTransition(
 		h.LastSampleChangedAt,
@@ -450,6 +462,7 @@ func (m *MemStore) IngestProbeReport(_ context.Context, params IngestReportParam
 
 	return IngestReportResult{
 		ProbeStatus:         status,
+		PreviousProbeStatus: prevStatus,
 		IsRepeatedSample:    isRepeated,
 		LastSampleAt:        now,
 		LastSampleChangedAt: newLastChanged,
@@ -1850,6 +1863,9 @@ func (m *MemStore) DeleteDNSProviderAccount(_ context.Context, id string, _ time
 	if !exists {
 		return ErrNotFound
 	}
+	if len(m.dnsCertRefs[id]) > 0 {
+		return ErrResourceInUse
+	}
 	for domID, d := range m.domains {
 		if d.ProviderAccountID == id {
 			// Clear records for this provider on detached domains.
@@ -1883,6 +1899,681 @@ func (m *MemStore) BackfillLegacyDomainAccount(_ context.Context, provider, acco
 		}
 	}
 	return nil
+}
+
+func (m *MemStore) ListDNSAccountCertificateRefs(_ context.Context, accountID string) ([]protocol.DNSAccountCertificateRef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src := m.dnsCertRefs[accountID]
+	out := make([]protocol.DNSAccountCertificateRef, len(src))
+	copy(out, src)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CertificateID != out[j].CertificateID {
+			return out[i].CertificateID < out[j].CertificateID
+		}
+		return out[i].Usage < out[j].Usage
+	})
+	return out, nil
+}
+
+func (m *MemStore) CountDNSAccountCertificateRefs(_ context.Context) (map[string]int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counts := make(map[string]int, len(m.dnsCertRefs))
+	for accID, refs := range m.dnsCertRefs {
+		seen := make(map[string]struct{}, len(refs))
+		for _, ref := range refs {
+			seen[ref.CertificateID] = struct{}{}
+		}
+		if len(seen) > 0 {
+			counts[accID] = len(seen)
+		}
+	}
+	return counts, nil
+}
+
+func (m *MemStore) ReplaceCertificateDNSAccountRefs(_ context.Context, certificateID, certificateName string, refs []DNSAccountRefBinding, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	certID := strings.TrimSpace(certificateID)
+	if certID == "" {
+		return fmt.Errorf("certificate id is required")
+	}
+	// Pre-validate all referenced DNS accounts BEFORE mutating state (atomic rollback parity with PGStore).
+	type key struct {
+		accID string
+		usage string
+	}
+	seen := make(map[key]struct{}, len(refs))
+	cleanBindings := make([]key, 0, len(refs))
+	for _, b := range refs {
+		accID := strings.TrimSpace(b.AccountID)
+		if accID == "" {
+			continue
+		}
+		if _, ok := m.dnsAccounts[accID]; !ok {
+			return fmt.Errorf("dns provider account %s: %w", accID, ErrNotFound)
+		}
+		usage := strings.TrimSpace(b.Usage)
+		if usage == "" {
+			usage = "default"
+		}
+		k := key{accID: accID, usage: usage}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		cleanBindings = append(cleanBindings, k)
+	}
+	// Remove previous refs for this certificate across all accounts.
+	for accID, list := range m.dnsCertRefs {
+		kept := list[:0]
+		for _, item := range list {
+			if item.CertificateID != certID {
+				kept = append(kept, item)
+			}
+		}
+		if len(kept) == 0 {
+			delete(m.dnsCertRefs, accID)
+		} else {
+			m.dnsCertRefs[accID] = kept
+		}
+	}
+	cleanName := strings.TrimSpace(certificateName)
+	for _, k := range cleanBindings {
+		m.dnsCertRefs[k.accID] = append(m.dnsCertRefs[k.accID], protocol.DNSAccountCertificateRef{
+			CertificateID:   certID,
+			CertificateName: cleanName,
+			Usage:           k.usage,
+		})
+	}
+	return nil
+}
+
+// ============================================================================
+// ACME Accounts (MemStore)
+// ============================================================================
+
+func cloneACMEAccount(rec *ACMEAccountRecord) *ACMEAccountRecord {
+	if rec == nil {
+		return nil
+	}
+	cp := *rec
+	return &cp
+}
+
+func (m *MemStore) ListACMEAccounts(_ context.Context) ([]ACMEAccountRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ACMEAccountRecord, 0, len(m.acmeAccounts))
+	for _, rec := range m.acmeAccounts {
+		out = append(out, *cloneACMEAccount(rec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDefault != out[j].IsDefault {
+			return out[i].IsDefault
+		}
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (m *MemStore) GetACMEAccount(_ context.Context, id string) (*ACMEAccountRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.acmeAccounts[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneACMEAccount(rec), nil
+}
+
+func (m *MemStore) UpsertACMEAccount(_ context.Context, rec ACMEAccountRecord, now time.Time) (*ACMEAccountRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ts := now.UTC()
+	if rec.IsDefault {
+		for _, other := range m.acmeAccounts {
+			if other.ID != rec.ID && other.IsDefault {
+				other.IsDefault = false
+				other.UpdatedAt = ts
+			}
+		}
+	}
+	existing, exists := m.acmeAccounts[rec.ID]
+	createdAt := ts
+	if exists && !existing.CreatedAt.IsZero() {
+		createdAt = existing.CreatedAt
+	} else if !rec.CreatedAt.IsZero() {
+		createdAt = rec.CreatedAt.UTC()
+	}
+	cp := rec
+	if exists {
+		cp.CAProvider = existing.CAProvider
+	}
+	cp.CreatedAt = createdAt
+	cp.UpdatedAt = ts
+	if strings.TrimSpace(cp.Status) == "" {
+		cp.Status = protocol.ACMEAccountStatusReady
+	}
+	m.acmeAccounts[cp.ID] = &cp
+	return cloneACMEAccount(&cp), nil
+}
+
+func (m *MemStore) UpdateACMEAccountRegistration(_ context.Context, id, accountURI, status, lastError string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.acmeAccounts[id]
+	if !ok {
+		return ErrNotFound
+	}
+	rec.AccountURI = strings.TrimSpace(accountURI)
+	if st := strings.TrimSpace(status); st != "" {
+		rec.Status = st
+	}
+	rec.LastError = strings.TrimSpace(lastError)
+	rec.UpdatedAt = now.UTC()
+	return nil
+}
+
+func (m *MemStore) DeleteACMEAccount(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.acmeAccounts[id]; !ok {
+		return ErrNotFound
+	}
+	for _, cert := range m.managedCerts {
+		if cert.ACMEAccountID == id {
+			return ErrResourceInUse
+		}
+	}
+	delete(m.acmeAccounts, id)
+	return nil
+}
+
+func (m *MemStore) CountACMEAccountCertificates(_ context.Context) (map[string]int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counts := make(map[string]int)
+	for _, cert := range m.managedCerts {
+		if cert.ACMEAccountID != "" {
+			counts[cert.ACMEAccountID]++
+		}
+	}
+	return counts, nil
+}
+
+func (m *MemStore) ListACMEAccountCertificateRefs(_ context.Context, acmeAccountID string) ([]protocol.DNSAccountCertificateRef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []protocol.DNSAccountCertificateRef{}
+	for _, cert := range m.managedCerts {
+		if cert.ACMEAccountID == acmeAccountID {
+			out = append(out, protocol.DNSAccountCertificateRef{
+				CertificateID:   cert.ID,
+				CertificateName: cert.Name,
+				Usage:           "acme_account",
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CertificateID < out[j].CertificateID })
+	return out, nil
+}
+
+// ============================================================================
+// Managed Certificates & Execution Runs (MemStore)
+// ============================================================================
+
+func cloneManagedCertificate(rec *ManagedCertificateRecord) *ManagedCertificateRecord {
+	if rec == nil {
+		return nil
+	}
+	cp := *rec
+	if rec.Domains != nil {
+		cp.Domains = append([]string{}, rec.Domains...)
+	} else {
+		cp.Domains = []string{}
+	}
+	if rec.ValidationRules != nil {
+		cp.ValidationRules = append([]protocol.CertificateDomainValidationRule{}, rec.ValidationRules...)
+	} else {
+		cp.ValidationRules = []protocol.CertificateDomainValidationRule{}
+	}
+	if rec.CertSANs != nil {
+		cp.CertSANs = append([]string{}, rec.CertSANs...)
+	} else {
+		cp.CertSANs = []string{}
+	}
+	if rec.CertNotBefore != nil {
+		t := *rec.CertNotBefore
+		cp.CertNotBefore = &t
+	}
+	if rec.CertNotAfter != nil {
+		t := *rec.CertNotAfter
+		cp.CertNotAfter = &t
+	}
+	if rec.LastIssuedAt != nil {
+		t := *rec.LastIssuedAt
+		cp.LastIssuedAt = &t
+	}
+	if rec.NextRetryAt != nil {
+		t := *rec.NextRetryAt
+		cp.NextRetryAt = &t
+	}
+	return &cp
+}
+
+func cloneCertificateRun(rec *CertificateRunRecord) *CertificateRunRecord {
+	if rec == nil {
+		return nil
+	}
+	cp := *rec
+	if rec.FinishedAt != nil {
+		t := *rec.FinishedAt
+		cp.FinishedAt = &t
+	}
+	return &cp
+}
+
+func (m *MemStore) replaceCertDNSRefsLocked(certID, certName string, refs []DNSAccountRefBinding) error {
+	// Validate all referenced DNS accounts exist before mutating.
+	for _, b := range refs {
+		accID := strings.TrimSpace(b.AccountID)
+		if accID == "" {
+			continue
+		}
+		if _, ok := m.dnsAccounts[accID]; !ok {
+			return fmt.Errorf("dns provider account %s: %w", accID, ErrNotFound)
+		}
+	}
+	for accID, list := range m.dnsCertRefs {
+		kept := list[:0]
+		for _, item := range list {
+			if item.CertificateID != certID {
+				kept = append(kept, item)
+			}
+		}
+		if len(kept) == 0 {
+			delete(m.dnsCertRefs, accID)
+		} else {
+			m.dnsCertRefs[accID] = kept
+		}
+	}
+	type refKey struct {
+		accID string
+		usage string
+	}
+	seen := make(map[refKey]struct{}, len(refs))
+	for _, b := range refs {
+		accID := strings.TrimSpace(b.AccountID)
+		if accID == "" {
+			continue
+		}
+		usage := strings.TrimSpace(b.Usage)
+		if usage == "" {
+			usage = "default"
+		}
+		k := refKey{accID: accID, usage: usage}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		m.dnsCertRefs[accID] = append(m.dnsCertRefs[accID], protocol.DNSAccountCertificateRef{
+			CertificateID:   certID,
+			CertificateName: strings.TrimSpace(certName),
+			Usage:           usage,
+		})
+	}
+	return nil
+}
+
+func (m *MemStore) ListManagedCertificates(_ context.Context) ([]ManagedCertificateRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]ManagedCertificateRecord, 0, len(m.managedCerts))
+	for _, rec := range m.managedCerts {
+		out = append(out, *cloneManagedCertificate(rec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (m *MemStore) GetManagedCertificate(_ context.Context, id string) (*ManagedCertificateRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.managedCerts[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cloneManagedCertificate(rec), nil
+}
+
+func (m *MemStore) UpsertManagedCertificate(_ context.Context, rec ManagedCertificateRecord, dnsRefs []DNSAccountRefBinding, now time.Time) (*ManagedCertificateRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.acmeAccounts[strings.TrimSpace(rec.ACMEAccountID)]; !ok {
+		return nil, fmt.Errorf("acme account %s: %w", rec.ACMEAccountID, ErrNotFound)
+	}
+	if err := m.replaceCertDNSRefsLocked(rec.ID, rec.Name, dnsRefs); err != nil {
+		return nil, err
+	}
+	ts := now.UTC()
+	existing, exists := m.managedCerts[rec.ID]
+	var cp *ManagedCertificateRecord
+	if exists {
+		// Config upsert ONLY mutates configuration fields and NEVER overwrites issuance-owned columns.
+		cp = cloneManagedCertificate(existing)
+		cp.Name = rec.Name
+		cp.ACMEAccountID = rec.ACMEAccountID
+		if rec.Domains != nil {
+			cp.Domains = append([]string{}, rec.Domains...)
+		} else {
+			cp.Domains = []string{}
+		}
+		cp.RegisteredDomainID = rec.RegisteredDomainID
+		cp.HostnameEndpointID = rec.HostnameEndpointID
+		cp.KeyAlgorithm = rec.KeyAlgorithm
+		cp.ValidationMode = rec.ValidationMode
+		cp.DefaultDNSAccountID = rec.DefaultDNSAccountID
+		cp.DelegationTargetFQDN = rec.DelegationTargetFQDN
+		if rec.ValidationRules != nil {
+			cp.ValidationRules = append([]protocol.CertificateDomainValidationRule{}, rec.ValidationRules...)
+		} else {
+			cp.ValidationRules = []protocol.CertificateDomainValidationRule{}
+		}
+		cp.AutoRenew = rec.AutoRenew
+		cp.RenewBeforeDays = rec.RenewBeforeDays
+		cp.UpdatedAt = ts
+	} else {
+		cp = cloneManagedCertificate(&rec)
+		if cp.CreatedAt.IsZero() {
+			cp.CreatedAt = ts
+		}
+		cp.UpdatedAt = ts
+	}
+	m.managedCerts[cp.ID] = cp
+	return cloneManagedCertificate(cp), nil
+}
+
+func (m *MemStore) UpdateManagedCertificateIssuanceState(_ context.Context, rec ManagedCertificateRecord, now time.Time) (*ManagedCertificateRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.managedCerts[rec.ID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := cloneManagedCertificate(existing)
+	cp.Status = rec.Status
+	cp.CertSerial = rec.CertSerial
+	cp.CertFingerprint = rec.CertFingerprint
+	cp.CertIssuer = rec.CertIssuer
+	cp.CertNotBefore = rec.CertNotBefore
+	cp.CertNotAfter = rec.CertNotAfter
+	if rec.CertSANs != nil {
+		cp.CertSANs = append([]string{}, rec.CertSANs...)
+	} else {
+		cp.CertSANs = []string{}
+	}
+	cp.FullchainPEMEnc = rec.FullchainPEMEnc
+	cp.PrivkeyPEMEnc = rec.PrivkeyPEMEnc
+	cp.LastIssuedAt = rec.LastIssuedAt
+	cp.LastError = rec.LastError
+	cp.ConsecutiveFailures = rec.ConsecutiveFailures
+	cp.NextRetryAt = rec.NextRetryAt
+	cp.UpdatedAt = now.UTC()
+	m.managedCerts[cp.ID] = cloneManagedCertificate(cp)
+	return cloneManagedCertificate(cp), nil
+}
+
+func (m *MemStore) DeleteManagedCertificate(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.managedCerts[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.managedCerts, id)
+	delete(m.certRuns, id)
+	for tid, tRec := range m.certDeployTargets {
+		if tRec.ManagedCertificateID == id {
+			delete(m.certDeployTargets, tid)
+		}
+	}
+	_ = m.replaceCertDNSRefsLocked(id, "", nil)
+	return nil
+}
+
+func cloneCertDeployTarget(rec *CertificateDeployTargetRecord) *CertificateDeployTargetRecord {
+	if rec == nil {
+		return nil
+	}
+	cp := *rec
+	if len(rec.ConfigJSON) == 0 {
+		cp.ConfigJSON = json.RawMessage(`{}`)
+	} else {
+		cp.ConfigJSON = append(json.RawMessage(nil), rec.ConfigJSON...)
+	}
+	if rec.LastDeployedAt != nil {
+		t := *rec.LastDeployedAt
+		cp.LastDeployedAt = &t
+	}
+	return &cp
+}
+
+func sortCertDeployTargets(list []CertificateDeployTargetRecord) {
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].CreatedAt.Before(list[j].CreatedAt)
+		}
+		return list[i].ID < list[j].ID
+	})
+}
+
+func (m *MemStore) ListCertificateDeployTargets(_ context.Context, certificateID string) ([]CertificateDeployTargetRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	certID := strings.TrimSpace(certificateID)
+	out := make([]CertificateDeployTargetRecord, 0)
+	for _, rec := range m.certDeployTargets {
+		if rec.ManagedCertificateID == certID {
+			out = append(out, *cloneCertDeployTarget(rec))
+		}
+	}
+	sortCertDeployTargets(out)
+	return out, nil
+}
+
+func (m *MemStore) ListAllCertificateDeployTargets(_ context.Context) ([]CertificateDeployTargetRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]CertificateDeployTargetRecord, 0, len(m.certDeployTargets))
+	for _, rec := range m.certDeployTargets {
+		out = append(out, *cloneCertDeployTarget(rec))
+	}
+	sortCertDeployTargets(out)
+	return out, nil
+}
+
+func (m *MemStore) ListCertificateDeployTargetsByHost(_ context.Context, hostID string) ([]CertificateDeployTargetRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	hID := strings.TrimSpace(hostID)
+	out := make([]CertificateDeployTargetRecord, 0)
+	for _, rec := range m.certDeployTargets {
+		if rec.HostID == hID {
+			out = append(out, *cloneCertDeployTarget(rec))
+		}
+	}
+	sortCertDeployTargets(out)
+	return out, nil
+}
+
+func (m *MemStore) GetCertificateDeployTarget(_ context.Context, certificateID, targetID string) (*CertificateDeployTargetRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.certDeployTargets[strings.TrimSpace(targetID)]
+	if !ok || rec.ManagedCertificateID != strings.TrimSpace(certificateID) {
+		return nil, ErrNotFound
+	}
+	return cloneCertDeployTarget(rec), nil
+}
+
+func (m *MemStore) UpsertCertificateDeployTarget(_ context.Context, rec CertificateDeployTargetRecord, now time.Time) (*CertificateDeployTargetRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	certID := strings.TrimSpace(rec.ManagedCertificateID)
+	if _, ok := m.managedCerts[certID]; !ok {
+		return nil, ErrNotFound
+	}
+	ts := now.UTC()
+	targetID := strings.TrimSpace(rec.ID)
+	existing, exists := m.certDeployTargets[targetID]
+	var cp *CertificateDeployTargetRecord
+	if exists {
+		cp = cloneCertDeployTarget(existing)
+		cp.Name = strings.TrimSpace(rec.Name)
+		cp.Enabled = rec.Enabled
+		cp.TargetType = strings.TrimSpace(rec.TargetType)
+		cp.HostID = strings.TrimSpace(rec.HostID)
+		if len(rec.ConfigJSON) == 0 {
+			cp.ConfigJSON = json.RawMessage(`{}`)
+		} else {
+			cp.ConfigJSON = append(json.RawMessage(nil), rec.ConfigJSON...)
+		}
+		cp.UpdatedAt = ts
+	} else {
+		cp = cloneCertDeployTarget(&rec)
+		cp.ID = targetID
+		cp.ManagedCertificateID = certID
+		cp.Name = strings.TrimSpace(rec.Name)
+		cp.TargetType = strings.TrimSpace(rec.TargetType)
+		cp.HostID = strings.TrimSpace(rec.HostID)
+		if strings.TrimSpace(cp.Status) == "" {
+			cp.Status = protocol.CertDeployTargetStatusIdle
+		}
+		if cp.CreatedAt.IsZero() {
+			cp.CreatedAt = ts
+		}
+		cp.UpdatedAt = ts
+	}
+	m.certDeployTargets[targetID] = cp
+	return cloneCertDeployTarget(cp), nil
+}
+
+func (m *MemStore) UpdateCertificateDeployTargetState(
+	_ context.Context,
+	targetID, status, lastDeployedFingerprint, lastError string,
+	lastDeployedAt *time.Time,
+	now time.Time,
+) (*CertificateDeployTargetRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.certDeployTargets[strings.TrimSpace(targetID)]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := cloneCertDeployTarget(existing)
+	cp.Status = strings.TrimSpace(status)
+	cp.LastDeployedFingerprint = strings.TrimSpace(lastDeployedFingerprint)
+	cp.LastError = strings.TrimSpace(lastError)
+	if lastDeployedAt != nil {
+		t := lastDeployedAt.UTC()
+		cp.LastDeployedAt = &t
+	} else {
+		cp.LastDeployedAt = nil
+	}
+	cp.UpdatedAt = now.UTC()
+	m.certDeployTargets[cp.ID] = cp
+	return cloneCertDeployTarget(cp), nil
+}
+
+func (m *MemStore) DeleteCertificateDeployTarget(_ context.Context, certificateID, targetID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tid := strings.TrimSpace(targetID)
+	rec, ok := m.certDeployTargets[tid]
+	if !ok || rec.ManagedCertificateID != strings.TrimSpace(certificateID) {
+		return ErrNotFound
+	}
+	delete(m.certDeployTargets, tid)
+	return nil
+}
+
+func (m *MemStore) CreateCertificateRun(_ context.Context, run CertificateRunRecord) (*CertificateRunRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.managedCerts[run.CertificateID]; !ok {
+		return nil, ErrNotFound
+	}
+	cp := cloneCertificateRun(&run)
+	m.certRuns[run.CertificateID] = append(m.certRuns[run.CertificateID], cp)
+	return cloneCertificateRun(cp), nil
+}
+
+func (m *MemStore) UpdateCertificateRun(_ context.Context, run CertificateRunRecord) (*CertificateRunRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	applyMutable := func(dst *CertificateRunRecord) *CertificateRunRecord {
+		dst.Status = strings.TrimSpace(run.Status)
+		dst.Summary = strings.TrimSpace(run.Summary)
+		dst.Output = run.Output
+		dst.ErrorMessage = strings.TrimSpace(run.ErrorMessage)
+		dst.CertFingerprint = strings.TrimSpace(run.CertFingerprint)
+		if run.FinishedAt != nil {
+			ft := run.FinishedAt.UTC()
+			dst.FinishedAt = &ft
+		} else {
+			dst.FinishedAt = nil
+		}
+		return cloneCertificateRun(dst)
+	}
+	if certID := strings.TrimSpace(run.CertificateID); certID != "" {
+		list := m.certRuns[certID]
+		for i := range list {
+			if list[i].ID == run.ID {
+				return applyMutable(list[i]), nil
+			}
+		}
+		return nil, ErrNotFound
+	}
+	for _, list := range m.certRuns {
+		for i := range list {
+			if list[i].ID == run.ID {
+				return applyMutable(list[i]), nil
+			}
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) ListCertificateRuns(_ context.Context, certificateID string, limit int) ([]CertificateRunRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	src := m.certRuns[certificateID]
+	out := make([]CertificateRunRecord, 0, len(src))
+	for _, r := range src {
+		out = append(out, *cloneCertificateRun(r))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].StartedAt.Equal(out[j].StartedAt) {
+			return out[i].StartedAt.After(out[j].StartedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 // ============================================================================
@@ -2264,6 +2955,49 @@ func (m *MemStore) ReconcileOrphanedClaudeRuns(_ context.Context, now time.Time)
 		}
 	}
 	return msgsFixed, apprsExpired, nil
+}
+
+func (m *MemStore) ReconcileOrphanedCertificateRuns(_ context.Context, now time.Time) (int, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ts := now.UTC()
+	certsFixed := 0
+	for id, rec := range m.managedCerts {
+		if rec != nil && rec.Status == protocol.ManagedCertStatusIssuing {
+			rec.Status = protocol.ManagedCertStatusFailed
+			if strings.TrimSpace(rec.LastError) == "" {
+				rec.LastError = "控制面重启，证书签发任务已中断"
+			}
+			if rec.ConsecutiveFailures < 1 {
+				rec.ConsecutiveFailures = 1
+			}
+			rec.UpdatedAt = ts
+			m.managedCerts[id] = rec
+			certsFixed++
+		}
+	}
+	runsFixed := 0
+	for certID, list := range m.certRuns {
+		changed := false
+		for i := range list {
+			if list[i].Status == protocol.CertRunStatusRunning {
+				list[i].Status = protocol.CertRunStatusFailed
+				if strings.TrimSpace(list[i].ErrorMessage) == "" {
+					list[i].ErrorMessage = "控制面重启，证书执行任务已中断"
+				}
+				if list[i].FinishedAt == nil {
+					ft := ts
+					list[i].FinishedAt = &ft
+				}
+				runsFixed++
+				changed = true
+			}
+		}
+		if changed {
+			m.certRuns[certID] = list
+		}
+	}
+	return certsFixed, runsFixed, nil
 }
 
 func (m *MemStore) GetSystemOnboarding(_ context.Context) (*SystemOnboardingRecord, error) {

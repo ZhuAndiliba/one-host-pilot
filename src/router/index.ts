@@ -47,6 +47,16 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/certificates',
+    name: 'certificates',
+    component: () => import('@/views/CertificatesView.vue'),
+    meta: {
+      title: '自动证书',
+      navKey: 'certificates',
+      pluginId: 'certificates',
+    },
+  },
+  {
     path: '/onboarding',
     name: 'onboarding',
     component: () => import('@/views/OnboardingView.vue'),

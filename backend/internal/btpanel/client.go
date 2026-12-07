@@ -231,6 +231,11 @@ func (c *Client) SetClock(fn func() time.Time) {
 }
 
 func (c *Client) postForm(ctx context.Context, pathAndQuery string, extra url.Values) ([]byte, error) {
+	body, _, err := c.postFormSigned(ctx, pathAndQuery, extra)
+	return body, err
+}
+
+func (c *Client) postFormSigned(ctx context.Context, pathAndQuery string, extra url.Values) ([]byte, string, error) {
 	reqTime, reqToken := SignRequest(c.apiKey, c.now().Unix())
 	form := url.Values{}
 	for k, vals := range extra {
@@ -244,13 +249,13 @@ func (c *Client) postForm(ctx context.Context, pathAndQuery string, extra url.Va
 	endpoint := c.baseURL + pathAndQuery
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, fmt.Errorf("build baota request: %w", err)
+		return nil, reqToken, fmt.Errorf("build baota request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request baota api %s: %w", pathAndQuery, err)
+		return nil, reqToken, fmt.Errorf("request baota api %s: %w", pathAndQuery, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -259,15 +264,15 @@ func (c *Client) postForm(ctx context.Context, pathAndQuery string, extra url.Va
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes))
 	if err != nil {
-		return nil, fmt.Errorf("read baota response: %w", err)
+		return nil, reqToken, fmt.Errorf("read baota response: %w", err)
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return body, fmt.Errorf("%w: %s", errHTTPNotFound, pathAndQuery)
+		return body, reqToken, fmt.Errorf("%w: %s", errHTTPNotFound, pathAndQuery)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return body, fmt.Errorf("%w: http %d: %s", ErrPanelAPI, resp.StatusCode, trimSnippet(string(body), 240))
+		return body, reqToken, fmt.Errorf("%w: http %d: %s", ErrPanelAPI, resp.StatusCode, trimSnippet(string(body), 240))
 	}
-	return body, nil
+	return body, reqToken, nil
 }
 
 // checkBaotaError inspects standard Baota JSON error payloads like {"status":false,"msg":"..."}.
@@ -504,6 +509,9 @@ func (c *Client) ListSites(ctx context.Context) ([]protocol.BtSite, error) {
 		return nil, legacyErr
 	}
 	dockerSites, dockerErr := c.listDockerSites(ctx)
+	if dockerErr != nil && (isFatalBaotaError(dockerErr) || ctx.Err() != nil) {
+		return nil, dockerErr
+	}
 
 	if legacyErr != nil && dockerErr != nil {
 		return nil, legacyErr

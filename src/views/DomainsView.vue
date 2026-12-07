@@ -14,12 +14,19 @@ import {
   Search,
   Server,
   Settings2,
+  ShieldCheck,
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, type InkCardStatus } from '@/components/looseleaf'
 import { Badge, Button, Input, Select, Sheet, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui'
 import EndpointDetailPanel from '@/components/domains/EndpointDetailPanel.vue'
 import RegisteredDomainDetailPanel from '@/components/domains/RegisteredDomainDetailPanel.vue'
 import PluginSettingsSheet from '@/components/plugins/PluginSettingsSheet.vue'
+import {
+  evaluateCertificateObservationDrift,
+  matchCertificatesForEndpoint,
+  matchCertificatesForRegisteredDomain,
+  type CertificateObservationDrift,
+} from '@/components/certificates/certificateObservation'
 import {
   cleanRegistrarDisplay,
   formatObservedTime,
@@ -36,16 +43,19 @@ import {
   isEndpointAttention,
   type EndpointAlertReason,
 } from '@/components/domains/domainFormat'
+import { getCertStatusMeta, useCertificatesStore } from '@/stores/certificates'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
-import type { HostnameEndpoint, RegisteredDomain } from '@/types/domain'
+import type { HostnameEndpoint, ManagedCertificateDTO, RegisteredDomain } from '@/types/domain'
 
 const route = useRoute()
 const router = useRouter()
 const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
+const certStore = useCertificatesStore()
 
 const isDomainsEnabled = computed(() => pluginStore.isEnabled('domains'))
+const isCertificatesEnabled = computed(() => pluginStore.isEnabled('certificates'))
 const hasPendingConfirm = computed(() => opsStore.pendingAction.value !== null)
 
 type DomainsTab = 'domains' | 'endpoints'
@@ -84,12 +94,79 @@ const syncNeedsConfigHint = ref<string | null>(null)
 const allDomains = computed(() => opsStore.registeredDomains.value)
 const allEndpoints = computed(() => opsStore.hostnameEndpoints.value)
 const dnsAccounts = computed(() => opsStore.dnsAccounts.value)
+const allManagedCerts = computed(() => certStore.managedCertificates.value)
 
 onMounted(() => {
   if (isDomainsEnabled.value) {
     void opsStore.refreshDnsAccounts()
   }
+  if (isCertificatesEnabled.value && certStore.managedCertificates.value.length === 0) {
+    void certStore.refreshCertificates()
+  }
 })
+
+watch(isCertificatesEnabled, (enabled) => {
+  if (enabled && certStore.managedCertificates.value.length === 0) {
+    void certStore.refreshCertificates()
+  }
+})
+
+interface DomainCertSummary {
+  certCount: number
+  primaryCert: ManagedCertificateDTO | null
+  driftCount: number
+  hasSevereDrift: boolean
+}
+
+const domainCertSummaryMap = computed<Record<string, DomainCertSummary>>(() => {
+  if (!isCertificatesEnabled.value) return {}
+  const map: Record<string, DomainCertSummary> = {}
+  const certs = allManagedCerts.value
+  for (const dom of allDomains.value) {
+    const matched = matchCertificatesForRegisteredDomain(certs, dom)
+    const eps = opsStore.getEndpointsByDomain(dom.id)
+    let driftCount = 0
+    let hasSevereDrift = false
+    for (const ep of eps) {
+      const epCert = matchCertificatesForEndpoint(certs, ep)[0]
+      if (!epCert) continue
+      const drift = evaluateCertificateObservationDrift(epCert, {
+        daysLeft: ep.tlsDaysLeft,
+        tlsStatus: ep.tlsStatus,
+        expectedHostname: ep.fqdn,
+      })
+      if (drift.drifted) {
+        driftCount += 1
+        if (drift.severity === 'danger') hasSevereDrift = true
+      }
+    }
+    map[dom.id] = {
+      certCount: matched.length,
+      primaryCert: matched[0] ?? null,
+      driftCount,
+      hasSevereDrift,
+    }
+  }
+  return map
+})
+
+function requestManagedCertForDomain(dom: RegisteredDomain) {
+  const query: Record<string, string> = {
+    action: 'create',
+    domain: dom.domain,
+    registeredDomainId: dom.id,
+    wildcard: '1',
+    source: 'domains',
+  }
+  if (dom.providerAccountId) {
+    query.dnsAccountId = dom.providerAccountId
+  }
+  void router.push({ path: '/certificates', query })
+}
+
+function goToManagedCertificate(certId: string) {
+  void router.push({ path: '/certificates', query: { cert: certId } })
+}
 
 // 我的域名筛选
 const domOwnershipFilter = ref<DomOwnershipFilter>('all')
@@ -237,12 +314,25 @@ interface EndpointCardView {
   observedLabel: string
   compactProbe: string
   hostName: string
+  managedCert: ManagedCertificateDTO | null
+  certDrift: CertificateObservationDrift | null
 }
 
 const filteredEndpointCards = computed<EndpointCardView[]>(() =>
   filteredEndpoints.value.map((ep) => {
     const health = getEndpointHealthMeta(ep.endpointHealth)
     const reason = getEndpointAlertReason(ep)
+    const managedCert = isCertificatesEnabled.value
+      ? (matchCertificatesForEndpoint(allManagedCerts.value, ep)[0] ?? null)
+      : null
+    const certDrift = managedCert
+      ? evaluateCertificateObservationDrift(managedCert, {
+          daysLeft: ep.tlsDaysLeft,
+          tlsStatus: ep.tlsStatus,
+          expectedHostname: ep.fqdn,
+        })
+      : null
+
     const cardStatus: InkCardStatus =
       ep.endpointHealth === 'error'
         ? 'danger'
@@ -252,7 +342,11 @@ const filteredEndpointCards = computed<EndpointCardView[]>(() =>
             ? reason.tone === 'danger'
               ? 'danger'
               : 'degraded'
-            : health.cardStatus
+            : certDrift?.drifted
+              ? certDrift.severity === 'danger'
+                ? 'danger'
+                : 'degraded'
+              : health.cardStatus
 
     const observedLabel = ep.observedAt?.trim() ? formatObservedTime(ep.observedAt) : '尚未探测'
     const probeParts: string[] = []
@@ -276,6 +370,8 @@ const filteredEndpointCards = computed<EndpointCardView[]>(() =>
       observedLabel,
       compactProbe: probeParts.join(' · '),
       hostName,
+      managedCert,
+      certDrift,
     }
   }),
 )
@@ -794,8 +890,8 @@ function formatNsCompact(nameservers: string[]): string {
                     </template>
                   </div>
 
-                  <!-- 真实 NS 摘要 -->
-                  <div class="min-h-0 flex-1">
+                  <!-- 真实 NS 摘要 & 托管证书联动状态 -->
+                  <div class="min-h-0 flex-1 space-y-1.5">
                     <div
                       v-if="dom.nameservers.length > 0"
                       class="font-mono-num flex items-center gap-1.5 truncate rounded border border-border/60 bg-muted/25 px-2 py-1 text-[11px] text-ink-2"
@@ -803,6 +899,69 @@ function formatNsCompact(nameservers: string[]): string {
                     >
                       <Server class="h-3 w-3 shrink-0 text-ink-faint" />
                       <span class="truncate">{{ formatNsCompact(dom.nameservers) }}</span>
+                    </div>
+
+                    <div
+                      v-if="isCertificatesEnabled"
+                      class="flex flex-wrap items-center justify-between gap-1.5 rounded border border-border/60 bg-muted/15 px-2 py-1 text-[10.5px]"
+                    >
+                      <template v-if="domainCertSummaryMap[dom.id]?.primaryCert">
+                        <div class="flex min-w-0 flex-wrap items-center gap-1">
+                          <ShieldCheck class="h-3 w-3 shrink-0 text-ink-muted" />
+                          <button
+                            type="button"
+                            class="min-w-0 cursor-pointer truncate font-medium text-ink hover:text-marker hover:underline"
+                            :title="`查看托管证书 ${domainCertSummaryMap[dom.id]?.primaryCert?.name}`"
+                            @click.stop="goToManagedCertificate(domainCertSummaryMap[dom.id]!.primaryCert!.id)"
+                          >
+                            {{ domainCertSummaryMap[dom.id]!.primaryCert!.name }}
+                          </button>
+                          <Badge
+                            :variant="getCertStatusMeta(domainCertSummaryMap[dom.id]!.primaryCert!.status).variant"
+                            size="xs"
+                          >
+                            <template v-if="domainCertSummaryMap[dom.id]!.primaryCert!.daysLeft !== null">
+                              {{
+                                domainCertSummaryMap[dom.id]!.primaryCert!.daysLeft! < 0
+                                  ? '已过期'
+                                  : `剩 ${domainCertSummaryMap[dom.id]!.primaryCert!.daysLeft} 天`
+                              }}
+                            </template>
+                            <template v-else>
+                              {{ getCertStatusMeta(domainCertSummaryMap[dom.id]!.primaryCert!.status).label }}
+                            </template>
+                          </Badge>
+                          <Badge
+                            v-if="domainCertSummaryMap[dom.id]!.certCount > 1"
+                            variant="secondary"
+                            size="xs"
+                            mono
+                          >
+                            +{{ domainCertSummaryMap[dom.id]!.certCount - 1 }}
+                          </Badge>
+                        </div>
+                        <Badge
+                          v-if="domainCertSummaryMap[dom.id]!.driftCount > 0"
+                          :variant="domainCertSummaryMap[dom.id]!.hasSevereDrift ? 'danger' : 'warn'"
+                          size="xs"
+                        >
+                          观测漂移 {{ domainCertSummaryMap[dom.id]!.driftCount }}
+                        </Badge>
+                      </template>
+                      <template v-else>
+                        <span class="inline-flex items-center gap-1 text-ink-muted">
+                          <ShieldCheck class="h-3 w-3 shrink-0 text-ink-faint" />
+                          <span>未绑定托管证书</span>
+                        </span>
+                        <button
+                          type="button"
+                          class="inline-flex cursor-pointer items-center gap-0.5 font-medium text-marker hover:text-ink hover:underline"
+                          @click.stop="requestManagedCertForDomain(dom)"
+                        >
+                          <span>申请托管证书</span>
+                          <ArrowUpRight class="h-3 w-3" />
+                        </button>
+                      </template>
                     </div>
                   </div>
 
@@ -988,6 +1147,38 @@ function formatNsCompact(nameservers: string[]): string {
                       />
                       <span class="font-mono-num min-w-0 flex-1 truncate">{{ card.reason.text }}</span>
                     </p>
+
+                    <!-- 托管证书 vs 只读观测漂移高亮 -->
+                    <div
+                      v-if="isCertificatesEnabled && card.managedCert && card.certDrift?.drifted"
+                      class="flex min-w-0 items-center gap-1.5 rounded border px-2 py-1 text-[11px] leading-snug"
+                      :class="
+                        card.certDrift.severity === 'danger'
+                          ? 'border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
+                          : 'border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn'
+                      "
+                      :title="card.certDrift.detail"
+                    >
+                      <ShieldCheck class="h-3.5 w-3.5 shrink-0" />
+                      <span class="font-mono-num min-w-0 flex-1 truncate font-medium">
+                        TLS 观测漂移 · 控制面
+                        {{
+                          card.managedCert.daysLeft === null
+                            ? '未签发'
+                            : card.managedCert.daysLeft < 0
+                              ? `已过期 ${Math.abs(card.managedCert.daysLeft)} 天`
+                              : `${card.managedCert.daysLeft} 天`
+                        }}
+                        / 观测
+                        {{
+                          card.ep.tlsDaysLeft === null
+                            ? '缺测'
+                            : card.ep.tlsDaysLeft < 0
+                              ? `已过期 ${Math.abs(card.ep.tlsDaysLeft)} 天`
+                              : `${card.ep.tlsDaysLeft} 天`
+                        }}
+                      </span>
+                    </div>
                   </div>
 
                   <!-- 第二行：上次检查时间 +（告警卡）紧凑 HTTP/TLS 速览，绝不竖排挤压 -->
@@ -1008,7 +1199,7 @@ function formatNsCompact(nameservers: string[]): string {
                     </span>
                   </div>
 
-                  <!-- 底栏：关联主机 + 记录类型 + 详情入口 -->
+                  <!-- 底栏：关联主机 + 记录类型 + 托管证书摘要 + 详情入口 -->
                   <div class="mt-auto flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px] text-ink-muted">
                     <div class="flex min-w-0 items-center gap-1.5">
                       <span class="truncate" :title="card.hostName">
@@ -1016,6 +1207,16 @@ function formatNsCompact(nameservers: string[]): string {
                       </span>
                       <Badge variant="outline" size="xs" mono class="shrink-0 whitespace-nowrap">
                         {{ card.ep.recordType }}
+                      </Badge>
+                      <Badge
+                        v-if="isCertificatesEnabled && card.managedCert && !card.certDrift?.drifted && card.managedCert.daysLeft !== null"
+                        variant="secondary"
+                        size="xs"
+                        mono
+                        class="shrink-0 whitespace-nowrap"
+                        :title="`托管证书：${card.managedCert.name}`"
+                      >
+                        证书 {{ card.managedCert.daysLeft }}d
                       </Badge>
                     </div>
                     <span class="shrink-0 whitespace-nowrap font-medium text-marker">详情 →</span>

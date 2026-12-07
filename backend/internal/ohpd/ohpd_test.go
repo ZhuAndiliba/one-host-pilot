@@ -1514,3 +1514,188 @@ func TestOrphanedAnomalyResolution_UpholdsAllThreeSemanticIronRules(t *testing.T
 		t.Fatalf("expected 0 anomalies when authoritative ok report has empty container slice, got %+v", anoms)
 	}
 }
+
+func assertNginxSiteSSLPathsHTTPPersistence(t *testing.T, srv *Server, hostID string) {
+	t.Helper()
+
+	clock := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	srv.SetClock(func() time.Time { return clock })
+
+	reg := registerTestHost(t, srv, hostID, "Nginx SSL Path Host")
+
+	rep := protocol.ProbeReport{
+		HostID:        reg.HostID,
+		CredentialID:  reg.CredentialID,
+		ProbeVersion:  "0.4.0-test",
+		Seq:           1,
+		CollectedAt:   clock,
+		PayloadDigest: "sha256:nginx-ssl-paths-v1",
+		Metrics: protocol.ProbeMetrics{
+			CPUPct:     protocol.Float64Ptr(8.5),
+			MemUsedGB:  protocol.Float64Ptr(2.5),
+			MemTotalGB: protocol.Float64Ptr(8.0),
+		},
+		Inventory: &protocol.ProbeInventory{
+			NginxSites: []protocol.ProbeNginxSite{
+				{
+					Name:                  "app.example.com",
+					ServerNames:           []string{"app.example.com", "www.example.com"},
+					ListenPorts:           []int{80, 443},
+					RootOrUpstream:        "http://127.0.0.1:18080",
+					Status:                "ok",
+					TLSCertDomain:         "app.example.com",
+					TLSDaysLeft:           protocol.IntPtr(55),
+					SSLCertificatePath:    "/etc/letsencrypt/live/app.example.com/fullchain.pem",
+					SSLCertificateKeyPath: "/etc/letsencrypt/live/app.example.com/privkey.pem",
+					ConfigPath:            "/etc/nginx/sites-enabled/app.example.com.conf",
+					ConfigExcerpt:         "server { listen 443 ssl; }",
+				},
+				{
+					Name:                  "missing-cert.example.com",
+					ServerNames:           []string{"missing-cert.example.com"},
+					ListenPorts:           []int{443},
+					RootOrUpstream:        "/var/www/missing",
+					Status:                "ok",
+					TLSCertDomain:         "",
+					TLSDaysLeft:           nil,
+					SSLCertificatePath:    "/etc/nginx/ssl/my site/fullchain.pem",
+					SSLCertificateKeyPath: "/etc/nginx/ssl/my site/privkey.pem",
+					ConfigPath:            "/etc/nginx/sites-enabled/missing-cert.conf",
+					ConfigExcerpt:         "server { listen 443 ssl; }",
+				},
+				{
+					Name:           "plain.example.com",
+					ServerNames:    []string{"plain.example.com"},
+					ListenPorts:    []int{80},
+					RootOrUpstream: "/var/www/plain",
+					Status:         "ok",
+					TLSDaysLeft:    nil,
+					ConfigPath:     "/etc/nginx/sites-enabled/plain.conf",
+					ConfigExcerpt:  "server { listen 80; }",
+				},
+			},
+			CollectorStatuses: map[string]protocol.CollectorState{
+				"nginx": {Status: protocol.CollectorStatusOK},
+			},
+		},
+	}
+
+	rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", rep, probeHeaders(reg))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe report v1 failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	detRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/"+reg.HostID+"/detail", nil, nil)
+	if detRec.Code != http.StatusOK {
+		t.Fatalf("host detail v1 failed: %d %s", detRec.Code, detRec.Body.String())
+	}
+
+	var detail protocol.HostDetailBundle
+	if err := json.Unmarshal(detRec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode host detail v1: %v", err)
+	}
+	if len(detail.NginxSites) != 3 {
+		t.Fatalf("expected 3 nginx sites, got %d", len(detail.NginxSites))
+	}
+
+	byName := make(map[string]protocol.NginxSite, len(detail.NginxSites))
+	for _, s := range detail.NginxSites {
+		byName[s.Name] = s
+	}
+
+	appSite := byName["app.example.com"]
+	if appSite.SSLCertificatePath != "/etc/letsencrypt/live/app.example.com/fullchain.pem" ||
+		appSite.SSLCertificateKeyPath != "/etc/letsencrypt/live/app.example.com/privkey.pem" {
+		t.Fatalf("app.example.com SSL paths mismatch: cert=%q key=%q", appSite.SSLCertificatePath, appSite.SSLCertificateKeyPath)
+	}
+	if appSite.TLSCertDomain != "app.example.com" || appSite.TLSDaysLeft == nil || *appSite.TLSDaysLeft != 55 {
+		t.Fatalf("app.example.com TLS observation mismatch: domain=%q days=%v", appSite.TLSCertDomain, appSite.TLSDaysLeft)
+	}
+
+	missingSite := byName["missing-cert.example.com"]
+	if missingSite.SSLCertificatePath != "/etc/nginx/ssl/my site/fullchain.pem" ||
+		missingSite.SSLCertificateKeyPath != "/etc/nginx/ssl/my site/privkey.pem" {
+		t.Fatalf("missing-cert.example.com SSL paths mismatch: cert=%q key=%q", missingSite.SSLCertificatePath, missingSite.SSLCertificateKeyPath)
+	}
+	if missingSite.TLSDaysLeft != nil || missingSite.TLSCertDomain != "" {
+		t.Fatalf("missing-cert.example.com must preserve nil tlsDaysLeft, got domain=%q days=%v", missingSite.TLSCertDomain, missingSite.TLSDaysLeft)
+	}
+
+	plainSite := byName["plain.example.com"]
+	if plainSite.SSLCertificatePath != "" || plainSite.SSLCertificateKeyPath != "" {
+		t.Fatalf("plain.example.com expected empty SSL paths, got cert=%q key=%q", plainSite.SSLCertificatePath, plainSite.SSLCertificateKeyPath)
+	}
+	if plainSite.TLSDaysLeft != nil {
+		t.Fatalf("plain.example.com expected nil tlsDaysLeft, got %v", *plainSite.TLSDaysLeft)
+	}
+
+	// Verify raw JSON wire contract (camelCase keys, omitted when empty, explicit null for missing tlsDaysLeft).
+	var rawDetail map[string]any
+	if err := json.Unmarshal(detRec.Body.Bytes(), &rawDetail); err != nil {
+		t.Fatalf("unmarshal raw detail: %v", err)
+	}
+	rawSites, ok := rawDetail["nginxSites"].([]any)
+	if !ok || len(rawSites) != 3 {
+		t.Fatalf("expected 3 raw nginxSites, got %#v", rawDetail["nginxSites"])
+	}
+	rawByName := make(map[string]map[string]any, len(rawSites))
+	for _, item := range rawSites {
+		m := item.(map[string]any)
+		rawByName[m["name"].(string)] = m
+	}
+	if rawByName["app.example.com"]["sslCertificatePath"] != "/etc/letsencrypt/live/app.example.com/fullchain.pem" ||
+		rawByName["app.example.com"]["sslCertificateKeyPath"] != "/etc/letsencrypt/live/app.example.com/privkey.pem" {
+		t.Fatalf("unexpected raw JSON for app.example.com: %#v", rawByName["app.example.com"])
+	}
+	if val, exists := rawByName["missing-cert.example.com"]["tlsDaysLeft"]; !exists || val != nil {
+		t.Fatalf("expected explicit JSON null tlsDaysLeft for missing-cert.example.com, got exists=%v val=%#v", exists, val)
+	}
+	if _, exists := rawByName["plain.example.com"]["sslCertificatePath"]; exists {
+		t.Fatalf("expected sslCertificatePath omitted for plain HTTP site: %#v", rawByName["plain.example.com"])
+	}
+	if _, exists := rawByName["plain.example.com"]["sslCertificateKeyPath"]; exists {
+		t.Fatalf("expected sslCertificateKeyPath omitted for plain HTTP site: %#v", rawByName["plain.example.com"])
+	}
+
+	// Subsequent report updating SSL paths must persist and be returned intact.
+	clock = clock.Add(30 * time.Second)
+	rep.Seq = 2
+	rep.CollectedAt = clock
+	rep.PayloadDigest = "sha256:nginx-ssl-paths-v2"
+	rep.Inventory.NginxSites[0].SSLCertificatePath = "/etc/nginx/ssl/app.example.com/fullchain.pem"
+	rep.Inventory.NginxSites[0].SSLCertificateKeyPath = "/etc/nginx/ssl/app.example.com/privkey.pem"
+
+	rec2 := doJSONReq(t, srv, http.MethodPost, "/api/v1/probe/report", rep, probeHeaders(reg))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("probe report v2 failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	detRec2 := doJSONReq(t, srv, http.MethodGet, "/api/v1/hosts/"+reg.HostID+"/detail", nil, nil)
+	if detRec2.Code != http.StatusOK {
+		t.Fatalf("host detail v2 failed: %d %s", detRec2.Code, detRec2.Body.String())
+	}
+	var detail2 protocol.HostDetailBundle
+	if err := json.Unmarshal(detRec2.Body.Bytes(), &detail2); err != nil {
+		t.Fatalf("decode host detail v2: %v", err)
+	}
+	for _, s := range detail2.NginxSites {
+		if s.Name == "app.example.com" {
+			if s.SSLCertificatePath != "/etc/nginx/ssl/app.example.com/fullchain.pem" ||
+				s.SSLCertificateKeyPath != "/etc/nginx/ssl/app.example.com/privkey.pem" {
+				t.Fatalf("updated SSL paths not persisted: cert=%q key=%q", s.SSLCertificatePath, s.SSLCertificateKeyPath)
+			}
+			return
+		}
+	}
+	t.Fatalf("app.example.com missing from v2 host detail")
+}
+
+func TestNginxSiteSSLPathsHTTPPersistenceMemStore(t *testing.T) {
+	store := NewMemStore()
+	cfg := DefaultConfig()
+	cfg.StaleThreshold = 120 * time.Second
+	cfg.DisconnectThreshold = 180 * time.Second
+	srv := NewServer(cfg, store)
+
+	assertNginxSiteSSLPathsHTTPPersistence(t, srv, "host-nginx-ssl-mem")
+}

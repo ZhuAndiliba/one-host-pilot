@@ -42,9 +42,9 @@ func defaultSSHRunner(ctx context.Context, stdin []byte, name string, args ...st
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := newCappedBuffer(maxCapturedCommandBytes)
+	cmd.Stdout = out
+	cmd.Stderr = out
 	err := cmd.Run()
 	return out.Bytes(), err
 }
@@ -181,13 +181,15 @@ func (r *RouterExecutor) ReadLiveNetworkState(ctx context.Context, hostID string
 // SSHExecutor executes strictly validated Docker, systemd, Nginx, and UFW operations
 // on remote managed hosts using the master Ed25519 SSH key via /usr/bin/ssh.
 type SSHExecutor struct {
-	Store           Store
-	KeyPath         string
-	KnownHostsPath  string
-	SSHBinary       string
-	Runner          SSHRunner
-	AllowedPrefixes []string
-	Now             func() time.Time
+	Store              Store
+	KeyPath            string
+	KnownHostsPath     string
+	SSHBinary          string
+	Runner             SSHRunner
+	AllowedPrefixes    []string
+	CertBackupDir      string
+	CustomShellTimeout time.Duration
+	Now                func() time.Time
 }
 
 func NewSSHExecutor(cfg Config, store Store) *SSHExecutor {

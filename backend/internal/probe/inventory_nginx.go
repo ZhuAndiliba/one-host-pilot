@@ -117,7 +117,9 @@ func CollectNginxSites(dirs []string) ([]protocol.ProbeNginxSite, protocol.Colle
 type certInspector func(certPath string) (domain string, daysLeft *int)
 
 // ParseNginxConfig extracts server_name, listen ports, root/proxy_pass,
-// ssl_certificate metadata, and a concise config excerpt from an Nginx config.
+// ssl_certificate / ssl_certificate_key paths, certificate expiry metadata,
+// and a concise config excerpt from an Nginx config. It never opens or reads
+// the file referenced by ssl_certificate_key.
 // Returns (site, false) if the file does not define a `server` block.
 func ParseNginxConfig(fileName string, content string, inspectCert certInspector) (protocol.ProbeNginxSite, bool) {
 	hasServerBlock := false
@@ -128,6 +130,7 @@ func ParseNginxConfig(fileName string, content string, inspectCert certInspector
 	var proxyPass string
 	var rootDir string
 	var certPath string
+	var certKeyPath string
 	var excerptLines []string
 
 	scanner := bufio.NewScanner(strings.NewReader(content))
@@ -147,43 +150,48 @@ func ParseNginxConfig(fileName string, content string, inspectCert certInspector
 			hasServerBlock = true
 		}
 
-		stmt := strings.TrimSuffix(strings.TrimSpace(line), ";")
-		fields := strings.Fields(stmt)
-		if len(fields) < 2 {
-			continue
-		}
+		for _, stmt := range splitNginxStatements(line) {
+			fields := strings.Fields(stmt)
+			if len(fields) < 2 {
+				continue
+			}
 
-		directive := strings.ToLower(fields[0])
-		switch directive {
-		case "server_name":
-			for _, name := range fields[1:] {
-				n := strings.Trim(name, `"'`)
-				if n == "" {
-					continue
+			directive := strings.ToLower(fields[0])
+			switch directive {
+			case "server_name":
+				for _, name := range fields[1:] {
+					n := strings.Trim(name, `"'`)
+					if n == "" {
+						continue
+					}
+					if _, ok := serverNameSet[n]; !ok {
+						serverNameSet[n] = struct{}{}
+						serverNames = append(serverNames, n)
+					}
 				}
-				if _, ok := serverNameSet[n]; !ok {
-					serverNameSet[n] = struct{}{}
-					serverNames = append(serverNames, n)
+			case "listen":
+				if p, ok := parseNginxListenPort(fields[1]); ok {
+					if _, exists := portSet[p]; !exists {
+						portSet[p] = struct{}{}
+						listenPorts = append(listenPorts, p)
+					}
 				}
-			}
-		case "listen":
-			if p, ok := parseNginxListenPort(fields[1]); ok {
-				if _, exists := portSet[p]; !exists {
-					portSet[p] = struct{}{}
-					listenPorts = append(listenPorts, p)
+			case "proxy_pass":
+				if proxyPass == "" {
+					proxyPass = fields[1]
 				}
-			}
-		case "proxy_pass":
-			if proxyPass == "" {
-				proxyPass = fields[1]
-			}
-		case "root":
-			if rootDir == "" {
-				rootDir = fields[1]
-			}
-		case "ssl_certificate":
-			if certPath == "" {
-				certPath = strings.Trim(fields[1], `"'`)
+			case "root":
+				if rootDir == "" {
+					rootDir = fields[1]
+				}
+			case "ssl_certificate":
+				if certPath == "" {
+					certPath = parseNginxDirectivePath(stmt)
+				}
+			case "ssl_certificate_key":
+				if certKeyPath == "" {
+					certKeyPath = parseNginxDirectivePath(stmt)
+				}
 			}
 		}
 	}
@@ -235,15 +243,17 @@ func ParseNginxConfig(fileName string, content string, inspectCert certInspector
 	}
 
 	return protocol.ProbeNginxSite{
-		Name:           siteName,
-		ServerNames:    serverNames,
-		ListenPorts:    listenPorts,
-		RootOrUpstream: rootOrUpstream,
-		Status:         status,
-		TLSCertDomain:  tlsDomain,
-		TLSDaysLeft:    tlsDaysLeft,
-		HTTPCheckCode:  nil,
-		ConfigExcerpt:  excerpt,
+		Name:                  siteName,
+		ServerNames:           serverNames,
+		ListenPorts:           listenPorts,
+		RootOrUpstream:        rootOrUpstream,
+		Status:                status,
+		TLSCertDomain:         tlsDomain,
+		TLSDaysLeft:           tlsDaysLeft,
+		SSLCertificatePath:    certPath,
+		SSLCertificateKeyPath: certKeyPath,
+		HTTPCheckCode:         nil,
+		ConfigExcerpt:         excerpt,
 	}, true
 }
 
@@ -256,10 +266,84 @@ func isStoppedNginxSite(rootDir, content string) bool {
 }
 
 func stripNginxComment(line string) string {
-	if idx := strings.IndexByte(line, '#'); idx >= 0 {
-		line = line[:idx]
+	var inQuote byte
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if inQuote != 0 {
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if ch == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			continue
+		}
+		if ch == '#' {
+			line = line[:i]
+			break
+		}
 	}
 	return strings.TrimSpace(line)
+}
+
+func splitNginxStatements(line string) []string {
+	var stmts []string
+	var inQuote byte
+	start := 0
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if inQuote != 0 {
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if ch == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			continue
+		}
+		if ch == ';' {
+			if stmt := strings.TrimSpace(line[start:i]); stmt != "" {
+				stmts = append(stmts, stmt)
+			}
+			start = i + 1
+		}
+	}
+	if rest := strings.TrimSpace(line[start:]); rest != "" {
+		stmts = append(stmts, rest)
+	}
+	return stmts
+}
+
+func parseNginxDirectivePath(stmt string) string {
+	idx := strings.IndexAny(stmt, " \t")
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(stmt[idx:])
+	if rest == "" {
+		return ""
+	}
+	if rest[0] == '"' || rest[0] == '\'' {
+		quote := rest[0]
+		if end := strings.IndexByte(rest[1:], quote); end >= 0 {
+			return strings.TrimSpace(rest[1 : 1+end])
+		}
+		return strings.TrimSpace(strings.Trim(rest, `"'`))
+	}
+	if end := strings.IndexAny(rest, " \t;"); end >= 0 {
+		return rest[:end]
+	}
+	return rest
 }
 
 func parseNginxListenPort(token string) (int, bool) {

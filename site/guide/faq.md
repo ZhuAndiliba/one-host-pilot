@@ -126,7 +126,7 @@ docker compose --env-file .env logs -n 80 ohp-claude
 ```
 
 - **确认是小内存 OOM**：
-  - **推荐做法**：进入 **插件与设置 → 系统设置 → Claude AI 与权限** 点击 **配置模型与接口**，把运行引擎切换为 **轻量直连 API（`direct-api`）**（同样支持 Anthropic 与 OpenAI 兼容模型、34 项内置工具、实时直播终端和 Diff 审批），然后停掉 `ohp-claude` 容器释放内存：
+  - **推荐做法**：进入 **插件与设置 → 系统设置 → Claude AI 与权限** 点击 **配置模型与接口**，把运行引擎切换为 **轻量直连 API（`direct-api`）**（同样支持 Anthropic 与 OpenAI 兼容模型、35 项内置工具、实时直播终端和 Diff 审批），然后停掉 `ohp-claude` 容器释放内存：
     ```bash
     docker compose --env-file .env stop ohp-claude
     ```

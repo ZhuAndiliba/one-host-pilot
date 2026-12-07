@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Activity,
@@ -18,8 +18,15 @@ import {
 } from 'lucide-vue-next'
 import { InkBadge, InkCard, InkDivider, MetricReading } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
+import {
+  evaluateCertificateObservationDrift,
+  matchCertificatesForEndpoint,
+} from '@/components/certificates/certificateObservation'
+import { formatTimeShort } from '@/components/host/hostFormat'
+import { getAcmeCaShortLabel, getCertStatusMeta, useCertificatesStore } from '@/stores/certificates'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
+import { usePluginStore } from '@/stores/plugins'
 import type { HostnameEndpoint } from '@/types/domain'
 import {
   cleanRegistrarDisplay,
@@ -45,6 +52,10 @@ const route = useRoute()
 const router = useRouter()
 const opsStore = useOpsStore()
 const claudeStore = useClaudeStore()
+const pluginStore = usePluginStore()
+const certStore = useCertificatesStore()
+
+const isCertificatesEnabled = computed(() => pluginStore.isEnabled('certificates'))
 
 const registeredDomain = computed(() =>
   opsStore.registeredDomainById(props.endpoint.registeredDomainId),
@@ -60,6 +71,69 @@ const nginxRef = computed(() =>
 const linkedHost = computed(() =>
   props.endpoint.linkedHostId ? opsStore.serverById(props.endpoint.linkedHostId) : undefined,
 )
+
+watch(
+  () => props.endpoint.linkedHostId,
+  (hostId) => {
+    if (hostId && !opsStore.hostDetailById(hostId)) {
+      void opsStore.fetchHostDetail(hostId, { silent: true })
+    }
+  },
+  { immediate: true },
+)
+
+const matchedManagedCerts = computed(() =>
+  isCertificatesEnabled.value
+    ? matchCertificatesForEndpoint(certStore.managedCertificates.value, props.endpoint)
+    : [],
+)
+const primaryManagedCert = computed(() => matchedManagedCerts.value[0] ?? null)
+
+const endpointDrift = computed(() => {
+  const cert = primaryManagedCert.value
+  if (!cert) return null
+  return evaluateCertificateObservationDrift(cert, {
+    daysLeft: props.endpoint.tlsDaysLeft,
+    tlsStatus: props.endpoint.tlsStatus,
+    expectedHostname: props.endpoint.fqdn,
+  })
+})
+
+const nginxDrift = computed(() => {
+  const cert = primaryManagedCert.value
+  const site = nginxRef.value?.site
+  if (!cert || !site) return null
+  return evaluateCertificateObservationDrift(cert, {
+    daysLeft: site.tlsDaysLeft,
+    certDomain: site.tlsCertDomain,
+    expectedHostname: props.endpoint.fqdn,
+  })
+})
+
+const anyDrift = computed(() => Boolean(endpointDrift.value?.drifted || nginxDrift.value?.drifted))
+const severeDrift = computed(
+  () => endpointDrift.value?.severity === 'danger' || nginxDrift.value?.severity === 'danger',
+)
+
+function requestManagedCertificate() {
+  const query: Record<string, string> = {
+    action: 'create',
+    domain: props.endpoint.fqdn,
+    hostnameEndpointId: props.endpoint.id,
+    source: 'domains',
+  }
+  if (props.endpoint.registeredDomainId) {
+    query.registeredDomainId = props.endpoint.registeredDomainId
+  }
+  if (registeredDomain.value?.providerAccountId) {
+    query.dnsAccountId = registeredDomain.value.providerAccountId
+  }
+  void router.push({ path: '/certificates', query })
+}
+
+function goToManagedCertificate(certId: string) {
+  void router.push({ path: '/certificates', query: { cert: certId } })
+}
 
 const healthMeta = computed(() => getEndpointHealthMeta(props.endpoint.endpointHealth))
 const tlsMeta = computed(() => getTlsStatusMeta(props.endpoint.tlsStatus))
@@ -157,15 +231,26 @@ function goToHostNginx() {
         </div>
       </div>
 
-      <Button
-        variant="outline"
-        size="xs"
-        class="shrink-0"
-        @click="openClaudeForEndpoint"
-      >
-        <MessageSquareText class="h-3.5 w-3.5 text-marker" />
-        <span>排查</span>
-      </Button>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <Button
+          v-if="isCertificatesEnabled"
+          variant="outline"
+          size="xs"
+          @click="requestManagedCertificate"
+        >
+          <ShieldCheck class="h-3.5 w-3.5 text-marker" />
+          <span>申请托管证书</span>
+        </Button>
+
+        <Button
+          variant="outline"
+          size="xs"
+          @click="openClaudeForEndpoint"
+        >
+          <MessageSquareText class="h-3.5 w-3.5 text-marker" />
+          <span>排查</span>
+        </Button>
+      </div>
     </div>
 
     <!-- 简洁故障提示 -->
@@ -395,6 +480,153 @@ function goToHostNginx() {
         </p>
       </div>
     </InkCard>
+
+    <!-- 托管证书 vs 独立只读 TLS 观测并排对照（仅 certificates 插件启用时显示） -->
+    <template v-if="isCertificatesEnabled">
+      <InkDivider :seed="`ep-div-cert-${endpoint.id}`" label="托管证书与观测对照" />
+
+      <InkCard
+        :seed="`ep-cert-card-${endpoint.id}`"
+        :status="anyDrift ? (severeDrift ? 'danger' : 'warn') : primaryManagedCert?.hasCertificate ? 'ok' : 'none'"
+        padding="sm"
+      >
+        <div v-if="!primaryManagedCert" class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="space-y-0.5">
+            <div class="font-medium text-ink">尚未关联控制面托管证书</div>
+            <p class="text-[11px] text-ink-muted">
+              可一键为 <code class="font-mono-num text-ink">{{ endpoint.fqdn }}</code> 申请自动续期证书；签发绝不覆写上方只读观测。
+            </p>
+          </div>
+          <Button size="xs" variant="default" @click="requestManagedCertificate">
+            <ShieldCheck class="h-3 w-3" />
+            <span>申请托管证书</span>
+          </Button>
+        </div>
+
+        <div v-else class="space-y-2.5 text-xs">
+          <!-- 漂移告警横幅 -->
+          <div
+            v-if="anyDrift"
+            class="flex items-start gap-2 rounded-md border px-2.5 py-2 text-[11.5px]"
+            :class="
+              severeDrift
+                ? 'border-[var(--ll-danger-border)] bg-status-danger-bg text-status-danger'
+                : 'border-[var(--ll-warn-border)] bg-status-warn-bg text-status-warn'
+            "
+          >
+            <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div class="min-w-0 space-y-0.5">
+              <div class="font-semibold">
+                {{ endpointDrift?.drifted ? endpointDrift.label : nginxDrift?.label }}
+              </div>
+              <p v-if="endpointDrift?.drifted" class="text-[11px] opacity-95">
+                {{ endpointDrift.detail }}
+              </p>
+              <p v-if="nginxDrift?.drifted" class="text-[11px] opacity-95">
+                探针 Nginx：{{ nginxDrift.detail }}
+              </p>
+            </div>
+          </div>
+
+          <!-- 并排对照：左控制面已签发 vs 右独立只读观测 -->
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div class="rounded border border-ink-border-subtle bg-paper-2/55 p-2">
+              <div class="flex items-center justify-between gap-1">
+                <span class="inline-flex items-center gap-1 text-[10.5px] font-medium text-ink-muted">
+                  <ShieldCheck class="h-3 w-3 text-marker" />
+                  <span>控制面已签发证书</span>
+                </span>
+                <Badge :variant="getCertStatusMeta(primaryManagedCert.status).variant" size="xs">
+                  {{ getCertStatusMeta(primaryManagedCert.status).label }}
+                </Badge>
+              </div>
+              <div class="font-mono-num mt-1.5 text-[13px] font-semibold text-ink">
+                <template v-if="primaryManagedCert.hasCertificate && primaryManagedCert.daysLeft !== null">
+                  {{
+                    primaryManagedCert.daysLeft < 0
+                      ? `已过期 ${Math.abs(primaryManagedCert.daysLeft)} 天`
+                      : `剩余 ${primaryManagedCert.daysLeft} 天`
+                  }}
+                </template>
+                <template v-else>尚未签发</template>
+              </div>
+              <div class="mt-0.5 truncate text-[10.5px] text-ink-muted" :title="primaryManagedCert.name">
+                {{ primaryManagedCert.name }} · {{ getAcmeCaShortLabel(primaryManagedCert.acmeCaProvider) }}
+              </div>
+              <div class="font-mono-num text-[10px] text-ink-faint">
+                到期：{{ primaryManagedCert.certNotAfter ? formatTimeShort(primaryManagedCert.certNotAfter) : '—' }}
+              </div>
+            </div>
+
+            <div class="rounded border border-ink-border-subtle bg-paper-2/55 p-2">
+              <div class="flex items-center justify-between gap-1">
+                <span class="inline-flex items-center gap-1 text-[10.5px] font-medium text-ink-muted">
+                  <Lock class="h-3 w-3" />
+                  <span>独立只读 TLS 观测</span>
+                </span>
+                <Badge
+                  :variant="
+                    anyDrift
+                      ? severeDrift
+                        ? 'danger'
+                        : 'warn'
+                      : endpointDrift?.kind === 'aligned'
+                        ? 'ok'
+                        : 'secondary'
+                  "
+                  size="xs"
+                >
+                  {{ anyDrift ? '存在漂移' : endpointDrift?.label ?? '未比对' }}
+                </Badge>
+              </div>
+              <div class="mt-1.5 space-y-0.5 text-[11px]">
+                <div class="font-mono-num flex items-center justify-between gap-2">
+                  <span class="text-ink-muted">公网 HTTPS：</span>
+                  <span
+                    class="font-semibold"
+                    :class="endpointDrift?.drifted ? 'text-status-danger' : 'text-ink'"
+                  >
+                    {{
+                      endpoint.tlsDaysLeft !== null
+                        ? endpoint.tlsDaysLeft < 0
+                          ? formatTlsDaysLeft(endpoint.tlsDaysLeft)
+                          : `剩余 ${formatTlsDaysLeft(endpoint.tlsDaysLeft)}`
+                        : '缺测'
+                    }}
+                  </span>
+                </div>
+                <div v-if="nginxRef" class="font-mono-num flex items-center justify-between gap-2">
+                  <span class="text-ink-muted">探针 Nginx：</span>
+                  <span
+                    class="font-semibold"
+                    :class="nginxDrift?.drifted ? 'text-status-danger' : 'text-ink'"
+                  >
+                    {{
+                      nginxRef.site.tlsDaysLeft !== null && nginxRef.site.tlsDaysLeft !== undefined
+                        ? nginxRef.site.tlsDaysLeft < 0
+                          ? formatTlsDaysLeft(nginxRef.site.tlsDaysLeft)
+                          : `剩余 ${formatTlsDaysLeft(nginxRef.site.tlsDaysLeft)}`
+                        : '缺测'
+                    }}
+                  </span>
+                </div>
+                <div v-if="nginxRef?.site.tlsCertDomain" class="font-mono-num truncate text-[10px] text-ink-faint">
+                  探针主体：{{ nginxRef.site.tlsCertDomain }}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10.5px] text-ink-muted">
+            <span>只读观测独立采集，托管证书签发或下发绝不覆写观测值。</span>
+            <Button size="xs" variant="outline" @click="goToManagedCertificate(primaryManagedCert.id)">
+              <span>查看托管证书</span>
+              <ArrowUpRight class="h-3 w-3" />
+            </Button>
+          </div>
+        </div>
+      </InkCard>
+    </template>
 
     <!-- 关联资产 -->
     <InkDivider :seed="`ep-div-links-${endpoint.id}`" label="关联资产" />

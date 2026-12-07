@@ -18,6 +18,7 @@ const (
 	DefaultListenAddr          = "127.0.0.1:18080"
 	DefaultStaleThreshold      = 120 * time.Second
 	DefaultDisconnectThreshold = 180 * time.Second
+	DefaultCertSweepInterval   = 6 * time.Hour
 	DefaultReportIntervalSec   = 15
 	DefaultMetricRetentionDays = 30
 	DefaultMetricPruneInterval = 1 * time.Hour
@@ -45,6 +46,7 @@ type Config struct {
 	SweepInterval         time.Duration
 	MetricRetentionDays   int
 	MetricPruneInterval   time.Duration
+	CertSweepInterval     time.Duration
 	ReportIntervalSec     int
 	CORSAllowedOrigins    []string
 	MasterSSHPubkeyPath   string
@@ -83,6 +85,7 @@ func DefaultConfig() Config {
 		SweepInterval:       10 * time.Second,
 		MetricRetentionDays: DefaultMetricRetentionDays,
 		MetricPruneInterval: DefaultMetricPruneInterval,
+		CertSweepInterval:   DefaultCertSweepInterval,
 		ReportIntervalSec:   DefaultReportIntervalSec,
 		CORSAllowedOrigins: []string{
 			"http://localhost:19113",
@@ -209,6 +212,14 @@ func LoadConfigFromEnv() (Config, error) {
 		return cfg, err
 	} else if ok {
 		cfg.MetricPruneInterval = d
+	}
+
+	if d, ok, err := parseDurationEnv("OHP_CERT_SWEEP_INTERVAL_SEC", "OHP_CERT_SWEEP_INTERVAL"); err != nil {
+		return cfg, err
+	} else if ok {
+		cfg.CertSweepInterval = d
+	} else if cfg.CertSweepInterval <= 0 {
+		cfg.CertSweepInterval = DefaultCertSweepInterval
 	}
 
 	if v := strings.TrimSpace(os.Getenv("OHP_REPORT_INTERVAL_SEC")); v != "" {

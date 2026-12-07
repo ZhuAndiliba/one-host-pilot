@@ -9,6 +9,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"one-host-pilot/backend/internal/btpanel"
 	"one-host-pilot/backend/internal/protocol"
 )
 
@@ -185,11 +187,11 @@ var (
 	}
 )
 
-// claudeToolCatalog returns all 33 core tools across 6 capability domains, plus
-// ssh_debug_exec (34 total) when includeDebug is true.
+// claudeToolCatalog returns all 34 core tools across 6 capability domains, plus
+// ssh_debug_exec (35 total) when includeDebug is true.
 func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
 	tools := []ClaudeToolSpec{
-		// Domain 1: host_read (14 tools, default auto)
+		// Domain 1: host_read (15 tools, default auto)
 		{
 			Name:          "list_hosts",
 			Domain:        "host_read",
@@ -228,6 +230,16 @@ func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
 			ExecutionMode: "api",
 			DefaultMode:   ClaudeToolModeAuto,
 			Description:   "列出已纳管的域名资产、DNS 解析记录数量、NS 委托与域名端点健康状态。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+		},
+		{
+			Name:          "list_certificates",
+			Domain:        "host_read",
+			Label:         "列出托管证书",
+			Category:      "read",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
+			Description:   "只读列出控制面托管证书的状态、覆盖域名、颁发者、到期时间与剩余天数、自动续期配置、各部署目标健康/待补发状态及脱敏失败摘要（不含任何私钥、ACME 密钥、EAB 或自定义 Shell 命令）。",
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 		},
 		{
@@ -2606,6 +2618,9 @@ func (s *Server) executeClaudeToolInner(
 		}
 		return claudeToolJSON(spec.Category, "", "", fmt.Sprintf("列出 %d 个域名、%d 个端点", len(payload.Domains), len(payload.Endpoints)), payload)
 
+	case "list_certificates":
+		return s.executeClaudeListCertificates(ctx, spec, now)
+
 	case "read_docker_logs":
 		var a struct {
 			HostID    string `json:"hostId"`
@@ -3624,4 +3639,353 @@ func claudeToolBlocked(category, hostID, hostName, toolName, msg, auditID string
 		AuditID:  auditID,
 		IsError:  true,
 	}
+}
+
+var (
+	claudePEMPrivateKeyBlockRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	claudePEMPrivateKeyTailRe  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*$`)
+	claudeInlineSecretAssignRe = regexp.MustCompile(`(?i)\b(authorization:\s*bearer\s+|bearer\s+|token[=:\s]+|password[=:\s]+|passwd[=:\s]+|secret[=:\s]+|api[_-]?key[=:\s]+|eab[_-]?hmac[_-]?key[=:\s]+|eab[=:\s]+)([^\s"'` + "`" + `,;]+)`)
+)
+
+func extractCustomShellSecretFragments(cmd string, skipSet map[string]struct{}) []string {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return nil
+	}
+	out := []string{trimmed}
+	// Split on shell separators/whitespace while keeping tokens inspectable.
+	fields := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == ';' || r == '|' || r == '&'
+	})
+	secretFlags := map[string]bool{
+		"--auth":          true,
+		"--authorization": true,
+		"--token":         true,
+		"--secret":        true,
+		"--password":      true,
+		"--passwd":        true,
+		"--api-key":       true,
+		"--apikey":        true,
+		"--key":           true,
+		"-h":              true,
+		"-u":              true,
+		"--user":          true,
+		"bearer":          true,
+		"basic":           true,
+	}
+	prevSecretFlag := false
+	for _, rawTok := range fields {
+		tok := strings.Trim(rawTok, `"'`+"`")
+		if tok == "" {
+			prevSecretFlag = false
+			continue
+		}
+		lowerTok := strings.ToLower(tok)
+		if _, skip := skipSet[lowerTok]; !skip {
+			if eq := strings.IndexByte(tok, '='); eq > 0 && eq < len(tok)-1 {
+				out = append(out, tok)
+				val := strings.Trim(tok[eq+1:], `"'`+"`")
+				if len(val) >= 4 {
+					if _, skipVal := skipSet[strings.ToLower(val)]; !skipVal {
+						out = append(out, val)
+					}
+				}
+			} else if prevSecretFlag && len(tok) >= 4 {
+				out = append(out, tok)
+			} else if strings.HasPrefix(tok, "/") && len(tok) > 1 {
+				out = append(out, tok)
+				if base := path.Base(tok); len(base) >= 4 && base != "." && base != "/" {
+					if _, skipBase := skipSet[strings.ToLower(base)]; !skipBase {
+						out = append(out, base)
+					}
+				}
+			} else if len(tok) >= 12 {
+				out = append(out, tok)
+			}
+		}
+		prevSecretFlag = secretFlags[lowerTok]
+	}
+	return out
+}
+
+func scrubClaudeCertificateText(text string, secrets []string) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	cleaned := claudePEMPrivateKeyBlockRe.ReplaceAllString(text, "[REDACTED_PEM]")
+	cleaned = claudePEMPrivateKeyTailRe.ReplaceAllString(cleaned, "[REDACTED_PEM]")
+	for _, secret := range secrets {
+		if secret != "" {
+			cleaned = strings.ReplaceAll(cleaned, secret, "[REDACTED]")
+		}
+	}
+	cleaned = claudeInlineSecretAssignRe.ReplaceAllString(cleaned, "${1}[REDACTED]")
+	cleaned = scrubCertSecretText(cleaned)
+	return cleaned
+}
+
+func (s *Server) collectClaudeCertificateSecretsToScrub(
+	ctx context.Context,
+	certs []ManagedCertificateRecord,
+	targets []CertificateDeployTargetRecord,
+	acmeMap map[string]ACMEAccountRecord,
+	dnsMap map[string]DNSProviderAccountRecord,
+	hostMap map[string]protocol.ServerNode,
+) []string {
+	skipSet := make(map[string]struct{}, len(certs)*2+len(hostMap)*2)
+	for _, c := range certs {
+		for _, d := range c.Domains {
+			skipSet[strings.ToLower(strings.TrimSpace(d))] = struct{}{}
+		}
+	}
+	for id, h := range hostMap {
+		skipSet[strings.ToLower(strings.TrimSpace(id))] = struct{}{}
+		skipSet[strings.ToLower(strings.TrimSpace(h.Name))] = struct{}{}
+	}
+
+	seen := make(map[string]struct{})
+	addSecret := func(val string) {
+		v := strings.TrimSpace(val)
+		if v == "" {
+			return
+		}
+		if _, exists := seen[v]; exists {
+			return
+		}
+		seen[v] = struct{}{}
+	}
+	addPEMLines := func(pemText string) {
+		if strings.TrimSpace(pemText) == "" {
+			return
+		}
+		addSecret(pemText)
+		for _, line := range strings.Split(pemText, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if len(trimmed) >= 16 && !strings.HasPrefix(trimmed, "-----") {
+				addSecret(trimmed)
+			}
+		}
+	}
+
+	if secKey, err := s.btSecretKey(); err == nil {
+		for _, c := range certs {
+			if strings.TrimSpace(c.PrivkeyPEMEnc) != "" {
+				if pemText, dErr := btpanel.DecryptAPIKey(secKey, c.PrivkeyPEMEnc); dErr == nil {
+					addPEMLines(pemText)
+				}
+			}
+		}
+		for _, a := range acmeMap {
+			if strings.TrimSpace(a.AccountKeyEnc) != "" {
+				if pemText, dErr := btpanel.DecryptAPIKey(secKey, a.AccountKeyEnc); dErr == nil {
+					addPEMLines(pemText)
+				}
+			}
+			if strings.TrimSpace(a.EABHMACKeyEnc) != "" {
+				if eabVal, dErr := btpanel.DecryptAPIKey(secKey, a.EABHMACKeyEnc); dErr == nil {
+					addSecret(eabVal)
+				}
+			}
+		}
+		for _, d := range dnsMap {
+			for _, encVal := range d.SecretsEnc {
+				if strings.TrimSpace(encVal) != "" {
+					if plain, dErr := btpanel.DecryptAPIKey(secKey, encVal); dErr == nil {
+						addSecret(plain)
+					}
+				}
+			}
+		}
+		checkedHosts := make(map[string]struct{})
+		for _, t := range targets {
+			hid := strings.TrimSpace(t.HostID)
+			if hid == "" {
+				continue
+			}
+			if _, ok := checkedHosts[hid]; ok {
+				continue
+			}
+			checkedHosts[hid] = struct{}{}
+			if btRec, bErr := s.store.GetBtBinding(ctx, hid); bErr == nil && btRec != nil && strings.TrimSpace(btRec.APIKeyEnc) != "" {
+				if plain, dErr := btpanel.DecryptAPIKey(secKey, btRec.APIKeyEnc); dErr == nil {
+					addSecret(plain)
+				}
+			}
+			if opRec, oErr := s.store.GetPluginSetting(ctx, onePanelPluginID, hid); oErr == nil && opRec != nil {
+				for _, encVal := range opRec.SecretsEnc {
+					if strings.TrimSpace(encVal) != "" {
+						if plain, dErr := btpanel.DecryptAPIKey(secKey, encVal); dErr == nil {
+							addSecret(plain)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for _, t := range targets {
+		if t.TargetType != protocol.CertDeployTargetTypeManagedHostFile || len(t.ConfigJSON) == 0 {
+			continue
+		}
+		var cfg protocol.ManagedHostFileTargetConfig
+		if err := json.Unmarshal(t.ConfigJSON, &cfg); err == nil && strings.TrimSpace(cfg.CustomShellCommand) != "" {
+			for _, frag := range extractCustomShellSecretFragments(cfg.CustomShellCommand, skipSet) {
+				addSecret(frag)
+			}
+		}
+	}
+
+	secrets := make([]string, 0, len(seen))
+	for sVal := range seen {
+		secrets = append(secrets, sVal)
+	}
+	sort.Slice(secrets, func(i, j int) bool {
+		return len(secrets[i]) > len(secrets[j])
+	})
+	return secrets
+}
+
+func (s *Server) executeClaudeListCertificates(
+	ctx context.Context,
+	spec ClaudeToolSpec,
+	now time.Time,
+) ClaudeToolExecResult {
+	enabled, err := s.store.IsPluginEnabled(ctx, certificatesPluginID)
+	if err != nil {
+		return claudeToolErr(spec.Category, "", "", "检查自动证书插件状态失败", err)
+	}
+	if !enabled {
+		return claudeToolJSON(spec.Category, "", "", "自动证书（certificates）插件当前已停用", map[string]any{
+			"pluginEnabled": false,
+			"pluginId":      certificatesPluginID,
+			"message":       "自动证书（certificates）插件当前已停用，无法查询托管证书列表。如需查询，请先在插件中心启用「自动证书」插件。",
+		})
+	}
+
+	records, err := s.store.ListManagedCertificates(ctx)
+	if err != nil {
+		return claudeToolErr(spec.Category, "", "", "获取托管证书列表失败", err)
+	}
+	allTargets, err := s.store.ListAllCertificateDeployTargets(ctx)
+	if err != nil {
+		return claudeToolErr(spec.Category, "", "", "获取证书部署目标失败", err)
+	}
+
+	acmeMap, dnsMap := s.loadCertLookupMaps(ctx)
+	hostMap := s.loadHostNodeMap(ctx, now)
+	secretsToScrub := s.collectClaudeCertificateSecretsToScrub(ctx, records, allTargets, acmeMap, dnsMap, hostMap)
+
+	targetsByCert := make(map[string][]CertificateDeployTargetRecord, len(records))
+	for _, t := range allTargets {
+		targetsByCert[t.ManagedCertificateID] = append(targetsByCert[t.ManagedCertificateID], t)
+	}
+
+	dtos := make([]protocol.ManagedCertificateDTO, 0, len(records))
+	safeCerts := make([]map[string]any, 0, len(records))
+	for i := range records {
+		rec := &records[i]
+		certTargets := targetsByCert[rec.ID]
+		dto := s.buildManagedCertificateDTO(rec, acmeMap, dnsMap, now)
+		dto.TargetSummary = summarizeCertTargets(certTargets, rec.CertFingerprint)
+		dtos = append(dtos, dto)
+
+		safeTargets := make([]map[string]any, 0, len(certTargets))
+		for _, t := range certTargets {
+			tDTO := buildCertificateDeployTargetDTO(t, hostMap, rec.CertFingerprint)
+			needsCatchup := targetNeedsCatchup(t, rec)
+			item := map[string]any{
+				"id":             tDTO.ID,
+				"name":           tDTO.Name,
+				"targetType":     tDTO.TargetType,
+				"hostId":         tDTO.HostID,
+				"enabled":        tDTO.Enabled,
+				"status":         tDTO.Status,
+				"needsSync":      tDTO.NeedsSync,
+				"needsCatchup":   needsCatchup,
+				"pendingCatchup": needsCatchup,
+			}
+			if tDTO.HostName != "" {
+				item["hostName"] = tDTO.HostName
+			}
+			if tDTO.HostProbeStatus != "" {
+				item["hostProbeStatus"] = tDTO.HostProbeStatus
+			}
+			if tDTO.LastDeployedAt != "" {
+				item["lastDeployedAt"] = tDTO.LastDeployedAt
+			}
+			if cleanedErr := scrubClaudeCertificateText(tDTO.LastError, secretsToScrub); cleanedErr != "" {
+				item["lastError"] = cleanedErr
+			}
+			safeTargets = append(safeTargets, item)
+		}
+
+		certEntry := map[string]any{
+			"id":                  dto.ID,
+			"name":                dto.Name,
+			"domains":             dto.Domains,
+			"status":              dto.Status,
+			"hasCertificate":      dto.HasCertificate,
+			"keyAlgorithm":        dto.KeyAlgorithm,
+			"validationMode":      dto.ValidationMode,
+			"daysLeft":            dto.DaysLeft,
+			"autoRenew":           dto.AutoRenew,
+			"renewBeforeDays":     dto.RenewBeforeDays,
+			"consecutiveFailures": dto.ConsecutiveFailures,
+			"targetSummary":       dto.TargetSummary,
+			"targets":             safeTargets,
+		}
+		if dto.ACMEAccountName != "" {
+			certEntry["acmeAccountName"] = dto.ACMEAccountName
+		}
+		if dto.ACMECAProvider != "" {
+			certEntry["acmeCaProvider"] = dto.ACMECAProvider
+		}
+		if dto.RegisteredDomainID != "" {
+			certEntry["registeredDomainId"] = dto.RegisteredDomainID
+		}
+		if dto.HostnameEndpointID != "" {
+			certEntry["hostnameEndpointId"] = dto.HostnameEndpointID
+		}
+		if dto.CertIssuer != "" {
+			certEntry["issuer"] = dto.CertIssuer
+		}
+		if dto.CertSerial != "" {
+			certEntry["certSerial"] = dto.CertSerial
+		}
+		if dto.CertFingerprint != "" {
+			certEntry["certFingerprint"] = dto.CertFingerprint
+		}
+		if dto.CertNotBefore != "" {
+			certEntry["notBefore"] = dto.CertNotBefore
+		}
+		if dto.CertNotAfter != "" {
+			certEntry["notAfter"] = dto.CertNotAfter
+		}
+		if dto.LastIssuedAt != "" {
+			certEntry["lastIssuedAt"] = dto.LastIssuedAt
+		}
+		if cleanedErr := scrubClaudeCertificateText(dto.LastError, secretsToScrub); cleanedErr != "" {
+			certEntry["lastError"] = cleanedErr
+		}
+		if dto.NextRetryAt != "" {
+			certEntry["nextRetryAt"] = dto.NextRetryAt
+		}
+		safeCerts = append(safeCerts, certEntry)
+	}
+
+	summary := summarizeManagedCertificates(dtos)
+	summaryMsg := fmt.Sprintf(
+		"列出 %d 张托管证书（已签发 %d，即将到期 %d，签发失败 %d，待补发目标 %d，下发失败目标 %d）",
+		summary.Total,
+		summary.Issued,
+		summary.ExpiringSoon,
+		summary.IssueFailed,
+		summary.PendingCatchup,
+		summary.DeployFailed,
+	)
+	return claudeToolJSON(spec.Category, "", "", summaryMsg, map[string]any{
+		"pluginEnabled": true,
+		"summary":       summary,
+		"certificates":  safeCerts,
+	})
 }

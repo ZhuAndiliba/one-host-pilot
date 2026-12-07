@@ -585,3 +585,43 @@ func TestPGStore_Integration(t *testing.T) {
 		}
 	}
 }
+
+func TestPGStore_NginxSiteSSLPathsHTTPPersistence(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OHP_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("OHP_DATABASE_URL not set; skipping live PostgreSQL integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pool, err := db.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate db: %v", err)
+	}
+
+	hostID := "test-pg-nginx-ssl-" + NewID("h")
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM hosts WHERE id = $1`, hostID); err != nil {
+			t.Errorf("cleanup test host %s: %v", hostID, err)
+		}
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM audit_logs WHERE host_id = $1`, hostID); err != nil {
+			t.Errorf("cleanup test audit logs for %s: %v", hostID, err)
+		}
+	})
+
+	store := NewPGStore(pool)
+	cfg := DefaultConfig()
+	cfg.StaleThreshold = 120 * time.Second
+	cfg.DisconnectThreshold = 180 * time.Second
+	srv := NewServer(cfg, store)
+
+	assertNginxSiteSSLPathsHTTPPersistence(t, srv, hostID)
+}

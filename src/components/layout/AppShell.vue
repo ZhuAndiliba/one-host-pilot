@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Server,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Sun,
   X,
@@ -32,6 +33,7 @@ import ClaudeDrawer from '@/components/claude/ClaudeDrawer.vue'
 import ClaudeLiveTerminalPip from '@/components/claude/ClaudeLiveTerminalPip.vue'
 import ClaudeSettingsSheet from '@/components/claude/ClaudeSettingsSheet.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useCertificatesStore } from '@/stores/certificates'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
 import { usePluginStore } from '@/stores/plugins'
@@ -43,6 +45,7 @@ import type { ProbeStatus, ThemeMode, ThemeSkin } from '@/types/domain'
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const certStore = useCertificatesStore()
 const themeStore = useThemeStore()
 const pluginStore = usePluginStore()
 const opsStore = useOpsStore()
@@ -56,7 +59,7 @@ const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
 const resettingDemo = ref(false)
 
 interface NavItem {
-  key: 'servers' | 'services' | 'domains' | 'plugins'
+  key: 'servers' | 'services' | 'domains' | 'certificates' | 'plugins'
   label: string
   to: string
   icon: typeof Server
@@ -122,6 +125,38 @@ const navItems = computed<NavItem[]>(() => {
     })
   }
 
+  if (pluginStore.isEnabled('certificates')) {
+    const certSummary = certStore.certificatesSummary.value
+    const certAlerts = certStore.totalAlertCount.value
+    const hasHardCertFailure =
+      certSummary.issueFailed > 0 || certSummary.failed > 0 || certSummary.deployFailed > 0
+    const alertParts: string[] = []
+    if (certSummary.expiringSoon > 0) alertParts.push(`即将到期 ${certSummary.expiringSoon}`)
+    if (certSummary.issueFailed > 0) alertParts.push(`签发失败 ${certSummary.issueFailed}`)
+    if (certSummary.pendingCatchup > 0) alertParts.push(`待补发 ${certSummary.pendingCatchup}`)
+    if (certSummary.deployFailed > 0) alertParts.push(`下发失败 ${certSummary.deployFailed}`)
+    items.push({
+      key: 'certificates',
+      label: '自动证书',
+      to: '/certificates',
+      icon: ShieldCheck,
+      badge:
+        certAlerts > 0
+          ? `${certAlerts} 提醒`
+          : certSummary.total > 0
+            ? `${certSummary.total}`
+            : undefined,
+      badgeVariant: hasHardCertFailure ? 'danger' : certAlerts > 0 ? 'warn' : 'secondary',
+      badgeTo: certAlerts > 0 ? '/certificates?tab=managed&filter=attention' : undefined,
+      badgeTitle:
+        alertParts.length > 0
+          ? `证书告警：${alertParts.join(' · ')}`
+          : certAlerts > 0
+            ? '只看需关注证书'
+            : undefined,
+    })
+  }
+
   items.push({
     key: 'plugins',
     label: '插件与设置',
@@ -144,6 +179,42 @@ const serversExpanded = ref(activeNavKey.value === 'servers')
 watch(activeNavKey, (nextKey) => {
   serversExpanded.value = nextKey === 'servers'
 })
+
+watch(
+  () => pluginStore.hasHydrated.value && pluginStore.isEnabled('certificates'),
+  (readyAndEnabled) => {
+    if (readyAndEnabled && !certStore.isLoadingCertificates.value) {
+      void certStore.refreshCertificates()
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () =>
+    pluginStore.hasHydrated.value &&
+    (pluginStore.isEnabled('domains') || pluginStore.isEnabled('certificates')),
+  (dnsPoolEnabled) => {
+    if (dnsPoolEnabled) {
+      void opsStore.refreshDnsAccounts({ force: true })
+    }
+  },
+)
+
+watch(
+  () => opsStore.lastSyncedAt.value,
+  (syncedAt, prevSyncedAt) => {
+    if (
+      syncedAt &&
+      syncedAt !== prevSyncedAt &&
+      pluginStore.hasHydrated.value &&
+      pluginStore.isEnabled('certificates') &&
+      !certStore.isLoadingCertificates.value
+    ) {
+      void certStore.refreshCertificates()
+    }
+  },
+)
 
 function isNavItemActive(item: NavItem): boolean {
   if (item.key === 'servers') {
@@ -294,6 +365,9 @@ function formatSyncClock(iso: string | null): string {
 function handleManualSync() {
   void pluginStore.hydratePlugins()
   void opsStore.refreshAll()
+  if (pluginStore.isEnabled('certificates')) {
+    void certStore.refreshCertificates()
+  }
 }
 
 async function handleResetDemo() {
@@ -307,6 +381,8 @@ async function handleResetDemo() {
     await Promise.allSettled([
       pluginStore.hydratePlugins(),
       opsStore.refreshAll(),
+      certStore.refreshAcmeAccounts(),
+      certStore.refreshCertificates(),
       claudeStore.loadConfig(true),
       claudeStore.loadPolicies(),
       claudeStore.refreshSessions(),

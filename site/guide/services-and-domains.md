@@ -60,11 +60,11 @@
 
 ---
 
-## 3. 添加 DNS 服务商 API 凭据
+## 3. 添加共享 DNS 服务商 API 凭据
 
-配置入口：**`插件与设置 → 插件中心 → 域名资产 → 配置`**，或直接在 **域名资产** 页右上角点击 **配置域名商**。
+配置入口：**`插件与设置 → 插件中心 → 域名资产 / 自动证书 → 配置`**，或直接在 **域名资产** / **自动证书（`/certificates`）** 页管理共享 DNS 账号池。
 
-支持同时绑定多个 Cloudflare、阿里云、腾讯云 DNS（API 3.0）与旧版 DNSPod（Token）账号。所有 API Token、AccessKey 与 SecretKey 均由控制面在服务端加密保存，界面仅显示脱敏掩码。按需展开你使用的云商即可：
+支持同时绑定多个 Cloudflare、阿里云、腾讯云 DNS（API 3.0）与旧版 DNSPod（Token）账号，由「域名资产（`domains`）」与「自动证书（`certificates`）」跨插件共享（用于解析同步以及 ACME `DNS-01` 自动证书签发与续期）。所有 API Token、AccessKey 与 SecretKey 均由控制面在服务端加密保存，界面仅显示脱敏掩码。按需展开你使用的云商即可：
 
 ::: details Cloudflare Custom API Token（推荐）
 请创建最小权限自定义 Token，**不要使用 Global API Key**：

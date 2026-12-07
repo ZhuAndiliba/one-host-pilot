@@ -140,6 +140,6 @@ curl -fsS -X POST https://ops.example.com/api/v1/mcp \
 
 ## 下一步
 
-- 了解 34 项 AI 工具、四档主机权限与动态白名单配置？前往 [配置 AI 运维助手](./claude-ai.md)。
+- 了解 35 项 AI 工具、四档主机权限与动态白名单配置？前往 [配置 AI 运维助手](./claude-ai.md)。
 - 想深入查看 4 容器隔离拓扑与安全边界？查看 [工作原理与安全架构](./introduction.md)。
 - 需要为公网 MCP / 面板配置 HTTPS 反向代理？查看 [HTTPS 反向代理与环境变量](./docker-architecture.md)。
