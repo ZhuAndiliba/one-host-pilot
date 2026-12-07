@@ -26,7 +26,7 @@ flowchart TD
         FP["src/plugins/*/index.ts\n(definePlugin)"]
         GLOB["src/plugins/registry.ts\nimport.meta.glob('./*/index.ts', eager)"]
         STORE["src/stores/plugins.ts\nusePluginStore()"]
-        PV["PluginsView.vue\n3 页签: 插件中心 / 系统设置 / 操作记录"]
+        PV["PluginsView.vue\n3 页签: 插件中心 / 系统设置(4 组) / 操作记录"]
         HD["HostDetailView.vue\n+ HostSettingsTab.vue"]
         SV["ServiceAppCard.vue\n+ ServiceDetailPanel.vue"]
         FP --> GLOB
@@ -37,14 +37,14 @@ flowchart TD
     end
 
     subgraph BE["后端控制面 (Go ohpd)"]
-        BP["自注册试点与社区插件\nbtpanel_handlers.go / terminal_ws.go / *_plugin.go\ninit() -> RegisterPlugin(p)"]
+        BP["自注册试点与社区插件\nbtpanel_handlers.go / one_panel_plugin.go / terminal_ws.go / *_plugin.go\ninit() -> RegisterPlugin(p)"]
         CORE["其余 8 个内置模块路由\n+ 原生 Claude AI 核心与 /api/v1/mcp\n(直接挂载于 server.go)"]
         PREG["plugin_registry.go\npluginRegistry + SyncRegisteredPlugins"]
         RREG["runtime_provider.go\nruntimeProvidersByType / ByID"]
         MUX["server.go: admin mux\n(adminAuthMiddleware)"]
         PMUX["server.go: probeMux (:19114)\n仅 health / probe / install"]
         DISC["discovery.go\n/discover · /actions · /instances/{id}/logs"]
-        PSET["plugin_settings_handlers.go\nGET/PUT/DELETE /api/v1/plugins/{id}/settings"]
+        PSET["plugin_settings_handlers.go\nGET/PUT/DELETE /api/v1/plugins/{id}/settings\n(同事务提交配置与审计)"]
         BP --> PREG
         PREG -->|"p.RuntimeProvider() != nil"| RREG
         PREG -->|"mountRegisteredPlugins(mux)"| MUX
@@ -56,7 +56,7 @@ flowchart TD
     subgraph DB["PostgreSQL 18 持久化"]
         PC["plugin_configs\n(ON CONFLICT DO NOTHING 保留用户 enabled)"]
         PS["plugin_settings\nPK (plugin_id, scope_host_id)\nAES-256-GCM encrypted_config"]
-        AL["audit_logs\n(只追加审计流水，只记键名不记密文/原文)"]
+        AL["audit_logs\n(只追加审计流水，6 种结果状态，只记键名不记密文)"]
     end
 
     STORE <-->|"GET /api/v1/plugins\nPATCH /api/v1/plugins/{id}"| MUX
@@ -163,17 +163,23 @@ PRIMARY KEY (plugin_id, scope_host_id)
 ```
 
 对应持久化与 HTTP 接口：
-- **Store 接口**（`backend/internal/ohpd/store.go`）：
+- **Store 接口**（`backend/internal/ohpd/store.go` & `pg_store.go`）：
   - `GetPluginSetting(ctx, pluginID, scopeHostID) (*PluginSettingsRecord, error)`
-  - `UpsertPluginSetting(ctx, rec, now) (*PluginSettingsRecord, error)`
-  - `DeletePluginSetting(ctx, pluginID, scopeHostID) error`
+  - `UpsertPluginSetting(ctx, rec, now) (*PluginSettingsRecord, error)` / **`UpsertPluginSettingAudited(ctx, rec, now, audit)`**
+  - `DeletePluginSetting(ctx, pluginID, scopeHostID) error` / **`DeletePluginSettingAudited(ctx, pluginID, scopeHostID, audit)`**
   - `ListPluginSettings(ctx, pluginID) ([]PluginSettingsRecord, error)`
   - 兼容旧方法：`GetPluginSettings` / `UpsertPluginSettings` 委托至 `"global"` 作用域。
+- **同事务保存/清除与审计保障（PR #3）**：
+  - `PUT /api/v1/plugins/{id}/settings?hostId=` 与 `DELETE /api/v1/plugins/{id}/settings?hostId=` 均调用 `*Audited` 方法，在**同一 PostgreSQL 事务**内完成 `plugin_settings` 写入/清除与 `audit_logs` 追加；若审计写入失败则整笔事务回滚、原配置保持不变，绝不出现“配置已落库但审计丢失”的静默成功。
+  - `DELETE` 在目标作用域原本无配置时也幂等完成并记录本次清除审计；写入与清除审计仍严格遵守**仅记录键名、绝不记录值或密钥原文**的红线。
+  - 插件可按需实现设置校验与旧字段裁剪逻辑（如 `one-panel` 仅允许白名单明文字段 `panelUrl` / `apiVersion` / `keyId` 与单一加密密钥 `secrets.apiKey`，更换面板源站地址时强制重新提供 API 密钥）。
 - **REST API**（`backend/internal/ohpd/plugin_settings_handlers.go`）：
   - `GET /api/v1/plugins/{id}/settings?hostId=`
   - `PUT /api/v1/plugins/{id}/settings?hostId=`
   - `DELETE /api/v1/plugins/{id}/settings?hostId=`
-  - 均要求管理员鉴权、`plugin_configs` 存在性校验（未知插件返回 `404`）、`hostId` 路径安全校验（拒绝 `..`、斜杠与空白，最长 128 字符），写入与删除均追加 `plugin_settings_save` / `plugin_settings_delete` 审计记录且**仅记录键名、绝不记录值或密钥原文**。
+  - 均要求管理员鉴权、`plugin_configs` 存在性校验（未知插件返回 `404`）、`hostId` 路径安全校验（拒绝 `..`、斜杠与空白，最长 128 字符）。
+- **与内核单例设置表（`system_onboarding`）的边界**：
+  - `plugin_settings` 专用于插件作用域配置与加密密钥；内核级系统设置统一存储在单例表 `system_onboarding`（迁移 `021` 与 `025`），包括 `/onboarding` 首次初始化进度、DB 级 `probe_server_url` 覆盖、PBKDF2-HMAC-SHA256 管理密钥哈希以及历史采样保留天数覆盖 `metric_retention_days`（配合 `idx_host_metric_snapshots_received_at` 支撑低锁分批清理），不混入 `plugin_settings`。
 
 ### 4.3 `RuntimeProvider` 调度流（`backend/internal/ohpd/runtime_provider.go` & `discovery.go`）
 
@@ -327,6 +333,16 @@ sequenceDiagram
 }
 ```
 
+### 4.5 插件感知的 MCP 工具隐藏与分阶段审计
+
+1. **插件感知与策略感知的 MCP 工具裁剪（`visibleClaudeToolCatalog`）**：
+   - 控制面 `POST /api/v1/mcp`（`tools/list`）与 Claude AI 对话循环共用的 34 工具目录受插件状态和权限矩阵（`claude_tool_policies`）双重过滤。
+   - 当 `one-panel` 插件处于停用状态时，其 7 个官方 API 工具（`onepanel_list_overview`、`onepanel_read_logs`、`onepanel_operate_app`、`onepanel_toggle_website`、`onepanel_operate_cronjob`、`onepanel_manage_firewall`、`onepanel_backup_database`）自动从 `tools/list` 响应中隐藏（避免向模型注入无效工具定义消耗上下文 Token）；即使外部 MCP 客户端直接发起 `tools/call`，`openClaudeOnePanelSession` 仍会二次校验插件启用状态并拒绝执行。
+   - 任意在权限矩阵中设为 `deny` 的工具同样从 `tools/list` 隐藏；`ssh_debug_exec` 仅在至少存在一台主机处于有效临时调试窗口时暴露。
+2. **外部集成的分阶段审计结果（PR #4，迁移 `023`）**：
+   - `audit_logs.result` 在既有 `success` / `blocked` / `failed` 基础上扩展了 `confirmed`（已确认）、`accepted`（已受理）与 `unconfirmed`（结果未确认）。
+   - 以 `one-panel` 为例：写操作经 `WriteGuard` 加锁并核对主机在线与 `bindingRevision` 后，先落库 `*_confirmed`（`confirmed`）记录再向上游提交；若 1Panel 接收异步操作则返回 `accepted`，若已提交但遭遇网络/超时异常则返回 `unconfirmed` 提示人工核查、避免重复提交，数据库备份等可核实类操作在确认记录后记为 `success`。
+
 ---
 
 ## 5. 内置插件清单与试点拆解
@@ -341,19 +357,19 @@ sequenceDiagram
 | 20 | `systemd` | systemd 服务 | `runtime` | `none` | 是 | 启用 | `server.go` 内置路由 |
 | 30 | `docker` | Docker 容器 | `runtime` | `none` | 是 | 启用 | `server.go` 内置路由 |
 | 40 | `network` | 网络与防火墙 | `edge` | `none` | 是 | 启用 | `server.go` 内置路由 |
-| 50 | `nginx` | Nginx 站点 | `edge` | `none` | 是 | 启用 | `server.go` 内置路由 |
-| 60 | `domains` | 域名资产 | `edge` | `global`（`hasGlobalSettings: true`） | 是 | 启用 | `server.go` 内置路由 |
+| 50 | `nginx` | Nginx 站点 | `edge` | `none`（并入单机多来源「站点」页签） | 是 | 启用 | `server.go` 内置路由 |
+| 60 | `domains` | 域名资产 | `edge` | `global`（`hasGlobalSettings: true`，Cloudflare / 阿里云 DNS / 腾讯云 DNS API 3.0 / DNSPod Token） | 是 | 启用 | `server.go` 内置路由 |
 | 70 | `ssh` | SSH 与公钥 | `security` | `none` | 是 | 启用 | `server.go` 内置路由 |
 | 80 | `web-ssh` | SSH 网页终端 | `security` | 前端 `none` / 后端 `PluginScopeHost`（见下方说明） | 是 | 启用 | `RegisterPlugin`（`terminal_ws.go`） |
 | 90 | `bt-panel` | 宝塔面板 | `integration` | `host` | 是 | **关闭** | `RegisterPlugin`（`btpanel_handlers.go`） |
-| 92 | `one-panel` | 1Panel | `integration` | `host`（应用、OpenResty 站点、防火墙、计划任务和数据库，支持受控操作） | 是 | **关闭** | `RegisterPlugin`（`one_panel_plugin.go`） |
-| 95 | `claude` | Claude 排查助手 | `assistant` | `global`（在 `/plugins?tab=settings` 系统设置中配置） | **否**（原生内置核心） | 启用 | `server.go` 内置核心路由 + `/api/v1/mcp` |
-| 100 | `looseleaf-theme` | 纸墨手绘主题 | `appearance` | `none`（在 `/plugins?tab=settings` 系统设置中切换） | 是 | **关闭** | 前端主题层 + `plugin_configs` 开关 |
+| 92 | `one-panel` | 1Panel | `integration` | `host`（v1/v2 官方 API：应用、OpenResty 站点并入「站点」、防火墙、计划任务、数据库备份） | 是 | **关闭** | `RegisterPlugin`（`one_panel_plugin.go`） |
+| 95 | `claude` | Claude 排查助手 | `assistant` | `global`（34 工具 + 权限与白名单中心，在 `/plugins?tab=settings`「Claude AI 与权限」配置） | **否**（原生内置核心） | 启用 | `server.go` 内置核心路由 + `/api/v1/mcp` |
+| 100 | `looseleaf-theme` | 纸墨手绘主题 | `appearance` | `none`（在 `/plugins?tab=settings`「常规与外观」切换） | 是 | **关闭** | 前端主题层 + `plugin_configs` 开关 |
 
 > **关于 `web-ssh` 前后端 `scope` 差异的说明**：  
 > `web-ssh` 在前端清单（`src/plugins/web-ssh/index.ts`）中将 `scope` 设为 `'none'`，是因为它直接复用主机通用的 SSH 连接配置（`host_ssh_configs`，在单机「主机设置」中维护），不需要额外渲染插件专属配置卡片；而在后端清单（`backend/internal/ohpd/terminal_ws.go`）中将 `Scope` 声明为 `PluginScopeHost`，用于表达其终端连接能力按目标主机作用域生效。二者语义互补，不构成冲突。
 
-### 5.2 两个全栈试点插件对照
+### 5.2 三个后端自注册试点插件对照
 
 1. **`bt-panel`（完整全栈试点，含 `RuntimeProvider`）**
    - **前端**：[`src/plugins/bt-panel/index.ts`](../src/plugins/bt-panel/index.ts) + [`BtHostSettingsCard.vue`](../src/plugins/bt-panel/BtHostSettingsCard.vue)，同时使用了 `hostTab`（aliases: `['bt']`）、`hostSettingsSection` 与 `runtimeProviders`（`bt-project`、`bt-site`，含动态标签解析 `resolveBtProjectLabel`）。
@@ -361,3 +377,6 @@ sequenceDiagram
 2. **`web-ssh`（纯路由 + 单机页签试点，无 `RuntimeProvider`）**
    - **前端**：[`src/plugins/web-ssh/index.ts`](../src/plugins/web-ssh/index.ts)，仅声明 `hostTab`（规范 ID `terminal`，兼容别名 `['web-ssh']`，归属 `overview` 分组），按需懒加载 `HostTerminalTab.vue`。
    - **后端**：[`backend/internal/ohpd/terminal_ws.go`](../backend/internal/ohpd/terminal_ws.go)，通过 `init() -> RegisterPlugin(webSSHPlugin{})` 挂载 `GET /api/v1/hosts/{id}/terminal/preflight` 与 `GET /api/v1/hosts/{id}/terminal/ws`，`RuntimeProvider()` 返回 `nil`，停用时自动拒绝新建终端会话且不影响宿主机 `sshd`。
+3. **`one-panel`（v1/v2 官方 API 集成 + 多来源站点 + 插件感知 MCP 工具，PR #5/#6）**
+   - **前端**：[`src/plugins/one-panel/index.ts`](../src/plugins/one-panel/index.ts) 提供单机「1Panel」页签与按主机绑定配置卡片，并将 OpenResty 站点接入统一「站点」栏目（兼容 `?tab=one-panel-websites` 直达筛选）。
+   - **后端**：[`backend/internal/ohpd/one_panel_plugin.go`](../backend/internal/ohpd/one_panel_plugin.go) 配合 `one_panel_actions.go` / `one_panel_history.go` / `one_panel_dispatch.go`，通过 `init() -> RegisterPlugin(onePanelPlugin{})` 挂载 `/api/v1/hosts/{id}/one-panel/*` 路由，复用 `plugin_settings` 按主机加密存储与同事务审计，内置每主机写保护锁、`bindingRevision` 并发校验及 6 态分阶段审计；同时在 [`claude_onepanel_tools.go`](../backend/internal/ohpd/claude_onepanel_tools.go) 提供 7 个 AI 工具并在停用时自动从 MCP `tools/list` 隐藏。
