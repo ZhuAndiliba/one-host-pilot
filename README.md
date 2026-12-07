@@ -10,7 +10,7 @@
 
 **轻量、自托管的 Linux 多机运维面板——一台主控管好你所有的 VPS 与服务器。**
 
-在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、Nginx / systemd / UFW / 宝塔管理、多账号 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 解析，以及支持审批确认的多模型 AI 运维助手。
+在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、多来源站点（本机 Nginx + 1Panel OpenResty）、systemd / UFW 与宝塔 / 1Panel 面板管理、多账号 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 解析，以及支持审批确认的多模型 AI 运维助手。
 
 - **官方文档与官网**：[https://zhuandiliba.github.io/one-host-pilot/](https://zhuandiliba.github.io/one-host-pilot/)
 - **在线互动 Demo（免部署体验）**：[https://zhuandiliba.github.io/one-host-pilot/demo/](https://zhuandiliba.github.io/one-host-pilot/demo/)
@@ -28,12 +28,12 @@
 - **Docker Compose 在线编辑、Diff 预览与自动校验回滚**
   按 Compose 项目归组展示容器，支持在线修改 `docker-compose.yml`：保存前可查看逐行 Diff，系统自动备份原文件并运行 `docker compose config` 语法校验，配置异常可一键回滚。
 - **单机日常治理工具箱**
-  覆盖进程与端口归属、`systemd` 服务启停与日志查看、Nginx 站点管理（重载前自动执行 `nginx -t` 校验）、UFW 防火墙规则、SSH 公钥基线，以及按主机独立配置的宝塔面板桥接。
+  覆盖进程与端口归属、`systemd` 服务启停与日志查看、多来源站点管理（本机 Nginx + 1Panel OpenResty，Nginx 重载前自动执行 `nginx -t` 校验）、UFW 防火墙规则、SSH 公钥基线，以及按主机独立配置的宝塔 / 1Panel 面板桥接。
 - **多账号 DNS 管理（Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod）**
-  同时绑定多个 Cloudflare、阿里云、腾讯云（API 3.0）与旧版 DNSPod（Token）账号，在线增删改 A/AAAA/CNAME/TXT/MX 解析记录；自动识别 Cloudflare 小黄云 CDN 代理状态并提示源站 IP 暴露风险，支持一键切换代理、检查 SSL 证书到期时间，并从域名直接跳转到对应主机的 Nginx 站点。
+  同时绑定多个 Cloudflare、阿里云、腾讯云（API 3.0）与旧版 DNSPod（Token）账号，在线增删改 A/AAAA/CNAME/TXT/MX 解析记录；自动识别 Cloudflare 小黄云 CDN 代理状态并提示源站 IP 暴露风险，支持一键切换代理、检查 SSL 证书到期时间，并从域名直接跳转到对应主机的站点（Nginx / 1Panel）。
 - **多模型 AI 运维助手（原生内置核心）**
   - **多模型原生兼容**：同时支持 **Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、各类 API 中转站与本地 Ollama**，既可运行独立的官方 `@anthropic-ai/claude-code` 容器（支持 `--resume` 续聊、`/compact` 压缩上下文及内置协议桥），也可直接走轻量 API 直连模式。
-  - **27 个内置运维与官方 API 工具（5 大能力域）**：涵盖主机与服务巡检（14）、服务与配置运维（3，含 Compose/systemd Diff 审批与自动回滚）、域名与 DNS（5，支持 Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析增删改查与探活）、宝塔面板联动（3，官方 API 建站/反代/SSL 配置，支持 `copyFromSite` 服务端零泄露复用证书、私钥永不进入 LLM 上下文）以及 SSH 命令通道（2）。
+  - **34 个内置运维与官方 API 工具（6 大能力域）**：涵盖主机与服务巡检（14）、服务与配置运维（3，含 Compose/systemd Diff 审批与自动回滚）、域名与 DNS（5，支持 Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析增删改查与探活）、宝塔面板联动（3，官方 API 建站/反代/SSL 配置，支持 `copyFromSite` 服务端零泄露复用证书、私钥永不进入 LLM 上下文）、1Panel 面板联动（7，复用 1Panel v1/v2 官方 API 写锁与绑定校验，覆盖应用/网站/计划任务/防火墙/数据库备份，插件未启用时自动从 MCP `tools/list` 隐藏不占 Token）以及 SSH 命令通道（2）。
   - **可视化权限矩阵与动态 SSH 白名单**：在 **「插件与设置 → 系统设置 → Claude AI 与权限」** 可按主机设置 4 档权限（`disabled` / `read_only` / `confirm_write` / `full_access`），按能力域或单工具配置 3 态策略（`自动` / `审批` / `禁用`，禁用项自动从 MCP `tools/list` 隐藏，审批项在 `full_access` 下亦强制弹窗确认），并支持动态编辑 SSH 命令/目录白名单、自定义黑名单与实时规则测试器；AI 执行命令实时投屏到右下角悬浮终端（PiP），抽屉顶栏提供「权限速览胶囊」一键直达策略页。
 - **11 个可开关内置插件 + 双外观主题**
   除不可停用的原生内置核心 **Claude AI** 外，提供 **11 个可开关内置插件**（`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`one-panel`、`domains`、`looseleaf-theme`），可在「插件与设置 → 插件中心」随时热开关；停用不用的模块仅隐藏入口，**不会删除历史数据，也不会影响服务器上的任何服务**。外观默认采用 **Vercel Geist** 风格（日间 + 柔炭灰夜间 `#111113`/`#18181b`），可按需开启 **Looseleaf** 纸墨手绘主题。
@@ -201,6 +201,19 @@ cd site && bun install && bun run dev
 
 ---
 
+## 后续规划（Roadmap）
+
+欢迎在 [Issues](https://github.com/ZhuAndiliba/one-host-pilot/issues) 投票、补充场景或直接认领 PR：
+
+- [ ] **多渠道告警通知**：支持 Telegram、飞书、钉钉、企业微信、自定义 Webhook 与 SMTP 邮件推送，覆盖主机断联、CPU/内存/磁盘阈值、容器异常退出、站点不可达以及证书/域名临期提醒，支持静默期、防抖与恢复通知。
+- [ ] **SSL 证书自动申请与续签**：内置 ACME（Let's Encrypt / ZeroSSL）证书签发与自动续签，直接联动已绑定的 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 账号完成 DNS-01 验证，支持通配符证书并一键部署、自动重载至多台主机的 Nginx / 1Panel / 宝塔站点。
+- [ ] **定时备份与异地同步**：提供可视化定时任务与备份策略，支持 PostgreSQL / MySQL / 关键目录定时归档并自动同步至 S3 / Cloudflare R2 / WebDAV，附带保留份数轮转与失败告警。
+- [ ] **多机批量执行与常用脚本库**：支持按主机分组或批量勾选多台服务器并行执行巡检与维护脚本，统一汇总输出、耗时与退出码，并记录完整操作日志。
+- [ ] **在线文件管理与编辑**：基于主控 SSH / SFTP 提供目录浏览、常用配置文件在线编辑（带 Diff 预览与自动备份回滚）以及小文件上传下载。
+- [ ] **更多运维插件**：扩展 Caddy 站点管理、PM2 进程管理、Docker 镜像更新检测等可开关内置插件。
+
+---
+
 ## 文档与贡献指南
 
 - [项目概览与架构](https://zhuandiliba.github.io/one-host-pilot/guide/introduction.html)
@@ -212,6 +225,12 @@ cd site && bun install && bun run dev
 - [Claude 与多模型 AI 运维助手](https://zhuandiliba.github.io/one-host-pilot/guide/claude-ai.html)
 - [安全模型、备份与排错](https://zhuandiliba.github.io/one-host-pilot/guide/security-and-troubleshooting.html)
 - 参与贡献：[贡献指南 (CONTRIBUTING.md)](./CONTRIBUTING.md) · [插件开发指南 (CONTRIBUTING_PLUGIN.md)](./CONTRIBUTING_PLUGIN.md)
+
+---
+
+## 致谢
+
+感谢 [LINUX DO](https://linux.do/) 社区——秉持「真诚、友善、团结、专业，共建你我引以为荣之社区」的理念，让分享与互助成为日常，也是本项目诞生与开源的初衷。同时也感谢所有为本项目提交 Issue、Pull Request 与改进建议的社区贡献者。
 
 ---
 

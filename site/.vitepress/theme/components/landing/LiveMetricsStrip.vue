@@ -31,15 +31,15 @@ const METRICS: readonly MetricItem[] = [
   {
     id: 'ai-tools',
     start: '00 个',
-    target: '27 个',
+    target: '34 个',
     label: '内置 AI 运维工具',
-    detail: '5 大能力域 · 权限矩阵与白名单',
+    detail: '6 大能力域 · 权限矩阵与白名单',
     accent: 'amber',
   },
   {
     id: 'plugins',
     start: '00+1',
-    target: '10+1',
+    target: '11+1',
     label: '可开关插件 + AI 核心',
     detail: '停用仅隐藏，不删历史数据',
     accent: 'neutral',

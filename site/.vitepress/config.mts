@@ -24,7 +24,7 @@ export default defineConfig({
       'meta',
       {
         property: 'og:description',
-        content: '轻量、自托管的 Linux 多机运维面板，集多机监控、浏览器 Web SSH、Docker Compose 与 Nginx 管理、Cloudflare/阿里云 DNS 以及多模型 AI 运维助手于一体。',
+        content: '轻量、自托管的 Linux 多机运维面板，集多机监控、浏览器 Web SSH、Docker Compose、Nginx 与宝塔 / 1Panel 管理、Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析以及多模型 AI 运维助手于一体。',
       },
     ],
   ],

@@ -180,24 +180,24 @@ root@hk-edge-01:~# uptime && docker ps -q | wc -l
   },
   {
     id: 'dns',
-    tab: '④ 改 Cloudflare 解析并直跳主机 Nginx',
+    tab: '④ 改多云 DNS 并直跳主机站点',
     badge: '多云 DNS · 站点联动',
-    title: '一眼识别 Cloudflare 小黄云代理，顺手改好源站 Nginx',
-    desc: '把多个 Cloudflare 和阿里云账号的域名收在一起管理，切完解析或小黄云代理后，直接点进目标主机调整 Nginx 配置。',
+    title: '多云解析与小黄云一眼看清，直跳主机站点（Nginx / 1Panel）',
+    desc: '把 Cloudflare、阿里云、腾讯云与 DNSPod 的多账号域名收在一起管理，切完解析或小黄云代理后，直接点进目标主机站点（Nginx / 1Panel）完成配置与重载。',
     steps: [
-      '在「域名资产」绑定多个 Cloudflare / 阿里云账号，统一查看全部解析记录与 SSL 证书到期时间',
+      '在「域名资产」绑定多个 Cloudflare / 阿里云 / 腾讯云 / DNSPod 账号，统一查看全部解析记录与 SSL 证书到期时间',
       '界面自动标出 Cloudflare CDN 代理状态与源站 IP 暴露提醒，支持在线改记录或一键切换小黄云',
-      '点击域名关联的主机站点，直接跳到该主机的 Nginx 配置页，改完自动跑 nginx -t 再重载',
+      '点击域名关联的主机站点，直接跳到该主机的站点（Nginx / 1Panel）页面；本机 Nginx 改完自动跑 nginx -t 再重载',
     ],
-    codeTitle: '域名资产 → 主机 Nginx 联动',
+    codeTitle: '域名资产 → 主机站点（Nginx / 1Panel）联动',
     code: `[Cloudflare · 账号 A]
   api.demo-ops.dev    A     203.0.113.10   ☁ 小黄云已代理   TLS 剩余 78 天
   img.demo-ops.dev    A     203.0.113.10   ⚠ 仅 DNS（暴露源站 IP）→ [开启代理]
 
-[阿里云 DNS · 账号 B]
+[阿里云 / 腾讯云 / DNSPod · 账号 B]
   app.cloud-site.cn   CNAME edge.demo.dev  TTL 600          TLS 剩余 54 天
 
-→ 点击 api.demo-ops.dev 跳转至 hk-edge-01 / Nginx 站点：
+→ 点击 api.demo-ops.dev 跳转至 hk-edge-01 / 站点（Nginx / 1Panel）：
   $ nginx -t && systemctl reload nginx   ✓ 校验通过并已平滑重载`,
   },
 ]
@@ -352,7 +352,7 @@ onUnmounted(() => {
         </h1>
 
         <p class="lp-hero-sub" data-reveal="hero" data-reveal-delay="120">
-          轻量、自托管的多机运维面板。在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、Nginx 与防火墙管理、Cloudflare / 阿里云 DNS 解析，以及可审批的多模型 AI 排障。
+          轻量、自托管的多机运维面板。在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、Nginx / 防火墙与宝塔 / 1Panel 管理、Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析，以及可审批的多模型 AI 排障。
         </p>
 
         <div class="lp-hero-actions" data-reveal="hero" data-reveal-delay="170">

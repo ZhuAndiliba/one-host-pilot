@@ -131,14 +131,14 @@ const govGroups: readonly GovGroup[] = [
   {
     id: 'net',
     title: '站点与网络',
-    chips: ['Nginx（nginx -t 重载）', 'UFW 防火墙', 'SSH 公钥管理'],
-    guardrail: '重载前自动 nginx -t · UFW 规则可视化',
+    chips: ['多来源站点（Nginx / 1Panel）', 'UFW 防火墙', 'SSH 公钥管理'],
+    guardrail: '重载前自动 nginx -t · 聚合本机 Nginx 与 1Panel 站点',
   },
   {
     id: 'ext',
     title: '扩展与策略',
-    chips: ['宝塔面板按机桥接', 'AI 4 档主机权限'],
-    guardrail: '按机独立宝塔凭据 · AI 4 档权限边界',
+    chips: ['宝塔 / 1Panel 面板按机桥接', 'AI 4 档主机权限'],
+    guardrail: '按机独立宝塔 / 1Panel 凭据 · AI 4 档权限边界',
   },
 ]
 
@@ -150,8 +150,8 @@ const activeGovGroup = computed(
 /* ==================== BENTO 6: PLUGINS + LIVE LOOSELEAF PREVIEW ==================== */
 const demoPlugins = ref([
   { id: 'web-ssh', name: 'Web SSH 网页终端', desc: '@xterm/xterm · Ed25519', enabled: true },
-  { id: 'domains', name: '多账号域名管理', desc: 'Cloudflare · 阿里云 DNS', enabled: true },
-  { id: 'bt-panel', name: '宝塔面板桥接', desc: '按主机独立凭据', enabled: true },
+  { id: 'domains', name: '多账号域名管理', desc: 'Cloudflare · 阿里云 · 腾讯云 · DNSPod', enabled: true },
+  { id: 'bt-panel', name: '宝塔 / 1Panel 面板桥接', desc: '按主机独立凭据', enabled: true },
   { id: 'looseleaf', name: 'Looseleaf 纸墨主题', desc: '可选手绘风格外观', enabled: false },
 ])
 
@@ -247,7 +247,7 @@ onUnmounted(() => {
           </div>
           <h3>支持你常用的模型，AI 排障过程看得见、控得住</h3>
           <p>
-            原生支持 <strong>Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、API 中转站与本地 Ollama</strong>；内置 27 个运维与官方 API 工具（磁盘/日志巡检、安全 SSH 白名单、Compose Diff 审批、多云 DNS 与宝塔反代/SSL、拉起 Web SSH），执行命令实时投屏到悬浮终端，写操作经能力权限矩阵与审批卡精细管控。
+            原生支持 <strong>Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、API 中转站与本地 Ollama</strong>；内置 34 个运维与官方 API 工具（磁盘/日志巡检、安全 SSH 白名单、Compose Diff 审批、多云 DNS、宝塔反代/SSL、1Panel 应用/网站/备份、拉起 Web SSH），执行命令实时投屏到悬浮终端，写操作经能力权限矩阵与审批卡精细管控。
           </p>
 
           <!-- 2-Row Opposite-Direction Infinite CSS Marquee -->
@@ -313,7 +313,7 @@ onUnmounted(() => {
             <div class="lp-widget-foot">
               <span>{{ currentThinking.desc }}</span>
               <div class="lp-sec-pills">
-                <span>27 个运维工具</span>
+                <span>34 个运维工具</span>
                 <span>PiP 终端直播</span>
                 <span>按机 4 档权限</span>
               </div>
@@ -384,7 +384,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- BENTO 3 (Span 5): Multi-Account Cloudflare & Aliyun DNS -->
+        <!-- BENTO 3 (Span 5): Multi-Account Multi-Cloud DNS -->
         <div class="lp-card span-5">
           <div class="lp-card-tag">
             <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -393,9 +393,9 @@ onUnmounted(() => {
             </svg>
             <span>域名资产 · 多云解析</span>
           </div>
-          <h3>多账号 Cloudflare &amp; 阿里云 DNS 统一管</h3>
+          <h3>多账号多云 DNS 解析统一管理</h3>
           <p>
-            在线增删改解析记录，自动识别 Cloudflare 小黄云 CDN 代理与源站 IP 暴露风险，支持一键切换代理、查看 SSL 到期并直跳对应主机 Nginx。
+            统一管理 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 多账号解析记录，自动识别 Cloudflare 小黄云 CDN 代理与源站 IP 暴露风险，支持一键切换代理、查看 SSL 到期并直跳对应主机站点（Nginx / 1Panel）。
           </p>
 
           <div class="lp-dns-list">
@@ -440,7 +440,7 @@ onUnmounted(() => {
             <span class="lp-chain-flow" aria-hidden="true">
               <i class="c1">›</i><i class="c2">›</i>
             </span>
-            <span class="lp-chain-node">主机 Nginx 配置</span>
+            <span class="lp-chain-node">站点（Nginx / 1Panel）</span>
           </div>
         </div>
 
@@ -455,7 +455,7 @@ onUnmounted(() => {
           </div>
           <h3>单机日常运维，常用工具一屏全搞定</h3>
           <p>
-            点进任意服务器，4 组清晰的折叠导航把日常排障和维护归置妥当，从磁盘、进程到 Nginx、防火墙和宝塔桥接都能直接操作。
+            点进任意服务器，4 组清晰的折叠导航把日常排障和维护归置妥当，从磁盘、进程到多来源站点（Nginx / 1Panel）、防火墙和宝塔 / 1Panel 面板按机桥接都能直接操作。
           </p>
 
           <div class="lp-gov-groups" role="tablist" aria-label="单机运维功能分组">
@@ -575,7 +575,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- BENTO 6 (Span 6): 10 Toggleable Modules + Dual Themes (Live Looseleaf Preview!) -->
+        <!-- BENTO 6 (Span 6): 11 Toggleable Modules + Dual Themes (Live Looseleaf Preview!) -->
         <div class="lp-card span-6 lp-plugin-card" :class="{ 'is-looseleaf': isLooseleafPreview }">
           <div class="lp-card-tag-row">
             <div class="lp-card-tag">
