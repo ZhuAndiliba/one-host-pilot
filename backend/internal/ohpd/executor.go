@@ -85,13 +85,15 @@ type CommandRunner func(ctx context.Context, dir string, name string, args ...st
 // LocalExecutor executes strictly validated operations on the local main host
 // using direct exec.CommandContext calls (zero shell interpolation).
 type LocalExecutor struct {
-	Runner           CommandRunner
-	EtcSystemdDir    string
-	AllowedPrefixes  []string
-	BackupDir        string
-	ComposeBackupDir string
-	NginxBinary      string
-	Now              func() time.Time
+	Runner             CommandRunner
+	EtcSystemdDir      string
+	AllowedPrefixes    []string
+	BackupDir          string
+	ComposeBackupDir   string
+	CertBackupDir      string
+	CustomShellTimeout time.Duration
+	NginxBinary        string
+	Now                func() time.Time
 }
 
 // NewLocalExecutor constructs a LocalExecutor with production host defaults.
@@ -104,9 +106,11 @@ func NewLocalExecutor() *LocalExecutor {
 			"/lib/systemd/system",
 			"/usr/lib/systemd/system",
 		},
-		BackupDir:        DefaultSystemdBackupDir,
-		ComposeBackupDir: DefaultComposeBackupDir,
-		Now:              time.Now,
+		BackupDir:          DefaultSystemdBackupDir,
+		ComposeBackupDir:   DefaultComposeBackupDir,
+		CertBackupDir:      DefaultCertBackupDir,
+		CustomShellTimeout: DefaultCertCustomShellTimeout,
+		Now:                time.Now,
 	}
 }
 

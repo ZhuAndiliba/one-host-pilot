@@ -33,10 +33,21 @@ type Server struct {
 	btFwCache          *btFirewallRemarkCache
 	portProcCache      *portProcessCache
 	loginLimiter       *loginRateLimiter
-	dnsLookup          DNSLookupFunc
-	cnameLookup        CNAMELookupFunc
-	nsLookup           NSLookupFunc
-	dnsProviderFactory DNSProviderFactory
+	dnsLookup             DNSLookupFunc
+	cnameLookup           CNAMELookupFunc
+	nsLookup              NSLookupFunc
+	txtLookup             TXTLookupFunc
+	acmeHTTPClient        *http.Client
+	certDNSPollInterval   time.Duration
+	certDNSMaxAttempts    int
+	certLockMu            sync.Mutex
+	certInFlight          map[string]struct{}
+	certCatchupMu         sync.Mutex
+	certCatchupInFlight   map[string]struct{}
+	certCatchupAsync      bool
+	certBgCtx             context.Context
+	certCatchupWG         sync.WaitGroup
+	dnsProviderFactory    DNSProviderFactory
 	endpointProber     EndpointProber
 	dnsMigrateMu          sync.Mutex
 	claudeMigrateMu       sync.Mutex
@@ -91,6 +102,9 @@ func NewServer(cfg Config, store Store) *Server {
 	if cfg.MetricPruneInterval <= 0 {
 		cfg.MetricPruneInterval = DefaultMetricPruneInterval
 	}
+	if cfg.CertSweepInterval <= 0 {
+		cfg.CertSweepInterval = DefaultCertSweepInterval
+	}
 	if cfg.ReportIntervalSec <= 0 {
 		cfg.ReportIntervalSec = DefaultReportIntervalSec
 	}
@@ -143,6 +157,10 @@ func NewServer(cfg Config, store Store) *Server {
 		dnsLookup:          defaultDNSLookup,
 		cnameLookup:        defaultCNAMELookup,
 		nsLookup:           defaultNSLookup,
+		certDNSPollInterval:   defaultCertDNSPollInterval,
+		certDNSMaxAttempts:    defaultCertDNSMaxAttempts,
+		certInFlight:          make(map[string]struct{}),
+		certCatchupInFlight:   make(map[string]struct{}),
 		dnsProviderFactory:    defaultDNSProviderFactory,
 		claudeApprovalWaiters: make(map[string]chan string),
 		claudeSessionCancels:  make(map[string]claudeActiveRun),
@@ -212,6 +230,13 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("DELETE /api/v1/domains/accounts/{id}", s.handleDeleteDNSProviderAccount)
 	mux.HandleFunc("POST /api/v1/domains/accounts/{id}/test", s.handleTestDNSProviderAccount)
 	mux.HandleFunc("POST /api/v1/domains/providers/test", s.handleTestDNSProviders)
+	// Cross-plugin shared DNS provider account pool routes (accessible when domains OR certificates is enabled).
+	mux.HandleFunc("GET /api/v1/dns/accounts", s.handleListDNSProviderAccounts)
+	mux.HandleFunc("POST /api/v1/dns/accounts", s.handleCreateDNSProviderAccount)
+	mux.HandleFunc("PUT /api/v1/dns/accounts/{id}", s.handleUpdateDNSProviderAccount)
+	mux.HandleFunc("DELETE /api/v1/dns/accounts/{id}", s.handleDeleteDNSProviderAccount)
+	mux.HandleFunc("POST /api/v1/dns/accounts/{id}/test", s.handleTestDNSProviderAccount)
+	mux.HandleFunc("POST /api/v1/dns/providers/test", s.handleTestDNSProviders)
 	mux.HandleFunc("POST /api/v1/domains/sync", s.handleSyncDomains)
 	mux.HandleFunc("GET /api/v1/domains/{id}/records", s.handleListDomainRecords)
 	mux.HandleFunc("POST /api/v1/domains/{id}/records", s.handleCreateDomainRecord)
@@ -400,6 +425,36 @@ func (s *Server) SetDNSProviderFactory(fn DNSProviderFactory) {
 func (s *Server) SetEndpointProber(fn EndpointProber) {
 	if fn != nil {
 		s.endpointProber = fn
+	}
+}
+
+// SetACMEHTTPClient overrides the HTTP client used by the ACME DNS-01 engine
+// (enabling deterministic end-to-end tests against a local RFC 8555 TLS mock CA).
+func (s *Server) SetACMEHTTPClient(client *http.Client) {
+	s.acmeHTTPClient = client
+}
+
+// SetTXTLookup overrides the DNS-01 TXT propagation resolver (used in unit tests).
+// When injected, propagation polling defaults to zero-sleep bounded attempts so
+// tests remain strictly deterministic without time.Sleep.
+func (s *Server) SetTXTLookup(fn TXTLookupFunc) {
+	s.txtLookup = fn
+	if fn != nil {
+		s.certDNSPollInterval = 0
+		if s.certDNSMaxAttempts <= 0 || s.certDNSMaxAttempts == defaultCertDNSMaxAttempts {
+			s.certDNSMaxAttempts = 5
+		}
+	}
+}
+
+// SetCertDNSPropagationPolicy optionally overrides the DNS-01 TXT propagation
+// polling interval and attempt cap.
+func (s *Server) SetCertDNSPropagationPolicy(interval time.Duration, maxAttempts int) {
+	if interval >= 0 {
+		s.certDNSPollInterval = interval
+	}
+	if maxAttempts > 0 {
+		s.certDNSMaxAttempts = maxAttempts
 	}
 }
 
@@ -679,6 +734,10 @@ func (s *Server) handleProbeReport(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("ingest probe report failed: %v", err))
 		return
+	}
+
+	if res.PreviousProbeStatus == protocol.ProbeStatusDisconnected && res.ProbeStatus != protocol.ProbeStatusDisconnected {
+		s.dispatchHostCertificateCatchup(r.Context(), hostID)
 	}
 
 	// Security invariant (Zero Remote Execution): return strictly protocol-level

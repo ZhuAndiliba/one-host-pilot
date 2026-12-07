@@ -1,17 +1,39 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, useId } from 'vue'
-import { ChevronRight } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
+import { ChevronRight, ShieldCheck } from 'lucide-vue-next'
 import { Badge, Button } from '@/components/ui'
+import { usePluginStore } from '@/stores/plugins'
 import { isOnePanelBindingChanged, onePanelApi, onePanelErrorMessage, type OnePanelDomain, type OnePanelWebsite } from './api'
 import OnePanelEvidenceSheet from './OnePanelEvidenceSheet.vue'
 import { useOnePanelActions } from './useOnePanelActions'
 
 const props = defineProps<{ hostId: string; site: OnePanelWebsite; bindingRevision?: string }>()
 const emit = defineEmits<{ 'site-changed': []; 'binding-changed': [] }>()
+const router = useRouter()
+const pluginStore = usePluginStore()
+const isCertificatesEnabled = computed(() => pluginStore.isEnabled('certificates'))
 const bindingChanged = () => emit('binding-changed')
 const { available, request } = useOnePanelActions(() => props.hostId, () => props.bindingRevision, bindingChanged)
 const enabled = computed(() => props.site.status.trim().toLowerCase() === 'running')
 const canToggle = computed(() => props.site.type.trim().toLowerCase() !== 'stream' && ['running', 'stopped'].includes(props.site.status.trim().toLowerCase()))
+const canBindCert = computed(() => isCertificatesEnabled.value && props.site.type.trim().toLowerCase() !== 'stream')
+
+function bindManagedCertificate() {
+  if (!canBindCert.value) return
+  const siteName = props.site.primaryDomain || props.site.alias || ''
+  const query: Record<string, string> = {
+    action: 'bind_target',
+    targetType: 'one_panel_site',
+    hostId: props.hostId,
+    websiteId: String(props.site.id),
+  }
+  if (siteName) {
+    query.websiteName = siteName
+    query.domain = siteName
+  }
+  void router.push({ path: '/certificates', query })
+}
 
 function requestToggle() {
   const name = props.site.primaryDomain || props.site.alias
@@ -119,7 +141,22 @@ onBeforeUnmount(() => controller?.abort())
     <td class="px-2 py-1.5 whitespace-nowrap"><Badge :variant="status.variant" size="xs" title="1Panel 面板启用状态">{{ status.label }}</Badge></td>
     <td class="px-2 py-1.5 font-mono-num text-[11px] text-ink-2">{{ ports }}</td>
     <td class="px-2 py-1.5 text-ink-2 whitespace-nowrap">{{ siteType }}<span v-if="protocol !== '—'" class="font-mono-num text-ink-muted"> · {{ protocol }}</span></td>
-    <td class="px-2 py-1.5 text-[11px] text-ink-faint whitespace-nowrap">未读取</td>
+    <td class="px-2 py-1.5 text-[11px] text-ink-faint whitespace-nowrap">
+      <div class="inline-flex items-center gap-1.5">
+        <span>未读取</span>
+        <Button
+          v-if="canBindCert"
+          size="xs"
+          variant="ghost"
+          class="h-6 px-1.5 text-[11px] text-ink-muted hover:text-ink"
+          :title="`为 1Panel 站点 ${site.primaryDomain || site.alias || site.id} 绑定托管证书`"
+          @click.stop="bindManagedCertificate"
+        >
+          <ShieldCheck class="size-3 text-marker" aria-hidden="true" />
+          <span class="hidden xl:inline">绑定证书</span>
+        </Button>
+      </div>
+    </td>
     <td class="py-1.5 pl-2 pr-3 text-right text-[11px] text-ink-faint whitespace-nowrap">未探测</td>
   </tr>
   <tr v-if="expanded" :id="domainsId" class="bg-muted/30">
@@ -128,6 +165,15 @@ onBeforeUnmount(() => controller?.abort())
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="font-medium text-ink">域名绑定</p>
           <div class="flex flex-wrap items-center gap-1.5">
+            <Button
+              v-if="canBindCert"
+              size="xs"
+              variant="outline"
+              @click.stop="bindManagedCertificate"
+            >
+              <ShieldCheck class="size-3 text-marker" aria-hidden="true" />
+              绑定托管证书
+            </Button>
             <OnePanelEvidenceSheet :host-id="hostId" :target="{ kind: 'website', site }" :binding-revision="bindingRevision" @binding-changed="bindingChanged" />
             <Button v-if="canToggle" size="xs" :disabled="!available" @click="requestToggle">
               {{ enabled ? '停用站点' : '启用站点' }}

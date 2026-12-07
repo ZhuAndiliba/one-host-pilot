@@ -427,7 +427,7 @@ func scrubCredsFromError(err error, creds dnsProviderCreds) string {
 // ============================================================================
 
 func (s *Server) handleTestDNSProviders(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDomainsPluginEnabled(w, r) {
+	if !s.requireDNSAccountPoolEnabled(w, r) {
 		return
 	}
 	_ = s.ensureLegacyDNSAccountsMigrated(r.Context())

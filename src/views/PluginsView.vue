@@ -476,6 +476,7 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   service: '服务',
   domain: '域名',
   endpoint: '站点入口',
+  certificate: '自动证书',
   plugin: '插件',
   claude: 'Claude AI',
   bt_panel: '宝塔',

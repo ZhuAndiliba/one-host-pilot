@@ -18,6 +18,7 @@ export type BuiltinPluginId =
   | 'network'
   | 'nginx'
   | 'domains'
+  | 'certificates'
   | 'ssh'
   | 'web-ssh'
   | 'claude'
@@ -70,6 +71,7 @@ export type AuditTargetType =
   | 'service'
   | 'domain'
   | 'endpoint'
+  | 'certificate'
   | 'plugin'
   | 'claude'
   | 'bt_panel'
@@ -338,6 +340,8 @@ export interface NginxSite {
   configPath?: string
   tlsCertDomain?: string
   tlsDaysLeft?: number | null
+  sslCertificatePath?: string
+  sslCertificateKeyPath?: string
   httpCheckCode?: number | null
   linkedServiceId?: string
   linkedEndpointIds: string[]
@@ -915,6 +919,12 @@ export interface SyncDomainsResponse {
   auditLog?: AuditLogEntry
 }
 
+export interface DNSAccountCertificateRef {
+  certificateId: string
+  certificateName: string
+  usage?: 'default' | 'direct' | 'cname_delegation' | string
+}
+
 export interface DNSProviderAccountDTO {
   id: string
   provider: DNSProviderKind
@@ -926,6 +936,7 @@ export interface DNSProviderAccountDTO {
   lastTestOk?: boolean | null
   lastTestMessage?: string
   domainCount: number
+  certificateCount: number
   createdAt: string
   updatedAt: string
 }
@@ -957,6 +968,7 @@ export interface DeleteDNSProviderAccountRequest {
 export interface DNSProviderAccountMutationResponse {
   ok: boolean
   account?: DNSProviderAccountDTO
+  referencedByCertificates?: DNSAccountCertificateRef[]
   auditLog?: AuditLogEntry
   message: string
 }
@@ -1166,4 +1178,434 @@ export interface RemoteUpgradeProbeResponse {
   message: string
   output?: string
   auditLog?: AuditLogEntry
+}
+
+/* ============================================================================
+ * 13. 自动证书插件（certificates）— 多 ACME 账户管理
+ * ========================================================================== */
+
+export type ACMECAProvider =
+  | 'letsencrypt'
+  | 'letsencrypt_staging'
+  | 'zerossl'
+  | 'google'
+  | 'custom'
+
+export type ACMEAccountStatus = 'ready' | 'registered' | 'error'
+
+export interface ACMEAccountDTO {
+  id: string
+  name: string
+  caProvider: ACMECAProvider
+  directoryUrl: string
+  email: string
+  eabKid?: string
+  hasEabHmacKey: boolean
+  eabHmacKeyMasked?: string
+  hasAccountKey: boolean
+  accountKeyMasked: string
+  accountUri?: string
+  isDefault: boolean
+  status: ACMEAccountStatus | string
+  lastError?: string
+  certificateCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ACMEAccountsPayload {
+  accounts: ACMEAccountDTO[]
+}
+
+export interface UpsertACMEAccountRequest {
+  name?: string
+  caProvider?: ACMECAProvider
+  directoryUrl?: string
+  email: string
+  eabKid?: string
+  eabHmacKey?: string
+  clearEab?: boolean
+  isDefault?: boolean
+  actor?: string
+}
+
+export interface DeleteACMEAccountRequest {
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface ACMEAccountMutationResponse {
+  ok: boolean
+  account?: ACMEAccountDTO
+  referencedByCertificates?: DNSAccountCertificateRef[]
+  auditLog?: AuditLogEntry
+  message: string
+}
+
+export type CertKeyAlgorithm = 'ec256' | 'rsa2048' | 'rsa4096'
+
+export type CertValidationMode = 'direct' | 'cname_delegation'
+
+export type ManagedCertStatus = 'pending' | 'issuing' | 'issued' | 'renew_due' | 'failed'
+
+export type CertRunAction = 'issue' | 'renew' | 'deploy' | 'catchup_deploy'
+
+export type CertRunStatus = 'running' | 'success' | 'failed' | 'blocked'
+
+export type CertDownloadPart = 'fullchain' | 'privkey' | 'bundle'
+
+export interface CertificateDomainValidationRule {
+  domain: string
+  mode: CertValidationMode
+  dnsAccountId?: string
+  dnsAccountName?: string
+  dnsProvider?: string
+  delegationTargetFqdn?: string
+  challengeRecordName?: string
+}
+
+export interface CertificateTargetSummaryDTO {
+  total: number
+  enabled: number
+  synced: number
+  pendingCatchup: number
+  failed: number
+}
+
+export interface ManagedCertificateDTO {
+  id: string
+  name: string
+  acmeAccountId: string
+  acmeAccountName?: string
+  acmeCaProvider?: ACMECAProvider | string
+  domains: string[]
+  registeredDomainId?: string
+  hostnameEndpointId?: string
+  keyAlgorithm: CertKeyAlgorithm
+  validationMode: CertValidationMode
+  defaultDnsAccountId?: string
+  defaultDnsAccountName?: string
+  defaultDnsProvider?: string
+  delegationTargetFqdn?: string
+  validationRules: CertificateDomainValidationRule[]
+  autoRenew: boolean
+  renewBeforeDays: number
+  status: ManagedCertStatus
+  hasCertificate: boolean
+  certSerial?: string
+  certFingerprint?: string
+  certIssuer?: string
+  certNotBefore?: string
+  certNotAfter?: string
+  daysLeft: number | null
+  certSans: string[]
+  lastIssuedAt?: string
+  lastError?: string
+  consecutiveFailures: number
+  nextRetryAt?: string
+  targetSummary: CertificateTargetSummaryDTO
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ManagedCertificatesSummaryDTO {
+  total: number
+  issued: number
+  pending: number
+  expiringSoon: number
+  failed: number
+  issueFailed: number
+  pendingCatchup: number
+  deployFailed: number
+  attentionCount: number
+}
+
+export interface ManagedCertificatesPayload {
+  certificates: ManagedCertificateDTO[]
+  summary: ManagedCertificatesSummaryDTO
+}
+
+export interface CertificateRunDTO {
+  id: string
+  certificateId: string
+  targetId?: string
+  targetName?: string
+  action: CertRunAction | string
+  triggerSource: string
+  actor: string
+  status: CertRunStatus | string
+  summary: string
+  output?: string
+  errorMessage?: string
+  certFingerprint?: string
+  startedAt: string
+  finishedAt?: string
+}
+
+export interface ManagedCertificateDetailPayload {
+  certificate: ManagedCertificateDTO
+  targets: CertificateDeployTargetDTO[]
+  runs: CertificateRunDTO[]
+}
+
+export interface CertificateRunsPayload {
+  certificateId: string
+  runs: CertificateRunDTO[]
+}
+
+export interface UpsertManagedCertificateRequest {
+  name?: string
+  acmeAccountId: string
+  domains: string[]
+  registeredDomainId?: string
+  hostnameEndpointId?: string
+  keyAlgorithm?: CertKeyAlgorithm
+  validationMode?: CertValidationMode
+  defaultDnsAccountId?: string
+  delegationTargetFqdn?: string
+  validationRules?: CertificateDomainValidationRule[]
+  autoRenew?: boolean
+  renewBeforeDays?: number
+  actor?: string
+}
+
+export interface DeleteManagedCertificateRequest {
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface IssueManagedCertificateRequest {
+  forceReissue?: boolean
+  viaConfirmation?: boolean
+  actor?: string
+}
+
+export interface ManagedCertificateMutationResponse {
+  ok: boolean
+  certificate?: ManagedCertificateDTO
+  run?: CertificateRunDTO
+  auditLog?: AuditLogEntry
+  message: string
+}
+
+export interface VerifyCNAMEDelegationItemInput {
+  domain: string
+  delegationTargetFqdn: string
+}
+
+export interface VerifyCNAMEDelegationRequest {
+  domain?: string
+  domains?: string[]
+  delegationTargetFqdn?: string
+  items?: VerifyCNAMEDelegationItemInput[]
+}
+
+export interface VerifyCNAMEDelegationResultItem {
+  domain: string
+  challengeFqdn: string
+  expectedTarget: string
+  observedCname?: string
+  matched: boolean
+  guidance: string
+  message: string
+}
+
+export interface VerifyCNAMEDelegationResponse {
+  ok: boolean
+  results: VerifyCNAMEDelegationResultItem[]
+  message: string
+}
+
+export type CertDeployTargetType = 'managed_host_file' | 'one_panel_site' | 'bt_panel_site'
+
+export type CertDeployTargetStatus =
+  | 'idle'
+  | 'synced'
+  | 'pending_retry'
+  | 'blocked_disconnected'
+  | 'failed'
+
+export type CertHostReloadAction =
+  | 'none'
+  | 'nginx_reload'
+  | 'systemd_reload'
+  | 'systemd_restart'
+  | 'docker_restart'
+  | 'docker_nginx_reload'
+  | 'custom_shell'
+
+export type BtSiteType = 'classic' | 'docker'
+
+export interface ManagedHostFileTargetConfig {
+  certPath: string
+  keyPath: string
+  reloadAction: CertHostReloadAction
+  systemdUnit?: string
+  dockerContainer?: string
+  customShellCommand?: string
+  rollbackOnFailure?: boolean
+  sourceNginxSiteName?: string
+}
+
+export type CertOnePanelDeployMode = 'ssl_id' | 'website_id'
+
+export interface OnePanelSiteTargetConfig {
+  deployMode: CertOnePanelDeployMode
+  sslId?: number
+  sslPrimaryDomain?: string
+  websiteId?: number
+  websiteName?: string
+  description?: string
+}
+
+export interface OnePanelSSLCertMetadata {
+  id: number
+  primaryDomain: string
+  domains: string[]
+  provider?: string
+  issuer?: string
+  organization?: string
+  status?: string
+  startDate?: string
+  expireDate?: string
+  description?: string
+  autoRenew: boolean
+}
+
+export interface OnePanelWebsiteOption {
+  id: number
+  primaryDomain: string
+  alias: string
+  type: string
+  status: string
+  protocol: string
+}
+
+export interface CertificateOnePanelHostOptionsResponse {
+  hostId: string
+  hostName: string
+  pluginEnabled: boolean
+  configured: boolean
+  apiVersion?: string
+  openRestyNotDetected?: boolean
+  websites: OnePanelWebsiteOption[]
+  certificates: OnePanelSSLCertMetadata[]
+  message?: string
+}
+
+export interface BtPanelSiteTargetConfig {
+  siteName: string
+  siteType: BtSiteType
+  siteId?: number
+  projectType?: string
+}
+
+export interface CertificateBtPanelSiteOption {
+  id: number
+  name: string
+  siteType: BtSiteType
+  projectType: string
+  status: string
+  path?: string
+  ps?: string
+}
+
+export interface CertificateHostBtPanelSitesPayload {
+  hostId: string
+  pluginEnabled: boolean
+  bound: boolean
+  panelUrl?: string
+  btVersion?: string
+  sites: CertificateBtPanelSiteOption[]
+}
+
+export type CertificateDeployTargetConfig = Record<string, unknown> &
+  Partial<ManagedHostFileTargetConfig> &
+  Partial<OnePanelSiteTargetConfig> &
+  Partial<BtPanelSiteTargetConfig>
+
+export interface CertificateDeployTargetDTO {
+  id: string
+  managedCertificateId: string
+  name: string
+  enabled: boolean
+  targetType: CertDeployTargetType | string
+  hostId: string
+  hostName?: string
+  hostProbeStatus?: ProbeStatus | string
+  config: CertificateDeployTargetConfig
+  lastDeployedFingerprint?: string
+  needsSync: boolean
+  status: CertDeployTargetStatus | string
+  lastDeployedAt?: string
+  lastError?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CertificateDeployTargetsPayload {
+  certificateId: string
+  targets: CertificateDeployTargetDTO[]
+}
+
+export interface UpsertCertificateDeployTargetRequest {
+  name?: string
+  enabled?: boolean
+  targetType: CertDeployTargetType | string
+  hostId: string
+  config: CertificateDeployTargetConfig
+  viaConfirmation?: boolean
+  actor?: string
+}
+
+export interface DeleteCertificateDeployTargetRequest {
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface CertificateDeployTargetMutationResponse {
+  ok: boolean
+  target?: CertificateDeployTargetDTO
+  certificate?: ManagedCertificateDTO
+  auditLog?: AuditLogEntry
+  message: string
+}
+
+export interface DeployCertificateRequest {
+  actor?: string
+  viaConfirmation: boolean
+}
+
+export interface CertificateDeployItemResult {
+  targetId: string
+  targetName: string
+  hostId: string
+  hostName?: string
+  ok: boolean
+  error?: string
+  pluginId?: string
+  blocked?: boolean
+  rolledBack?: boolean
+  httpStatus: number
+  status: CertDeployTargetStatus | string
+  message: string
+  target?: CertificateDeployTargetDTO
+  run?: CertificateRunDTO
+  auditLog?: AuditLogEntry
+}
+
+export interface DeployCertificateResponse {
+  ok: boolean
+  error?: string
+  pluginId?: string
+  certificate?: ManagedCertificateDTO
+  target?: CertificateDeployTargetDTO
+  run?: CertificateRunDTO
+  auditLog?: AuditLogEntry
+  totalTargets: number
+  succeededCount: number
+  blockedCount: number
+  failedCount: number
+  results: CertificateDeployItemResult[]
+  message: string
 }

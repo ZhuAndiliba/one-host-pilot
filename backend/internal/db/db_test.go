@@ -28,6 +28,11 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	found020 := false
 	found022 := false
 	found023 := false
+	found024 := false
+	found025 := false
+	found026 := false
+	found027 := false
+	found028 := false
 	for _, f := range files {
 		if f == "012_claude_full_access.sql" {
 			found012 = true
@@ -59,6 +64,21 @@ func TestListMigrationsContainsInit(t *testing.T) {
 		if f == "023_audit_operation_phases.sql" {
 			found023 = true
 		}
+		if f == "024_claude_permission_matrix.sql" {
+			found024 = true
+		}
+		if f == "025_metric_snapshots_retention_index.sql" {
+			found025 = true
+		}
+		if f == "026_certificates_acme_accounts.sql" {
+			found026 = true
+		}
+		if f == "027_managed_certificates.sql" {
+			found027 = true
+		}
+		if f == "028_certificate_deploy_targets.sql" {
+			found028 = true
+		}
 	}
 	if !found012 {
 		t.Fatalf("expected 012_claude_full_access.sql in migrations, got %v", files)
@@ -89,6 +109,21 @@ func TestListMigrationsContainsInit(t *testing.T) {
 	}
 	if !found023 {
 		t.Fatalf("expected 023_audit_operation_phases.sql in migrations, got %v", files)
+	}
+	if !found024 {
+		t.Fatalf("expected 024_claude_permission_matrix.sql in migrations, got %v", files)
+	}
+	if !found025 {
+		t.Fatalf("expected 025_metric_snapshots_retention_index.sql in migrations, got %v", files)
+	}
+	if !found026 {
+		t.Fatalf("expected 026_certificates_acme_accounts.sql in migrations, got %v", files)
+	}
+	if !found027 {
+		t.Fatalf("expected 027_managed_certificates.sql in migrations, got %v", files)
+	}
+	if !found028 {
+		t.Fatalf("expected 028_certificate_deploy_targets.sql in migrations, got %v", files)
 	}
 
 	raw, err := fs.ReadFile(migrations.FS, "001_init.sql")
@@ -504,5 +539,247 @@ func TestMigrateLiveDatabase(t *testing.T) {
 	}
 	if err := tx022.Rollback(ctx); err != nil {
 		t.Fatalf("rollback tx022: %v", err)
+	}
+
+	// Verify 026_certificates_acme_accounts.sql creates acme_accounts & dns_account_certificate_refs
+	// with CHECK constraints and ON DELETE RESTRICT foreign key.
+	var migration026CertsApplied, acmeTableExists, refsTableExists bool
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '026_certificates_acme_accounts.sql'),
+			to_regclass('public.acme_accounts') IS NOT NULL,
+			to_regclass('public.dns_account_certificate_refs') IS NOT NULL
+	`).Scan(&migration026CertsApplied, &acmeTableExists, &refsTableExists)
+	if err != nil {
+		t.Fatalf("check 026_certificates_acme_accounts schema: %v", err)
+	}
+	if !migration026CertsApplied || !acmeTableExists || !refsTableExists {
+		t.Fatalf("expected 026_certificates_acme_accounts.sql tables, got applied=%v acme=%v refs=%v",
+			migration026CertsApplied, acmeTableExists, refsTableExists)
+	}
+
+	tx024, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx for 024 check: %v", err)
+	}
+	defer func() { _ = tx024.Rollback(ctx) }()
+
+	for _, provider := range []string{"letsencrypt", "letsencrypt_staging", "zerossl", "google", "custom"} {
+		if _, err := tx024.Exec(ctx, `
+			INSERT INTO acme_accounts (id, name, ca_provider, directory_url, email, account_key_enc)
+			VALUES ($1, $2, $3, 'https://acme.example.test/directory', 'ops@example.com', 'v1:enc')
+		`, "test-db-acme-"+provider, "Test "+provider, provider); err != nil {
+			t.Fatalf("expected acme_accounts to accept ca_provider %q, got: %v", provider, err)
+		}
+	}
+	if _, err := tx024.Exec(ctx, `SAVEPOINT invalid_acme_provider`); err != nil {
+		t.Fatalf("savepoint invalid_acme_provider: %v", err)
+	}
+	if _, err := tx024.Exec(ctx, `
+		INSERT INTO acme_accounts (id, name, ca_provider, directory_url, email, account_key_enc)
+		VALUES ('test-db-acme-bad', 'Bad', 'unknown_ca', 'https://acme.example.test/directory', 'ops@example.com', 'v1:enc')
+	`); err == nil {
+		t.Fatal("expected acme_accounts CHECK constraint to reject 'unknown_ca'")
+	}
+	if _, err := tx024.Exec(ctx, `ROLLBACK TO SAVEPOINT invalid_acme_provider`); err != nil {
+		t.Fatalf("rollback savepoint invalid_acme_provider: %v", err)
+	}
+
+	// Verify dns_account_certificate_refs FK ON DELETE RESTRICT prevents deleting referenced DNS account.
+	if _, err := tx024.Exec(ctx, `
+		INSERT INTO dns_provider_accounts (id, provider, name)
+		VALUES ('test-db-dns-ref', 'cloudflare', 'Ref Test')
+	`); err != nil {
+		t.Fatalf("insert synthetic dns_provider_account: %v", err)
+	}
+	if _, err := tx024.Exec(ctx, `
+		INSERT INTO dns_account_certificate_refs (account_id, certificate_id, certificate_name, usage)
+		VALUES ('test-db-dns-ref', 'cert-ref-1', 'app.example.com', 'cname_delegation')
+	`); err != nil {
+		t.Fatalf("insert dns_account_certificate_refs: %v", err)
+	}
+	if _, err := tx024.Exec(ctx, `SAVEPOINT delete_referenced_dns`); err != nil {
+		t.Fatalf("savepoint delete_referenced_dns: %v", err)
+	}
+	if _, err := tx024.Exec(ctx, `DELETE FROM dns_provider_accounts WHERE id = 'test-db-dns-ref'`); err == nil {
+		t.Fatal("expected ON DELETE RESTRICT on dns_account_certificate_refs to block deleting referenced DNS account")
+	}
+	if _, err := tx024.Exec(ctx, `ROLLBACK TO SAVEPOINT delete_referenced_dns`); err != nil {
+		t.Fatalf("rollback savepoint delete_referenced_dns: %v", err)
+	}
+	if err := tx024.Rollback(ctx); err != nil {
+		t.Fatalf("rollback tx024: %v", err)
+	}
+
+	// Verify 027_managed_certificates.sql creates managed_certificates and certificate_runs
+	// with CHECK constraints, ON DELETE RESTRICT on acme_account_id, and ON DELETE CASCADE on runs.
+	var migration027Applied, certsTableExists, runsTableExists bool
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '027_managed_certificates.sql'),
+			to_regclass('public.managed_certificates') IS NOT NULL,
+			to_regclass('public.certificate_runs') IS NOT NULL
+	`).Scan(&migration027Applied, &certsTableExists, &runsTableExists)
+	if err != nil {
+		t.Fatalf("check 027_managed_certificates schema: %v", err)
+	}
+	if !migration027Applied || !certsTableExists || !runsTableExists {
+		t.Fatalf("expected 027_managed_certificates.sql tables, got applied=%v certs=%v runs=%v",
+			migration027Applied, certsTableExists, runsTableExists)
+	}
+
+	tx025, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx for 025 check: %v", err)
+	}
+	defer func() { _ = tx025.Rollback(ctx) }()
+
+	if _, err := tx025.Exec(ctx, `
+		INSERT INTO acme_accounts (id, name, ca_provider, directory_url, email, account_key_enc)
+		VALUES ('test-db-acme-025', 'ACME 025', 'letsencrypt', 'https://acme.example.test/directory', 'ops@example.com', 'v1:enc')
+	`); err != nil {
+		t.Fatalf("insert synthetic acme_account for 025: %v", err)
+	}
+	if _, err := tx025.Exec(ctx, `
+		INSERT INTO managed_certificates (id, name, acme_account_id, domains_json, key_algorithm, validation_mode, status)
+		VALUES ('test-db-cert-025', 'app.example.com', 'test-db-acme-025', '["app.example.com"]'::jsonb, 'ec256', 'direct', 'pending')
+	`); err != nil {
+		t.Fatalf("insert managed_certificate: %v", err)
+	}
+
+	// Invalid key_algorithm must fail CHECK constraint.
+	if _, err := tx025.Exec(ctx, `SAVEPOINT invalid_key_algo`); err != nil {
+		t.Fatalf("savepoint invalid_key_algo: %v", err)
+	}
+	if _, err := tx025.Exec(ctx, `
+		UPDATE managed_certificates SET key_algorithm = 'ed25519' WHERE id = 'test-db-cert-025'
+	`); err == nil {
+		t.Fatal("expected managed_certificates CHECK constraint to reject 'ed25519'")
+	}
+	if _, err := tx025.Exec(ctx, `ROLLBACK TO SAVEPOINT invalid_key_algo`); err != nil {
+		t.Fatalf("rollback savepoint invalid_key_algo: %v", err)
+	}
+
+	// ON DELETE RESTRICT must block deleting an ACME account referenced by a managed certificate.
+	if _, err := tx025.Exec(ctx, `SAVEPOINT delete_referenced_acme`); err != nil {
+		t.Fatalf("savepoint delete_referenced_acme: %v", err)
+	}
+	if _, err := tx025.Exec(ctx, `DELETE FROM acme_accounts WHERE id = 'test-db-acme-025'`); err == nil {
+		t.Fatal("expected ON DELETE RESTRICT on managed_certificates.acme_account_id to block deleting referenced ACME account")
+	}
+	if _, err := tx025.Exec(ctx, `ROLLBACK TO SAVEPOINT delete_referenced_acme`); err != nil {
+		t.Fatalf("rollback savepoint delete_referenced_acme: %v", err)
+	}
+
+	// certificate_runs must accept valid runs and cascade-delete when managed_certificate is deleted.
+	if _, err := tx025.Exec(ctx, `
+		INSERT INTO certificate_runs (id, certificate_id, action, trigger_source, actor, status, summary)
+		VALUES ('test-db-run-025', 'test-db-cert-025', 'issue', 'manual', 'admin', 'success', 'issued')
+	`); err != nil {
+		t.Fatalf("insert certificate_run: %v", err)
+	}
+	if _, err := tx025.Exec(ctx, `DELETE FROM managed_certificates WHERE id = 'test-db-cert-025'`); err != nil {
+		t.Fatalf("delete managed_certificate: %v", err)
+	}
+	var remainingRuns int
+	if err := tx025.QueryRow(ctx, `SELECT COUNT(*) FROM certificate_runs WHERE id = 'test-db-run-025'`).Scan(&remainingRuns); err != nil {
+		t.Fatalf("count remaining runs: %v", err)
+	}
+	if remainingRuns != 0 {
+		t.Fatalf("expected certificate_runs ON DELETE CASCADE, got %d remaining", remainingRuns)
+	}
+	if err := tx025.Rollback(ctx); err != nil {
+		t.Fatalf("rollback tx025: %v", err)
+	}
+
+	// Verify 028_certificate_deploy_targets.sql creates certificate_deploy_targets with
+	// target_type / status CHECK constraints and ON DELETE CASCADE on managed_certificate_id.
+	var migration028Applied, targetsTableExists bool
+	err = pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM schema_migrations WHERE version = '028_certificate_deploy_targets.sql'),
+			to_regclass('public.certificate_deploy_targets') IS NOT NULL
+	`).Scan(&migration028Applied, &targetsTableExists)
+	if err != nil {
+		t.Fatalf("check 028_certificate_deploy_targets schema: %v", err)
+	}
+	if !migration028Applied || !targetsTableExists {
+		t.Fatalf("expected 028_certificate_deploy_targets.sql table, got applied=%v targets=%v",
+			migration028Applied, targetsTableExists)
+	}
+
+	tx026, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx for 026 check: %v", err)
+	}
+	defer func() { _ = tx026.Rollback(ctx) }()
+
+	if _, err := tx026.Exec(ctx, `
+		INSERT INTO acme_accounts (id, name, ca_provider, directory_url, email, account_key_enc)
+		VALUES ('test-db-acme-026', 'ACME 026', 'letsencrypt', 'https://acme.example.test/directory', 'ops@example.com', 'v1:enc')
+	`); err != nil {
+		t.Fatalf("insert synthetic acme_account for 026: %v", err)
+	}
+	if _, err := tx026.Exec(ctx, `
+		INSERT INTO managed_certificates (id, name, acme_account_id, domains_json, key_algorithm, validation_mode, status)
+		VALUES ('test-db-cert-026', 'deploy.example.com', 'test-db-acme-026', '["deploy.example.com"]'::jsonb, 'ec256', 'direct', 'issued')
+	`); err != nil {
+		t.Fatalf("insert synthetic managed_certificate for 026: %v", err)
+	}
+
+	for _, tt := range []string{"managed_host_file", "one_panel_site", "bt_panel_site"} {
+		if _, err := tx026.Exec(ctx, `
+			INSERT INTO certificate_deploy_targets (id, managed_certificate_id, name, enabled, target_type, host_id, config_json, status)
+			VALUES ($1, 'test-db-cert-026', $2, TRUE, $3, 'host-026', '{}'::jsonb, 'idle')
+		`, "test-db-tgt-"+tt, "Target "+tt, tt); err != nil {
+			t.Fatalf("expected certificate_deploy_targets to accept target_type %q, got: %v", tt, err)
+		}
+	}
+	for _, st := range []string{"idle", "synced", "pending_retry", "blocked_disconnected", "failed"} {
+		if _, err := tx026.Exec(ctx, `
+			UPDATE certificate_deploy_targets SET status = $1 WHERE id = 'test-db-tgt-managed_host_file'
+		`, st); err != nil {
+			t.Fatalf("expected certificate_deploy_targets to accept status %q, got: %v", st, err)
+		}
+	}
+
+	if _, err := tx026.Exec(ctx, `SAVEPOINT invalid_target_type`); err != nil {
+		t.Fatalf("savepoint invalid_target_type: %v", err)
+	}
+	if _, err := tx026.Exec(ctx, `
+		INSERT INTO certificate_deploy_targets (id, managed_certificate_id, name, enabled, target_type, host_id)
+		VALUES ('test-db-tgt-bad', 'test-db-cert-026', 'Bad', TRUE, 'webhook', 'host-026')
+	`); err == nil {
+		t.Fatal("expected certificate_deploy_targets CHECK constraint to reject invalid target_type")
+	}
+	if _, err := tx026.Exec(ctx, `ROLLBACK TO SAVEPOINT invalid_target_type`); err != nil {
+		t.Fatalf("rollback savepoint invalid_target_type: %v", err)
+	}
+
+	if _, err := tx026.Exec(ctx, `SAVEPOINT invalid_target_status`); err != nil {
+		t.Fatalf("savepoint invalid_target_status: %v", err)
+	}
+	if _, err := tx026.Exec(ctx, `
+		UPDATE certificate_deploy_targets SET status = 'unknown_status' WHERE id = 'test-db-tgt-managed_host_file'
+	`); err == nil {
+		t.Fatal("expected certificate_deploy_targets CHECK constraint to reject invalid status")
+	}
+	if _, err := tx026.Exec(ctx, `ROLLBACK TO SAVEPOINT invalid_target_status`); err != nil {
+		t.Fatalf("rollback savepoint invalid_target_status: %v", err)
+	}
+
+	// ON DELETE CASCADE must remove all targets when parent managed_certificate is deleted.
+	if _, err := tx026.Exec(ctx, `DELETE FROM managed_certificates WHERE id = 'test-db-cert-026'`); err != nil {
+		t.Fatalf("delete managed_certificate for 026 cascade: %v", err)
+	}
+	var remainingTargets int
+	if err := tx026.QueryRow(ctx, `SELECT COUNT(*) FROM certificate_deploy_targets WHERE managed_certificate_id = 'test-db-cert-026'`).Scan(&remainingTargets); err != nil {
+		t.Fatalf("count remaining targets: %v", err)
+	}
+	if remainingTargets != 0 {
+		t.Fatalf("expected certificate_deploy_targets ON DELETE CASCADE, got %d remaining", remainingTargets)
+	}
+	if err := tx026.Rollback(ctx); err != nil {
+		t.Fatalf("rollback tx026: %v", err)
 	}
 }

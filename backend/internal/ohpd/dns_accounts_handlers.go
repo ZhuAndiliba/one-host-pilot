@@ -192,12 +192,62 @@ func (s *Server) decryptDNSAccountCreds(rec *DNSProviderAccountRecord) (dnsProvi
 	}, nil
 }
 
+// requireDNSAccountPoolEnabled grants access to the shared DNS provider account
+// pool whenever EITHER `domains` OR `certificates` is enabled. When both plugins
+// are disabled, it writes HTTP 403 plugin_disabled and returns false.
+func (s *Server) requireDNSAccountPoolEnabled(w http.ResponseWriter, r *http.Request) bool {
+	domainsOn, err := s.store.IsPluginEnabled(r.Context(), domainsPluginID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to verify domains plugin state")
+		return false
+	}
+	if domainsOn {
+		return true
+	}
+	certsOn, err := s.store.IsPluginEnabled(r.Context(), certificatesPluginID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to verify certificates plugin state")
+		return false
+	}
+	if certsOn {
+		return true
+	}
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"ok":        false,
+		"error":     "plugin_disabled",
+		"pluginId":  domainsPluginID,
+		"pluginIds": []string{domainsPluginID, certificatesPluginID},
+		"message":   "域名资产与自动证书插件均已停用，无法访问共享 DNS 账号池。",
+	})
+	return false
+}
+
+func formatDNSAccountCertRefSummary(refs []protocol.DNSAccountCertificateRef) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		label := strings.TrimSpace(ref.CertificateName)
+		if label == "" {
+			label = ref.CertificateID
+		} else if ref.CertificateID != "" {
+			label = fmt.Sprintf("%s (%s)", label, ref.CertificateID)
+		}
+		if ref.Usage == "cname_delegation" {
+			label += " [DNS 验证委派]"
+		}
+		parts = append(parts, label)
+	}
+	return strings.Join(parts, "、")
+}
+
 // ============================================================================
-// GET /api/v1/domains/accounts
+// GET /api/v1/dns/accounts & GET /api/v1/domains/accounts
 // ============================================================================
 
 func (s *Server) handleListDNSProviderAccounts(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDomainsPluginEnabled(w, r) {
+	if !s.requireDNSAccountPoolEnabled(w, r) {
 		return
 	}
 	if err := s.ensureLegacyDNSAccountsMigrated(r.Context()); err != nil {
@@ -210,9 +260,14 @@ func (s *Server) handleListDNSProviderAccounts(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("list dns provider accounts failed: %v", err))
 		return
 	}
+	certCounts, err := s.store.CountDNSAccountCertificateRefs(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("count dns account certificate refs failed: %v", err))
+		return
+	}
 	dtos := make([]protocol.DNSProviderAccountDTO, 0, len(records))
 	for i := range records {
-		dtos = append(dtos, records[i].ToDTO(counts[records[i].ID]))
+		dtos = append(dtos, records[i].ToDTO(counts[records[i].ID], certCounts[records[i].ID]))
 	}
 	writeJSON(w, http.StatusOK, protocol.DNSProviderAccountsPayload{
 		Accounts: dtos,
@@ -220,11 +275,11 @@ func (s *Server) handleListDNSProviderAccounts(w http.ResponseWriter, r *http.Re
 }
 
 // ============================================================================
-// POST /api/v1/domains/accounts
+// POST /api/v1/dns/accounts & POST /api/v1/domains/accounts
 // ============================================================================
 
 func (s *Server) handleCreateDNSProviderAccount(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDomainsPluginEnabled(w, r) {
+	if !s.requireDNSAccountPoolEnabled(w, r) {
 		return
 	}
 	_ = s.ensureLegacyDNSAccountsMigrated(r.Context())
@@ -369,7 +424,7 @@ func (s *Server) handleCreateDNSProviderAccount(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	dto := saved.ToDTO(0)
+	dto := saved.ToDTO(0, 0)
 	var maskedPreview string
 	switch provider {
 	case string(dnsprovider.ProviderCloudflare):
@@ -403,11 +458,11 @@ func (s *Server) handleCreateDNSProviderAccount(w http.ResponseWriter, r *http.R
 }
 
 // ============================================================================
-// PUT /api/v1/domains/accounts/{id}
+// PUT /api/v1/dns/accounts/{id} & PUT /api/v1/domains/accounts/{id}
 // ============================================================================
 
 func (s *Server) handleUpdateDNSProviderAccount(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDomainsPluginEnabled(w, r) {
+	if !s.requireDNSAccountPoolEnabled(w, r) {
 		return
 	}
 	_ = s.ensureLegacyDNSAccountsMigrated(r.Context())
@@ -555,7 +610,8 @@ func (s *Server) handleUpdateDNSProviderAccount(w http.ResponseWriter, r *http.R
 	}
 
 	_, counts, _ := s.store.ListDNSProviderAccounts(r.Context())
-	dto := saved.ToDTO(counts[saved.ID])
+	certCounts, _ := s.store.CountDNSAccountCertificateRefs(r.Context())
+	dto := saved.ToDTO(counts[saved.ID], certCounts[saved.ID])
 
 	detail := fmt.Sprintf("已更新 %s 账号「%s」（启用=%t）。", saved.Provider, saved.Name, saved.Enabled)
 	if len(rotated) > 0 {
@@ -583,11 +639,11 @@ func (s *Server) handleUpdateDNSProviderAccount(w http.ResponseWriter, r *http.R
 }
 
 // ============================================================================
-// DELETE /api/v1/domains/accounts/{id}
+// DELETE /api/v1/dns/accounts/{id} & DELETE /api/v1/domains/accounts/{id}
 // ============================================================================
 
 func (s *Server) handleDeleteDNSProviderAccount(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDomainsPluginEnabled(w, r) {
+	if !s.requireDNSAccountPoolEnabled(w, r) {
 		return
 	}
 	_ = s.ensureLegacyDNSAccountsMigrated(r.Context())
@@ -616,6 +672,37 @@ func (s *Server) handleDeleteDNSProviderAccount(w http.ResponseWriter, r *http.R
 	}
 	now := s.now().UTC()
 
+	// Reference protection: refuse deleting any shared DNS account still referenced
+	// by managed certificates or DNS validation delegation rules.
+	certRefs, err := s.store.ListDNSAccountCertificateRefs(r.Context(), existing.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("check dns account certificate references failed: %v", err))
+		return
+	}
+	if len(certRefs) > 0 {
+		refSummary := formatDNSAccountCertRefSummary(certRefs)
+		msg := fmt.Sprintf("该 DNS 账号仍被 %d 条托管证书或 DNS 验证委派规则引用（%s），请先解绑后再删除。", len(certRefs), refSummary)
+		auditEntry, _ := s.store.AppendAuditLog(r.Context(), AuditLogInput{
+			ID:              NewID("aud"),
+			CreatedAt:       now,
+			Actor:           actor,
+			HostID:          "global",
+			TargetType:      "domain",
+			TargetLabel:     fmt.Sprintf("%s (%s)", existing.Name, existing.Provider),
+			Action:          "dns_account_delete",
+			Result:          protocol.AuditResultBlocked,
+			Detail:          msg,
+			ViaConfirmation: req.ViaConfirmation,
+		})
+		writeJSON(w, http.StatusConflict, protocol.DNSProviderAccountMutationResponse{
+			OK:                       false,
+			ReferencedByCertificates: certRefs,
+			AuditLog:                 &auditEntry,
+			Message:                  msg,
+		})
+		return
+	}
+
 	if !req.ViaConfirmation {
 		auditEntry, _ := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			ID:              NewID("aud"),
@@ -642,12 +729,38 @@ func (s *Server) handleDeleteDNSProviderAccount(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusNotFound, "dns provider account not found")
 			return
 		}
+		if errors.Is(err, ErrResourceInUse) {
+			latestRefs, _ := s.store.ListDNSAccountCertificateRefs(r.Context(), existing.ID)
+			msg := "该 DNS 账号仍被托管证书或 DNS 验证委派规则引用，请先解绑后再删除。"
+			if len(latestRefs) > 0 {
+				msg = fmt.Sprintf("该 DNS 账号仍被 %d 条托管证书或 DNS 验证委派规则引用（%s），请先解绑后再删除。", len(latestRefs), formatDNSAccountCertRefSummary(latestRefs))
+			}
+			auditEntry, _ := s.store.AppendAuditLog(r.Context(), AuditLogInput{
+				ID:              NewID("aud"),
+				CreatedAt:       now,
+				Actor:           actor,
+				HostID:          "global",
+				TargetType:      "domain",
+				TargetLabel:     fmt.Sprintf("%s (%s)", existing.Name, existing.Provider),
+				Action:          "dns_account_delete",
+				Result:          protocol.AuditResultBlocked,
+				Detail:          msg,
+				ViaConfirmation: req.ViaConfirmation,
+			})
+			writeJSON(w, http.StatusConflict, protocol.DNSProviderAccountMutationResponse{
+				OK:                       false,
+				ReferencedByCertificates: latestRefs,
+				AuditLog:                 &auditEntry,
+				Message:                  msg,
+			})
+			return
+		}
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("delete dns provider account failed: %v", err))
 		return
 	}
 	s.clearLegacyPluginSecretsForAccount(r.Context(), existing.ID, now)
 
-	dto := existing.ToDTO(0)
+	dto := existing.ToDTO(0, 0)
 	auditEntry, _ := s.store.AppendAuditLog(r.Context(), AuditLogInput{
 		ID:              NewID("aud"),
 		CreatedAt:       now,
@@ -670,11 +783,11 @@ func (s *Server) handleDeleteDNSProviderAccount(w http.ResponseWriter, r *http.R
 }
 
 // ============================================================================
-// POST /api/v1/domains/accounts/{id}/test
+// POST /api/v1/dns/accounts/{id}/test & POST /api/v1/domains/accounts/{id}/test
 // ============================================================================
 
 func (s *Server) handleTestDNSProviderAccount(w http.ResponseWriter, r *http.Request) {
-	if !s.requireDomainsPluginEnabled(w, r) {
+	if !s.requireDNSAccountPoolEnabled(w, r) {
 		return
 	}
 	_ = s.ensureLegacyDNSAccountsMigrated(r.Context())

@@ -1170,6 +1170,7 @@ const TOOL_DISPLAY_MAP: Record<string, ToolDisplayMeta> = {
   get_host_detail: { label: '查看主机详情', icon: Server },
   list_services: { label: '查询业务服务', icon: Layers },
   list_domains: { label: '查询域名列表', icon: Globe },
+  list_certificates: { label: '查询托管证书', icon: ShieldCheck },
   read_docker_logs: { label: '查看容器日志', icon: Terminal },
   inspect_docker: { label: '检查容器配置', icon: Layers },
   read_compose_file: { label: '读取 Compose 配置', icon: Wrench },

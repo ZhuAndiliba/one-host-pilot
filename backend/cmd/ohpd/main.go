@@ -75,6 +75,7 @@ Environment variables:
   OHP_STALE_THRESHOLD_SEC     Repeated sample staleness threshold in seconds (default 120)
   OHP_DISCONNECT_THRESHOLD_SEC Heartbeat disconnect threshold in seconds (default 180)
   OHP_SWEEP_INTERVAL_SEC      Background freshness sweeper interval
+  OHP_CERT_SWEEP_INTERVAL_SEC Background certificate auto-renewal sweeper interval (default 6h)
   OHP_REPORT_INTERVAL_SEC     Next report interval returned to probes (default 15)
   OHP_CORS_ORIGINS            Comma-separated allowed CORS origins
 `, ohpd.Version)
@@ -121,6 +122,7 @@ func runServe(args []string) error {
 		log.Printf("ohpd warn: sync registered plugins failed: %v", syncErr)
 	}
 	srv.StartSweeper(ctx)
+	srv.StartCertificateSweeper(ctx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,

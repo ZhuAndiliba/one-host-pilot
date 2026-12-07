@@ -69,10 +69,10 @@ func TestClaudeOnePanelTools_PluginAwareVisibilityAndPermissionsOverview(t *test
 		return names
 	}
 
-	// 1. one-panel plugin defaults to disabled -> MCP tools/list MUST omit all 7 onepanel_* tools (27 tools)!
+	// 1. one-panel plugin defaults to disabled -> MCP tools/list MUST omit all 7 onepanel_* tools (28 tools)!
 	namesDisabled := listMCPToolNames()
-	if len(namesDisabled) != 27 {
-		t.Fatalf("expected 27 tools when one-panel plugin disabled, got %d (%v)", len(namesDisabled), namesDisabled)
+	if len(namesDisabled) != 28 {
+		t.Fatalf("expected 28 tools when one-panel plugin disabled, got %d (%v)", len(namesDisabled), namesDisabled)
 	}
 	for _, n := range namesDisabled {
 		if strings.HasPrefix(n, "onepanel_") {
@@ -87,15 +87,15 @@ func TestClaudeOnePanelTools_PluginAwareVisibilityAndPermissionsOverview(t *test
 		t.Fatalf("expected clear plugin-disabled error, got %+v", resDisabled)
 	}
 
-	// 3. GET /api/v1/claude/permissions MUST STILL return all 34 tools across 6 domains (for Settings pre-config)!
+	// 3. GET /api/v1/claude/permissions MUST STILL return all 35 tools across 6 domains (for Settings pre-config)!
 	ovRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/claude/permissions", nil, nil)
 	if ovRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/claude/permissions failed: %d %s", ovRec.Code, ovRec.Body.String())
 	}
 	var ov protocol.ClaudePermissionsOverviewDTO
 	_ = json.Unmarshal(ovRec.Body.Bytes(), &ov)
-	if len(ov.Domains) != 6 || ov.Summary.TotalTools != 34 {
-		t.Fatalf("expected 6 domains & 34 total tools in permissions overview, got domains=%d total=%d", len(ov.Domains), ov.Summary.TotalTools)
+	if len(ov.Domains) != 6 || ov.Summary.TotalTools != 35 {
+		t.Fatalf("expected 6 domains & 35 total tools in permissions overview, got domains=%d total=%d", len(ov.Domains), ov.Summary.TotalTools)
 	}
 	var foundOnePanelDomain bool
 	for _, d := range ov.Domains {
@@ -110,24 +110,24 @@ func TestClaudeOnePanelTools_PluginAwareVisibilityAndPermissionsOverview(t *test
 		t.Fatal("expected one_panel domain in permissions overview")
 	}
 
-	// 4. Enable one-panel plugin -> MCP tools/list exposes all 34 tools!
+	// 4. Enable one-panel plugin -> MCP tools/list exposes all 35 tools!
 	if _, err := store.SetPluginEnabled(context.Background(), onePanelPluginID, true, "admin", clock); err != nil {
 		t.Fatalf("enable one-panel plugin: %v", err)
 	}
 	namesEnabled := listMCPToolNames()
-	if len(namesEnabled) != 34 {
-		t.Fatalf("expected 34 tools when one-panel plugin enabled, got %d", len(namesEnabled))
+	if len(namesEnabled) != 35 {
+		t.Fatalf("expected 35 tools when one-panel plugin enabled, got %d", len(namesEnabled))
 	}
 
-	// 5. Deny one 1Panel tool via permission matrix -> tools/list exposes 33 tools & runtime blocks it!
+	// 5. Deny one 1Panel tool via permission matrix -> tools/list exposes 34 tools & runtime blocks it!
 	_ = doJSONReq(t, srv, http.MethodPut, "/api/v1/claude/permissions/tools", protocol.UpdateClaudeToolPoliciesRequest{
 		Updates: []protocol.ClaudeToolPolicyUpdateItem{
 			{ToolName: "onepanel_backup_database", Mode: ClaudeToolModeDeny},
 		},
 	}, nil)
 	namesAfterDeny := listMCPToolNames()
-	if len(namesAfterDeny) != 33 {
-		t.Fatalf("expected 33 tools after denying 1 one-panel tool, got %d", len(namesAfterDeny))
+	if len(namesAfterDeny) != 34 {
+		t.Fatalf("expected 34 tools after denying 1 one-panel tool, got %d", len(namesAfterDeny))
 	}
 	for _, n := range namesAfterDeny {
 		if n == "onepanel_backup_database" {

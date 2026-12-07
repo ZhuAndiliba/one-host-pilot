@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, useId, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronRight, Code2, ExternalLink, ShieldAlert, Sparkles } from 'lucide-vue-next'
+import { ChevronRight, Code2, ExternalLink, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-vue-next'
 import { InkBadge } from '@/components/looseleaf'
 import { Badge, Button } from '@/components/ui'
 import { useClaudeStore } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
+import { usePluginStore } from '@/stores/plugins'
 import type { NginxSite, ServerNode } from '@/types/domain'
 import { focusFrameClass } from './hostFormat'
 
@@ -13,8 +14,28 @@ const props = defineProps<{ host: ServerNode; site: NginxSite; focusId: string |
 const router = useRouter()
 const opsStore = useOpsStore()
 const claudeStore = useClaudeStore()
+const pluginStore = usePluginStore()
+const isCertificatesEnabled = computed(() => pluginStore.isEnabled('certificates'))
 const infoId = useId()
 const expanded = ref(false)
+
+function bindManagedCertificate() {
+  const query: Record<string, string> = {
+    action: 'bind_target',
+    targetType: 'managed_host_file',
+    hostId: props.host.id,
+    hostName: props.host.name,
+    siteName: props.site.name,
+    domain: props.site.serverNames[0] || props.site.name,
+  }
+  if (props.site.sslCertificatePath) {
+    query.sslCertificatePath = props.site.sslCertificatePath
+  }
+  if (props.site.sslCertificateKeyPath) {
+    query.sslCertificateKeyPath = props.site.sslCertificateKeyPath
+  }
+  void router.push({ path: '/certificates', query })
+}
 
 watch(() => props.focusId, (id) => {
   if (id && (id === props.site.id || id === props.site.name)) expanded.value = true
@@ -112,17 +133,30 @@ function httpVariant(code: number | null | undefined) {
       </span>
     </td>
     <td class="px-2 py-1.5 whitespace-nowrap">
-      <Badge
-        v-if="site.tlsCertDomain || (site.tlsDaysLeft !== null && site.tlsDaysLeft !== undefined)"
-        :variant="tlsVariant(site.tlsDaysLeft)"
-        size="xs"
-        mono
-        :title="site.tlsCertDomain || undefined"
-      >
-        <ShieldAlert v-if="site.tlsDaysLeft != null && site.tlsDaysLeft <= 14" class="size-3" aria-hidden="true" />
-        {{ formatTlsDays(site.tlsDaysLeft) }}
-      </Badge>
-      <span v-else class="text-[11px] text-ink-faint">无 TLS</span>
+      <div class="inline-flex items-center gap-1.5">
+        <Badge
+          v-if="site.tlsCertDomain || (site.tlsDaysLeft !== null && site.tlsDaysLeft !== undefined)"
+          :variant="tlsVariant(site.tlsDaysLeft)"
+          size="xs"
+          mono
+          :title="site.tlsCertDomain || undefined"
+        >
+          <ShieldAlert v-if="site.tlsDaysLeft != null && site.tlsDaysLeft <= 14" class="size-3" aria-hidden="true" />
+          {{ formatTlsDays(site.tlsDaysLeft) }}
+        </Badge>
+        <span v-else class="text-[11px] text-ink-faint">无 TLS</span>
+        <Button
+          v-if="isCertificatesEnabled"
+          size="xs"
+          variant="ghost"
+          class="h-6 px-1.5 text-[11px] text-ink-muted hover:text-ink"
+          :title="`为 Nginx 站点 ${site.name} 绑定托管证书`"
+          @click.stop="bindManagedCertificate"
+        >
+          <ShieldCheck class="size-3 text-marker" aria-hidden="true" />
+          <span class="hidden xl:inline">绑定证书</span>
+        </Button>
+      </div>
     </td>
     <td class="py-1.5 pl-2 pr-3 text-right whitespace-nowrap">
       <div class="inline-flex items-center justify-end gap-1.5">
@@ -154,6 +188,15 @@ function httpVariant(code: number | null | undefined) {
             <span v-if="site.serverNames.length">全部域名：<code class="font-mono-num text-ink">{{ site.serverNames.join(', ') }}</code></span>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
+            <Button
+              v-if="isCertificatesEnabled"
+              size="xs"
+              variant="outline"
+              @click="bindManagedCertificate"
+            >
+              <ShieldCheck class="size-3 text-marker" aria-hidden="true" />
+              绑定托管证书
+            </Button>
             <Button size="xs" @click="diagnoseSite"><Sparkles class="size-3 text-marker" aria-hidden="true" />AI 诊断</Button>
             <Button
               v-for="endpointId in site.linkedEndpointIds"

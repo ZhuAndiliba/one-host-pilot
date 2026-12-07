@@ -2,13 +2,23 @@ package probe
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -152,6 +162,154 @@ server {
 	if helperOK {
 		t.Fatalf("expected upstream-only file to be skipped")
 	}
+}
+
+func TestParseNginxConfigSSLPaths(t *testing.T) {
+	t.Run("standard unquoted cert and key paths only inspect cert", func(t *testing.T) {
+		conf := `server {
+    listen 80;
+    server_name app.example.com;
+    return 301 https://$host$request_uri;
+}
+server {
+    listen 443 ssl http2;
+    server_name app.example.com;
+    ssl_certificate /etc/letsencrypt/live/app.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/app.example.com/privkey.pem;
+    # second dual-cert pair should not overwrite first pair
+    ssl_certificate /etc/letsencrypt/live/app.example.com/rsa-fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/app.example.com/rsa-privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:18080;
+    }
+}
+`
+		var inspected []string
+		site, ok := ParseNginxConfig("app.example.com.conf", conf, func(certPath string) (string, *int) {
+			inspected = append(inspected, certPath)
+			return "app.example.com", protocol.IntPtr(42)
+		})
+		if !ok {
+			t.Fatalf("expected valid nginx site")
+		}
+		if site.SSLCertificatePath != "/etc/letsencrypt/live/app.example.com/fullchain.pem" {
+			t.Fatalf("ssl_certificate_path = %q", site.SSLCertificatePath)
+		}
+		if site.SSLCertificateKeyPath != "/etc/letsencrypt/live/app.example.com/privkey.pem" {
+			t.Fatalf("ssl_certificate_key_path = %q", site.SSLCertificateKeyPath)
+		}
+		if len(inspected) != 1 || inspected[0] != "/etc/letsencrypt/live/app.example.com/fullchain.pem" {
+			t.Fatalf("expected inspectCert called only with cert path, got %v", inspected)
+		}
+		if site.TLSCertDomain != "app.example.com" || site.TLSDaysLeft == nil || *site.TLSDaysLeft != 42 || site.Status != "ok" {
+			t.Fatalf("unexpected TLS metadata: domain=%q days=%v status=%q", site.TLSCertDomain, site.TLSDaysLeft, site.Status)
+		}
+	})
+
+	t.Run("quoted paths including spaces and inline comments", func(t *testing.T) {
+		conf := `server {
+    listen 443 ssl;
+    server_name quoted.example.com;
+    ssl_certificate "/etc/nginx/ssl/my site/fullchain.pem" ; # managed cert
+    ssl_certificate_key '/etc/nginx/ssl/my site/privkey.pem'; # never read key
+    root /var/www/quoted;
+}
+`
+		var inspected []string
+		site, ok := ParseNginxConfig("quoted.conf", conf, func(certPath string) (string, *int) {
+			inspected = append(inspected, certPath)
+			return "quoted.example.com", protocol.IntPtr(7)
+		})
+		if !ok {
+			t.Fatalf("expected valid quoted nginx site")
+		}
+		if site.SSLCertificatePath != "/etc/nginx/ssl/my site/fullchain.pem" {
+			t.Fatalf("ssl_certificate_path = %q", site.SSLCertificatePath)
+		}
+		if site.SSLCertificateKeyPath != "/etc/nginx/ssl/my site/privkey.pem" {
+			t.Fatalf("ssl_certificate_key_path = %q", site.SSLCertificateKeyPath)
+		}
+		if len(inspected) != 1 || inspected[0] != "/etc/nginx/ssl/my site/fullchain.pem" {
+			t.Fatalf("expected inspectCert called with unquoted cert path, got %v", inspected)
+		}
+		if site.TLSDaysLeft == nil || *site.TLSDaysLeft != 7 || site.Status != "warn" {
+			t.Fatalf("expected warn status with 7 days left, got status=%q days=%v", site.Status, site.TLSDaysLeft)
+		}
+	})
+
+	t.Run("same-line ssl directives", func(t *testing.T) {
+		conf := `server {
+    listen 443 ssl;
+    server_name inline.example.com;
+    ssl_certificate "/etc/nginx/ssl/inline/fullchain.pem"; ssl_certificate_key "/etc/nginx/ssl/inline/privkey.pem";
+}
+`
+		site, ok := ParseNginxConfig("inline.conf", conf, func(certPath string) (string, *int) {
+			return "inline.example.com", protocol.IntPtr(60)
+		})
+		if !ok {
+			t.Fatalf("expected valid inline nginx site")
+		}
+		if site.SSLCertificatePath != "/etc/nginx/ssl/inline/fullchain.pem" {
+			t.Fatalf("ssl_certificate_path = %q", site.SSLCertificatePath)
+		}
+		if site.SSLCertificateKeyPath != "/etc/nginx/ssl/inline/privkey.pem" {
+			t.Fatalf("ssl_certificate_key_path = %q", site.SSLCertificateKeyPath)
+		}
+	})
+
+	t.Run("http-only site without ssl directives keeps empty paths and nil tlsDaysLeft", func(t *testing.T) {
+		conf := `server {
+    listen 80;
+    server_name plain.example.com;
+    root /var/www/plain;
+}
+`
+		called := false
+		site, ok := ParseNginxConfig("plain.conf", conf, func(certPath string) (string, *int) {
+			called = true
+			return "", nil
+		})
+		if !ok {
+			t.Fatalf("expected valid http-only nginx site")
+		}
+		if called {
+			t.Fatalf("expected inspectCert not to be called for http-only site")
+		}
+		if site.SSLCertificatePath != "" || site.SSLCertificateKeyPath != "" {
+			t.Fatalf("expected empty SSL paths, got cert=%q key=%q", site.SSLCertificatePath, site.SSLCertificateKeyPath)
+		}
+		if site.TLSCertDomain != "" || site.TLSDaysLeft != nil || site.Status != "ok" {
+			t.Fatalf("expected nil tlsDaysLeft and ok status, got domain=%q days=%v status=%q", site.TLSCertDomain, site.TLSDaysLeft, site.Status)
+		}
+	})
+
+	t.Run("key-only or unreadable cert preserves paths and missing-metric semantics", func(t *testing.T) {
+		conf := `server {
+    listen 443 ssl;
+    server_name unreadable.example.com;
+    ssl_certificate /etc/nginx/ssl/missing-cert.pem;
+    ssl_certificate_key /etc/nginx/ssl/secret-key.pem;
+}
+`
+		var inspected []string
+		site, ok := ParseNginxConfig("unreadable.conf", conf, func(certPath string) (string, *int) {
+			inspected = append(inspected, certPath)
+			return "", nil
+		})
+		if !ok {
+			t.Fatalf("expected valid site even when cert cannot be read")
+		}
+		if len(inspected) != 1 || inspected[0] != "/etc/nginx/ssl/missing-cert.pem" {
+			t.Fatalf("expected inspectCert called only with cert path, got %v", inspected)
+		}
+		if site.SSLCertificatePath != "/etc/nginx/ssl/missing-cert.pem" || site.SSLCertificateKeyPath != "/etc/nginx/ssl/secret-key.pem" {
+			t.Fatalf("unexpected paths: cert=%q key=%q", site.SSLCertificatePath, site.SSLCertificateKeyPath)
+		}
+		if site.TLSCertDomain != "" || site.TLSDaysLeft != nil || site.Status != "ok" {
+			t.Fatalf("expected missing TLS metric preserved (nil), got domain=%q days=%v status=%q", site.TLSCertDomain, site.TLSDaysLeft, site.Status)
+		}
+	})
 }
 
 func TestParseSSHDConfigAndAuthorizedKeys(t *testing.T) {
@@ -359,6 +517,304 @@ func TestCollectNginxSitesCollectorStateAndStoppedDetection(t *testing.T) {
 	}
 	if s := byName["live.example.com"]; s.Status != "ok" || s.ConfigPath != activePath {
 		t.Fatalf("expected ok status and configPath=%q, got status=%q configPath=%q", activePath, s.Status, s.ConfigPath)
+	}
+}
+
+func writeSelfSignedCertPEM(t *testing.T, certPath, commonName string, validFor time.Duration) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ecdsa key: %v", err)
+	}
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: commonName},
+		DNSNames:     []string{commonName},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(validFor),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(certPath, pemBytes, 0o644); err != nil {
+		t.Fatalf("write cert pem: %v", err)
+	}
+}
+
+func TestCollectNginxSitesSSLPathsAndNeverReadsPrivateKey(t *testing.T) {
+	t.Run("extracts standard, quoted, missing-cert, and http-only paths without opening key files", func(t *testing.T) {
+		baseDir := t.TempDir()
+		sitesDir := filepath.Join(baseDir, "sites-enabled")
+		sslDir := filepath.Join(baseDir, "ssl")
+		quotedSSLDir := filepath.Join(baseDir, "my certs")
+		for _, d := range []string{sitesDir, sslDir, quotedSSLDir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", d, err)
+			}
+		}
+
+		// 1. Standard site: valid cert + unreadable sentinel private key.
+		stdCertPath := filepath.Join(sslDir, "app.example.com.fullchain.pem")
+		stdKeyPath := filepath.Join(sslDir, "app.example.com.privkey.pem")
+		writeSelfSignedCertPEM(t, stdCertPath, "app.example.com", 45*24*time.Hour)
+		const sentinelSecret = "PRIVATE-KEY-SENTINEL-NEVER-READ-9a8b7c"
+		if err := os.WriteFile(stdKeyPath, []byte("-----BEGIN PRIVATE KEY-----\n"+sentinelSecret+"\n-----END PRIVATE KEY-----\n"), 0o600); err != nil {
+			t.Fatalf("write sentinel key: %v", err)
+		}
+		if err := os.Chmod(stdKeyPath, 0o000); err != nil {
+			t.Fatalf("chmod 0000 sentinel key: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(stdKeyPath, 0o600) })
+
+		stdConf := fmt.Sprintf(`server {
+    listen 443 ssl http2;
+    server_name app.example.com;
+    ssl_certificate %s;
+    ssl_certificate_key %s;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+`, stdCertPath, stdKeyPath)
+		if err := os.WriteFile(filepath.Join(sitesDir, "app.example.com.conf"), []byte(stdConf), 0o644); err != nil {
+			t.Fatalf("write std conf: %v", err)
+		}
+
+		// 2. Quoted-path site with spaces: valid cert + FIFO trap at ssl_certificate_key.
+		// Any open() / os.ReadFile() call against a writerless FIFO blocks immediately,
+		// proving at the OS boundary (even under UID 0) that the key file is never opened.
+		quotedCertPath := filepath.Join(quotedSSLDir, "quoted fullchain.pem")
+		fifoKeyPath := filepath.Join(quotedSSLDir, "never open privkey.fifo")
+		writeSelfSignedCertPEM(t, quotedCertPath, "quoted.example.com", 10*24*time.Hour)
+		if err := syscall.Mkfifo(fifoKeyPath, 0o600); err != nil {
+			t.Fatalf("mkfifo %s: %v", fifoKeyPath, err)
+		}
+
+		quotedConf := fmt.Sprintf(`server {
+    listen 443 ssl;
+    server_name quoted.example.com;
+    ssl_certificate "%s";
+    ssl_certificate_key '%s';
+    root /var/www/quoted;
+}
+`, quotedCertPath, fifoKeyPath)
+		if err := os.WriteFile(filepath.Join(sitesDir, "quoted.example.com.conf"), []byte(quotedConf), 0o644); err != nil {
+			t.Fatalf("write quoted conf: %v", err)
+		}
+
+		// 3. Site with missing cert file: paths still collected, tls_days_left stays nil (missing metric).
+		missingCertPath := filepath.Join(sslDir, "missing.fullchain.pem")
+		missingKeyPath := filepath.Join(sslDir, "missing.privkey.pem")
+		missingConf := fmt.Sprintf(`server {
+    listen 443 ssl;
+    server_name missing-cert.example.com;
+    ssl_certificate %s;
+    ssl_certificate_key %s;
+    root /var/www/missing;
+}
+`, missingCertPath, missingKeyPath)
+		if err := os.WriteFile(filepath.Join(sitesDir, "missing-cert.example.com.conf"), []byte(missingConf), 0o644); err != nil {
+			t.Fatalf("write missing-cert conf: %v", err)
+		}
+
+		// 4. Plain HTTP site without SSL directives: empty paths and nil tls_days_left.
+		plainConf := `server {
+    listen 80;
+    server_name plain.example.com;
+    root /var/www/plain;
+}
+`
+		if err := os.WriteFile(filepath.Join(sitesDir, "plain.example.com.conf"), []byte(plainConf), 0o644); err != nil {
+			t.Fatalf("write plain conf: %v", err)
+		}
+
+		type collectRes struct {
+			sites []protocol.ProbeNginxSite
+			state protocol.CollectorState
+		}
+		done := make(chan collectRes, 1)
+		go func() {
+			s, st := CollectNginxSites([]string{sitesDir})
+			done <- collectRes{sites: s, state: st}
+		}()
+
+		var res collectRes
+		select {
+		case res = <-done:
+		case <-time.After(2 * time.Second):
+			// Unblock a stuck FIFO reader so the test exits cleanly without leaking a goroutine.
+			if f, err := os.OpenFile(fifoKeyPath, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				_ = f.Close()
+			}
+			t.Fatalf("CollectNginxSites blocked on FIFO key path: collector must NEVER open ssl_certificate_key")
+		}
+
+		if res.state.Status != protocol.CollectorStatusOK {
+			t.Fatalf("expected collectorStatus ok, got %+v", res.state)
+		}
+		if len(res.sites) != 4 {
+			t.Fatalf("expected 4 collected sites, got %d: %+v", len(res.sites), res.sites)
+		}
+
+		// Ensure no sentinel private key material leaked into any serialized field.
+		rawPayload, err := json.Marshal(struct {
+			Sites []protocol.ProbeNginxSite `json:"sites"`
+			State protocol.CollectorState   `json:"state"`
+		}{Sites: res.sites, State: res.state})
+		if err != nil {
+			t.Fatalf("marshal collected sites: %v", err)
+		}
+		if strings.Contains(string(rawPayload), sentinelSecret) || strings.Contains(string(rawPayload), "BEGIN PRIVATE KEY") {
+			t.Fatalf("SECURITY VIOLATION: private key content leaked into probe payload: %s", string(rawPayload))
+		}
+
+		byName := make(map[string]protocol.ProbeNginxSite, len(res.sites))
+		for _, s := range res.sites {
+			byName[s.Name] = s
+		}
+
+		std := byName["app.example.com"]
+		if std.SSLCertificatePath != stdCertPath || std.SSLCertificateKeyPath != stdKeyPath {
+			t.Fatalf("std SSL paths mismatch: cert=%q key=%q", std.SSLCertificatePath, std.SSLCertificateKeyPath)
+		}
+		if std.TLSCertDomain != "app.example.com" || std.TLSDaysLeft == nil || *std.TLSDaysLeft < 43 || *std.TLSDaysLeft > 45 || std.Status != "ok" {
+			t.Fatalf("std TLS expiry mismatch: domain=%q days=%v status=%q", std.TLSCertDomain, std.TLSDaysLeft, std.Status)
+		}
+
+		quoted := byName["quoted.example.com"]
+		if quoted.SSLCertificatePath != quotedCertPath || quoted.SSLCertificateKeyPath != fifoKeyPath {
+			t.Fatalf("quoted SSL paths mismatch: cert=%q key=%q", quoted.SSLCertificatePath, quoted.SSLCertificateKeyPath)
+		}
+		if quoted.TLSCertDomain != "quoted.example.com" || quoted.TLSDaysLeft == nil || *quoted.TLSDaysLeft < 8 || *quoted.TLSDaysLeft > 10 || quoted.Status != "warn" {
+			t.Fatalf("quoted TLS expiry mismatch: domain=%q days=%v status=%q", quoted.TLSCertDomain, quoted.TLSDaysLeft, quoted.Status)
+		}
+
+		missing := byName["missing-cert.example.com"]
+		if missing.SSLCertificatePath != missingCertPath || missing.SSLCertificateKeyPath != missingKeyPath {
+			t.Fatalf("missing-cert SSL paths mismatch: cert=%q key=%q", missing.SSLCertificatePath, missing.SSLCertificateKeyPath)
+		}
+		if missing.TLSCertDomain != "" || missing.TLSDaysLeft != nil || missing.Status != "ok" {
+			t.Fatalf("missing-cert must preserve nil tls_days_left, got domain=%q days=%v status=%q", missing.TLSCertDomain, missing.TLSDaysLeft, missing.Status)
+		}
+
+		plain := byName["plain.example.com"]
+		if plain.SSLCertificatePath != "" || plain.SSLCertificateKeyPath != "" {
+			t.Fatalf("plain site expected empty SSL paths, got cert=%q key=%q", plain.SSLCertificatePath, plain.SSLCertificateKeyPath)
+		}
+		if plain.TLSCertDomain != "" || plain.TLSDaysLeft != nil || plain.Status != "ok" {
+			t.Fatalf("plain site expected nil tls_days_left and ok status, got domain=%q days=%v status=%q", plain.TLSCertDomain, plain.TLSDaysLeft, plain.Status)
+		}
+	})
+
+	t.Run("restricted directory preserves restricted collector state", func(t *testing.T) {
+		restrictedDir := filepath.Join(t.TempDir(), "restricted-sites")
+		if err := os.MkdirAll(restrictedDir, 0o755); err != nil {
+			t.Fatalf("mkdir restrictedDir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(restrictedDir, "secret.conf"), []byte("server { listen 80; server_name s.example.com; }\n"), 0o644); err != nil {
+			t.Fatalf("write conf: %v", err)
+		}
+		if err := os.Chmod(restrictedDir, 0o000); err != nil {
+			t.Fatalf("chmod 0000 dir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(restrictedDir, 0o755) })
+		if _, err := os.ReadDir(restrictedDir); err == nil {
+			t.Skip("environment bypasses chmod 0000 directory permissions (e.g. root with CAP_DAC_OVERRIDE)")
+		}
+
+		sites, state := CollectNginxSites([]string{restrictedDir})
+		if sites != nil {
+			t.Fatalf("expected nil sites for restricted dir, got %+v", sites)
+		}
+		if state.Status != protocol.CollectorStatusRestricted {
+			t.Fatalf("expected restricted status, got %+v", state)
+		}
+	})
+
+	t.Run("restricted site config file preserves restricted collector state", func(t *testing.T) {
+		dir := t.TempDir()
+		confPath := filepath.Join(dir, "locked.conf")
+		if err := os.WriteFile(confPath, []byte("server { listen 443 ssl; server_name locked.example.com; }\n"), 0o600); err != nil {
+			t.Fatalf("write conf: %v", err)
+		}
+		if err := os.Chmod(confPath, 0o000); err != nil {
+			t.Fatalf("chmod 0000 conf: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(confPath, 0o600) })
+		if _, err := os.ReadFile(confPath); err == nil {
+			t.Skip("environment bypasses chmod 0000 file permissions (e.g. root with CAP_DAC_OVERRIDE)")
+		}
+
+		sites, state := CollectNginxSites([]string{dir})
+		if sites != nil {
+			t.Fatalf("expected nil sites for restricted file, got %+v", sites)
+		}
+		if state.Status != protocol.CollectorStatusRestricted {
+			t.Fatalf("expected restricted status, got %+v", state)
+		}
+	})
+}
+
+func TestPayloadDigestTracksNginxSSLPaths(t *testing.T) {
+	base := &protocol.ProbeReport{
+		HostID: "h1",
+		BootID: "b1",
+		Inventory: &protocol.ProbeInventory{
+			NginxSites: []protocol.ProbeNginxSite{
+				{
+					Name:                  "app.example.com",
+					ServerNames:           []string{"app.example.com"},
+					ListenPorts:           []int{443},
+					Status:                "ok",
+					SSLCertificatePath:    "/etc/nginx/ssl/v1/fullchain.pem",
+					SSLCertificateKeyPath: "/etc/nginx/ssl/v1/privkey.pem",
+				},
+			},
+		},
+	}
+	d1 := ComputePayloadDigest(base)
+	d1Repeat := ComputePayloadDigest(base)
+	if d1 != d1Repeat {
+		t.Fatalf("expected deterministic digest for identical report: %s vs %s", d1, d1Repeat)
+	}
+
+	changedCert := *base
+	changedCert.Inventory = &protocol.ProbeInventory{
+		NginxSites: []protocol.ProbeNginxSite{
+			{
+				Name:                  "app.example.com",
+				ServerNames:           []string{"app.example.com"},
+				ListenPorts:           []int{443},
+				Status:                "ok",
+				SSLCertificatePath:    "/etc/nginx/ssl/v2/fullchain.pem",
+				SSLCertificateKeyPath: "/etc/nginx/ssl/v1/privkey.pem",
+			},
+		},
+	}
+	if ComputePayloadDigest(&changedCert) == d1 {
+		t.Fatalf("expected digest to change when ssl_certificate_path changes")
+	}
+
+	changedKey := *base
+	changedKey.Inventory = &protocol.ProbeInventory{
+		NginxSites: []protocol.ProbeNginxSite{
+			{
+				Name:                  "app.example.com",
+				ServerNames:           []string{"app.example.com"},
+				ListenPorts:           []int{443},
+				Status:                "ok",
+				SSLCertificatePath:    "/etc/nginx/ssl/v1/fullchain.pem",
+				SSLCertificateKeyPath: "/etc/nginx/ssl/v2/privkey.pem",
+			},
+		},
+	}
+	if ComputePayloadDigest(&changedKey) == d1 {
+		t.Fatalf("expected digest to change when ssl_certificate_key_path changes")
 	}
 }
 

@@ -275,9 +275,11 @@ func TestPhase4ProtocolDTOs(t *testing.T) {
 	}
 
 	probeSite := ProbeNginxSite{
-		Name:       "app.example.org",
-		Status:     "stopped",
-		ConfigPath: "/www/server/panel/vhost/nginx/app.example.org.conf",
+		Name:                  "app.example.org",
+		Status:                "stopped",
+		ConfigPath:            "/www/server/panel/vhost/nginx/app.example.org.conf",
+		SSLCertificatePath:    "/etc/letsencrypt/live/app.example.org/fullchain.pem",
+		SSLCertificateKeyPath: "/etc/letsencrypt/live/app.example.org/privkey.pem",
 	}
 	psRaw, err := json.Marshal(probeSite)
 	if err != nil {
@@ -287,15 +289,39 @@ func TestPhase4ProtocolDTOs(t *testing.T) {
 	if err := json.Unmarshal(psRaw, &psMap); err != nil {
 		t.Fatalf("unmarshal ProbeNginxSite map: %v", err)
 	}
-	if psMap["config_path"] != probeSite.ConfigPath || psMap["status"] != "stopped" {
+	if psMap["config_path"] != probeSite.ConfigPath ||
+		psMap["status"] != "stopped" ||
+		psMap["ssl_certificate_path"] != probeSite.SSLCertificatePath ||
+		psMap["ssl_certificate_key_path"] != probeSite.SSLCertificateKeyPath {
 		t.Fatalf("unexpected ProbeNginxSite JSON: %s", string(psRaw))
 	}
 
+	emptyProbeSite := ProbeNginxSite{
+		Name:   "plain.example.org",
+		Status: "ok",
+	}
+	emptyPsRaw, err := json.Marshal(emptyProbeSite)
+	if err != nil {
+		t.Fatalf("marshal empty ProbeNginxSite: %v", err)
+	}
+	var emptyPsMap map[string]any
+	if err := json.Unmarshal(emptyPsRaw, &emptyPsMap); err != nil {
+		t.Fatalf("unmarshal empty ProbeNginxSite map: %v", err)
+	}
+	if _, exists := emptyPsMap["ssl_certificate_path"]; exists {
+		t.Fatalf("expected ssl_certificate_path omitted when empty: %s", string(emptyPsRaw))
+	}
+	if _, exists := emptyPsMap["ssl_certificate_key_path"]; exists {
+		t.Fatalf("expected ssl_certificate_key_path omitted when empty: %s", string(emptyPsRaw))
+	}
+
 	apiSite := NginxSite{
-		ID:         "nginx-app",
-		Name:       "app.example.org",
-		Status:     "stopped",
-		ConfigPath: "/www/server/panel/vhost/nginx/app.example.org.conf",
+		ID:                    "nginx-app",
+		Name:                  "app.example.org",
+		Status:                "stopped",
+		ConfigPath:            "/www/server/panel/vhost/nginx/app.example.org.conf",
+		SSLCertificatePath:    "/etc/letsencrypt/live/app.example.org/fullchain.pem",
+		SSLCertificateKeyPath: "/etc/letsencrypt/live/app.example.org/privkey.pem",
 	}
 	asRaw, err := json.Marshal(apiSite)
 	if err != nil {
@@ -305,8 +331,31 @@ func TestPhase4ProtocolDTOs(t *testing.T) {
 	if err := json.Unmarshal(asRaw, &asMap); err != nil {
 		t.Fatalf("unmarshal NginxSite map: %v", err)
 	}
-	if asMap["configPath"] != apiSite.ConfigPath || asMap["status"] != "stopped" {
+	if asMap["configPath"] != apiSite.ConfigPath ||
+		asMap["status"] != "stopped" ||
+		asMap["sslCertificatePath"] != apiSite.SSLCertificatePath ||
+		asMap["sslCertificateKeyPath"] != apiSite.SSLCertificateKeyPath {
 		t.Fatalf("unexpected NginxSite JSON: %s", string(asRaw))
+	}
+
+	emptyAPISite := NginxSite{
+		ID:     "nginx-plain",
+		Name:   "plain.example.org",
+		Status: "ok",
+	}
+	emptyAsRaw, err := json.Marshal(emptyAPISite)
+	if err != nil {
+		t.Fatalf("marshal empty NginxSite: %v", err)
+	}
+	var emptyAsMap map[string]any
+	if err := json.Unmarshal(emptyAsRaw, &emptyAsMap); err != nil {
+		t.Fatalf("unmarshal empty NginxSite map: %v", err)
+	}
+	if _, exists := emptyAsMap["sslCertificatePath"]; exists {
+		t.Fatalf("expected sslCertificatePath omitted when empty: %s", string(emptyAsRaw))
+	}
+	if _, exists := emptyAsMap["sslCertificateKeyPath"]; exists {
+		t.Fatalf("expected sslCertificateKeyPath omitted when empty: %s", string(emptyAsRaw))
 	}
 }
 

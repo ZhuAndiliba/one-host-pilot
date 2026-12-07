@@ -440,7 +440,12 @@ func (s *Server) newBtClientFromRecord(rec *BtBindingRecord, timeout time.Durati
 	if err != nil {
 		return nil, err
 	}
-	return btpanel.NewClient(rec.PanelURL, apiKey, rec.SkipTLSVerify, timeout)
+	client, err := btpanel.NewClient(rec.PanelURL, apiKey, rec.SkipTLSVerify, timeout)
+	if err != nil {
+		return nil, err
+	}
+	client.SetClock(s.now)
+	return client, nil
 }
 
 func (s *Server) handleGetBtBinding(w http.ResponseWriter, r *http.Request) {

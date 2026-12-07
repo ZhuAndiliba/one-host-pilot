@@ -1,10 +1,15 @@
 import {
   ApiError,
+  extractErrorMessage,
+  handleUnauthorizedStatus,
   registerUnauthorizedHandler,
   requestJsonWithStatus,
   type RequestJsonOptions,
 } from './http'
 import type {
+  ACMEAccountDTO,
+  ACMEAccountMutationResponse,
+  ACMEAccountsPayload,
   AuditLogEntry,
   AuditResult,
   AuditTargetType,
@@ -16,11 +21,24 @@ import type {
   BtProject,
   BtProjectLogsResponse,
   BusinessService,
+  CertDownloadPart,
+  CertificateDeployTargetDTO,
+  CertificateDeployTargetMutationResponse,
+  CertificateDeployTargetsPayload,
+  CertificateHostBtPanelSitesPayload,
+  CertificateOnePanelHostOptionsResponse,
+  CertificateRunDTO,
+  CertificateRunsPayload,
   CollectorState,
   ComposeFileResponse,
+  DeleteACMEAccountRequest,
+  DeleteCertificateDeployTargetRequest,
   DeleteDNSProviderAccountRequest,
   DeleteDNSRecordRequest,
+  DeleteManagedCertificateRequest,
   DeletePluginSettingsResponse,
+  DeployCertificateRequest,
+  DeployCertificateResponse,
   DeploymentInstance,
   DiscoverySyncResponse,
   DiskMount,
@@ -44,10 +62,16 @@ import type {
   HostProcessListResponse,
   HostnameEndpoint,
   HostSSHConfig,
+  IssueManagedCertificateRequest,
   KernelInfoResponse,
   UpdateMetricRetentionResponse,
   PruneMetricSnapshotsResponse,
   ListeningPort,
+  ManagedCertificateDetailPayload,
+  ManagedCertificateDTO,
+  ManagedCertificateMutationResponse,
+  ManagedCertificatesPayload,
+  ManagedCertificatesSummaryDTO,
   NetworkLiveResponse,
   NginxSite,
   OutdatedProbeHostDTO,
@@ -85,10 +109,15 @@ import type {
   TestHostSSHResponse,
   UpdateHostRequest,
   UpdatePluginSettingsRequest,
+  UpsertACMEAccountRequest,
+  UpsertCertificateDeployTargetRequest,
   UpsertDNSProviderAccountRequest,
   UpsertDNSRecordRequest,
   UpsertHostSSHConfigRequest,
+  UpsertManagedCertificateRequest,
   UpsertPluginSettingRequest,
+  VerifyCNAMEDelegationRequest,
+  VerifyCNAMEDelegationResponse,
 } from '@/types/domain'
 import type {
   CompleteOnboardingRequest,
@@ -371,6 +400,8 @@ function normalizeNginxSite(raw: NginxSite): NginxSite {
   return {
     ...raw,
     configPath: raw.configPath || undefined,
+    sslCertificatePath: raw.sslCertificatePath || undefined,
+    sslCertificateKeyPath: raw.sslCertificateKeyPath || undefined,
     serverNames: Array.isArray(raw.serverNames) ? raw.serverNames : [],
     listenPorts: Array.isArray(raw.listenPorts) ? raw.listenPorts : [],
     linkedEndpointIds: Array.isArray(raw.linkedEndpointIds) ? raw.linkedEndpointIds : [],
@@ -497,6 +528,134 @@ function normalizeDnsProviderAccount(raw: DNSProviderAccountDTO): DNSProviderAcc
       raw.secretsMasked && typeof raw.secretsMasked === 'object' ? raw.secretsMasked : {},
     lastTestOk: typeof raw.lastTestOk === 'boolean' ? raw.lastTestOk : null,
     domainCount: typeof raw.domainCount === 'number' && Number.isFinite(raw.domainCount) ? raw.domainCount : 0,
+    certificateCount:
+      typeof raw.certificateCount === 'number' && Number.isFinite(raw.certificateCount)
+        ? raw.certificateCount
+        : 0,
+  }
+}
+
+function normalizeAcmeAccount(raw: ACMEAccountDTO): ACMEAccountDTO {
+  return {
+    ...raw,
+    caProvider: raw.caProvider || 'letsencrypt',
+    directoryUrl: raw.directoryUrl ?? '',
+    email: raw.email ?? '',
+    eabKid: raw.eabKid || undefined,
+    hasEabHmacKey: Boolean(raw.hasEabHmacKey),
+    eabHmacKeyMasked: raw.eabHmacKeyMasked || undefined,
+    hasAccountKey: raw.hasAccountKey !== false,
+    accountKeyMasked: raw.accountKeyMasked ?? '',
+    accountUri: raw.accountUri || undefined,
+    isDefault: Boolean(raw.isDefault),
+    status: raw.status || 'ready',
+    lastError: raw.lastError || undefined,
+    certificateCount:
+      typeof raw.certificateCount === 'number' && Number.isFinite(raw.certificateCount)
+        ? raw.certificateCount
+        : 0,
+  }
+}
+
+function normalizeManagedCertificate(raw: ManagedCertificateDTO): ManagedCertificateDTO {
+  return {
+    ...raw,
+    domains: Array.isArray(raw.domains) ? raw.domains : [],
+    validationRules: Array.isArray(raw.validationRules) ? raw.validationRules : [],
+    certSans: Array.isArray(raw.certSans) ? raw.certSans : [],
+    keyAlgorithm: raw.keyAlgorithm || 'ec256',
+    validationMode: raw.validationMode || 'direct',
+    autoRenew: raw.autoRenew !== false,
+    renewBeforeDays:
+      typeof raw.renewBeforeDays === 'number' && Number.isFinite(raw.renewBeforeDays)
+        ? raw.renewBeforeDays
+        : 30,
+    status: raw.status || 'pending',
+    hasCertificate: Boolean(raw.hasCertificate),
+    daysLeft: nullableNumber(raw.daysLeft),
+    consecutiveFailures:
+      typeof raw.consecutiveFailures === 'number' && Number.isFinite(raw.consecutiveFailures)
+        ? raw.consecutiveFailures
+        : 0,
+    targetSummary: {
+      total: raw.targetSummary?.total ?? 0,
+      enabled: raw.targetSummary?.enabled ?? 0,
+      synced: raw.targetSummary?.synced ?? 0,
+      pendingCatchup: raw.targetSummary?.pendingCatchup ?? 0,
+      failed: raw.targetSummary?.failed ?? 0,
+    },
+  }
+}
+
+function normalizeManagedCertificatesSummary(
+  raw: Partial<ManagedCertificatesSummaryDTO> | null | undefined,
+): ManagedCertificatesSummaryDTO {
+  const expiringSoon = raw?.expiringSoon ?? 0
+  const failed = raw?.failed ?? 0
+  const issueFailed = raw?.issueFailed ?? failed
+  const pendingCatchup = raw?.pendingCatchup ?? 0
+  const deployFailed = raw?.deployFailed ?? 0
+  const attentionCount =
+    typeof raw?.attentionCount === 'number'
+      ? raw.attentionCount
+      : expiringSoon + issueFailed + pendingCatchup + deployFailed
+  return {
+    total: raw?.total ?? 0,
+    issued: raw?.issued ?? 0,
+    pending: raw?.pending ?? 0,
+    expiringSoon,
+    failed,
+    issueFailed,
+    pendingCatchup,
+    deployFailed,
+    attentionCount,
+  }
+}
+
+function normalizeCertificateRun(raw: CertificateRunDTO): CertificateRunDTO {
+  return {
+    ...raw,
+    action: raw.action || 'issue',
+    triggerSource: raw.triggerSource || 'manual',
+    actor: raw.actor || 'admin',
+    status: raw.status || 'running',
+    summary: raw.summary ?? '',
+  }
+}
+
+function normalizeCertificateDeployTarget(raw: CertificateDeployTargetDTO): CertificateDeployTargetDTO {
+  return {
+    ...raw,
+    enabled: raw.enabled !== false,
+    targetType: raw.targetType || 'managed_host_file',
+    config:
+      raw.config && typeof raw.config === 'object' && !Array.isArray(raw.config)
+        ? raw.config
+        : {},
+    needsSync: Boolean(raw.needsSync),
+    status: raw.status || 'idle',
+  }
+}
+
+function normalizeDeployCertificateResponse(raw: DeployCertificateResponse): DeployCertificateResponse {
+  return {
+    ...raw,
+    ok: Boolean(raw?.ok),
+    certificate: raw?.certificate ? normalizeManagedCertificate(raw.certificate) : undefined,
+    target: raw?.target ? normalizeCertificateDeployTarget(raw.target) : undefined,
+    run: raw?.run ? normalizeCertificateRun(raw.run) : undefined,
+    totalTargets: typeof raw?.totalTargets === 'number' ? raw.totalTargets : 0,
+    succeededCount: typeof raw?.succeededCount === 'number' ? raw.succeededCount : 0,
+    blockedCount: typeof raw?.blockedCount === 'number' ? raw.blockedCount : 0,
+    failedCount: typeof raw?.failedCount === 'number' ? raw.failedCount : 0,
+    results: Array.isArray(raw?.results)
+      ? raw.results.map((item) => ({
+          ...item,
+          target: item.target ? normalizeCertificateDeployTarget(item.target) : undefined,
+          run: item.run ? normalizeCertificateRun(item.run) : undefined,
+        }))
+      : [],
+    message: raw?.message ?? '',
   }
 }
 
@@ -1219,14 +1378,14 @@ export const ohpApi = {
   },
 
   async listDnsAccounts(): Promise<DNSProviderAccountDTO[]> {
-    const { data } = await requestJson<DNSProviderAccountsPayload>('/domains/accounts')
+    const { data } = await requestJson<DNSProviderAccountsPayload>('/dns/accounts')
     return Array.isArray(data?.accounts) ? data.accounts.map(normalizeDnsProviderAccount) : []
   },
 
   async createDnsAccount(
     payload: UpsertDNSProviderAccountRequest,
   ): Promise<DNSProviderAccountMutationResponse> {
-    const { data } = await requestJson<DNSProviderAccountMutationResponse>('/domains/accounts', {
+    const { data } = await requestJson<DNSProviderAccountMutationResponse>('/dns/accounts', {
       method: 'POST',
       body: JSON.stringify(payload),
       timeoutMs: 20_000,
@@ -1243,7 +1402,7 @@ export const ohpApi = {
   ): Promise<DNSProviderAccountMutationResponse> {
     const encoded = encodeURIComponent(accountId)
     const { data } = await requestJson<DNSProviderAccountMutationResponse>(
-      `/domains/accounts/${encoded}`,
+      `/dns/accounts/${encoded}`,
       {
         method: 'PUT',
         body: JSON.stringify(payload),
@@ -1262,7 +1421,7 @@ export const ohpApi = {
   ): Promise<DNSProviderAccountMutationResponse> {
     const encoded = encodeURIComponent(accountId)
     const { data } = await requestJson<DNSProviderAccountMutationResponse>(
-      `/domains/accounts/${encoded}`,
+      `/dns/accounts/${encoded}`,
       {
         method: 'DELETE',
         body: JSON.stringify(payload),
@@ -1278,7 +1437,7 @@ export const ohpApi = {
   ): Promise<TestDNSProvidersResponse> {
     const encoded = encodeURIComponent(accountId)
     const { data } = await requestJson<TestDNSProvidersResponse>(
-      `/domains/accounts/${encoded}/test`,
+      `/dns/accounts/${encoded}/test`,
       {
         method: 'POST',
         body: JSON.stringify(payload ?? {}),
@@ -1294,7 +1453,7 @@ export const ohpApi = {
   async testDnsProviders(
     payload?: TestDNSProvidersRequest,
   ): Promise<TestDNSProvidersResponse> {
-    const { data } = await requestJson<TestDNSProvidersResponse>('/domains/providers/test', {
+    const { data } = await requestJson<TestDNSProvidersResponse>('/dns/providers/test', {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
       timeoutMs: 25_000,
@@ -1303,6 +1462,409 @@ export const ohpApi = {
       ok: Boolean(data?.ok),
       results: Array.isArray(data?.results) ? data.results : [],
     }
+  },
+
+  async listAcmeAccounts(): Promise<ACMEAccountDTO[]> {
+    const { data } = await requestJson<ACMEAccountsPayload>('/certificates/acme-accounts')
+    return Array.isArray(data?.accounts) ? data.accounts.map(normalizeAcmeAccount) : []
+  },
+
+  async createAcmeAccount(
+    payload: UpsertACMEAccountRequest,
+  ): Promise<ACMEAccountMutationResponse> {
+    const { data } = await requestJson<ACMEAccountMutationResponse>('/certificates/acme-accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 20_000,
+    })
+    return {
+      ...data,
+      account: data?.account ? normalizeAcmeAccount(data.account) : undefined,
+    }
+  },
+
+  async updateAcmeAccount(
+    accountId: string,
+    payload: UpsertACMEAccountRequest,
+  ): Promise<ACMEAccountMutationResponse> {
+    const encoded = encodeURIComponent(accountId)
+    const { data } = await requestJson<ACMEAccountMutationResponse>(
+      `/certificates/acme-accounts/${encoded}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ...data,
+      account: data?.account ? normalizeAcmeAccount(data.account) : undefined,
+    }
+  },
+
+  async deleteAcmeAccount(
+    accountId: string,
+    payload: DeleteACMEAccountRequest,
+  ): Promise<ACMEAccountMutationResponse> {
+    const encoded = encodeURIComponent(accountId)
+    const { data } = await requestJson<ACMEAccountMutationResponse>(
+      `/certificates/acme-accounts/${encoded}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return data
+  },
+
+  async listManagedCertificates(): Promise<ManagedCertificatesPayload> {
+    const { data } = await requestJson<ManagedCertificatesPayload>('/certificates')
+    return {
+      certificates: Array.isArray(data?.certificates)
+        ? data.certificates.map(normalizeManagedCertificate)
+        : [],
+      summary: normalizeManagedCertificatesSummary(data?.summary),
+    }
+  },
+
+  async getManagedCertificate(certId: string): Promise<ManagedCertificateDetailPayload> {
+    const encoded = encodeURIComponent(certId)
+    const { data } = await requestJson<ManagedCertificateDetailPayload>(`/certificates/${encoded}`)
+    return {
+      certificate: normalizeManagedCertificate(data.certificate),
+      targets: Array.isArray(data?.targets)
+        ? data.targets.map(normalizeCertificateDeployTarget)
+        : [],
+      runs: Array.isArray(data?.runs) ? data.runs.map(normalizeCertificateRun) : [],
+    }
+  },
+
+  async createManagedCertificate(
+    payload: UpsertManagedCertificateRequest,
+  ): Promise<ManagedCertificateMutationResponse> {
+    const { data } = await requestJson<ManagedCertificateMutationResponse>('/certificates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 20_000,
+    })
+    return {
+      ...data,
+      certificate: data?.certificate ? normalizeManagedCertificate(data.certificate) : undefined,
+      run: data?.run ? normalizeCertificateRun(data.run) : undefined,
+    }
+  },
+
+  async updateManagedCertificate(
+    certId: string,
+    payload: UpsertManagedCertificateRequest,
+  ): Promise<ManagedCertificateMutationResponse> {
+    const encoded = encodeURIComponent(certId)
+    const { data } = await requestJson<ManagedCertificateMutationResponse>(
+      `/certificates/${encoded}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ...data,
+      certificate: data?.certificate ? normalizeManagedCertificate(data.certificate) : undefined,
+      run: data?.run ? normalizeCertificateRun(data.run) : undefined,
+    }
+  },
+
+  async deleteManagedCertificate(
+    certId: string,
+    payload: DeleteManagedCertificateRequest,
+  ): Promise<ManagedCertificateMutationResponse> {
+    const encoded = encodeURIComponent(certId)
+    const { data } = await requestJson<ManagedCertificateMutationResponse>(
+      `/certificates/${encoded}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ...data,
+      certificate: data?.certificate ? normalizeManagedCertificate(data.certificate) : undefined,
+    }
+  },
+
+  async issueManagedCertificate(
+    certId: string,
+    payload?: IssueManagedCertificateRequest,
+  ): Promise<ManagedCertificateMutationResponse> {
+    const encoded = encodeURIComponent(certId)
+    const { status, data } = await requestJson<ManagedCertificateMutationResponse>(
+      `/certificates/${encoded}/issue`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {}),
+        timeoutMs: 180_000,
+        acceptStatuses: [400, 409, 502],
+      },
+    )
+    if (!data || typeof data !== 'object' || !('ok' in data)) {
+      throw new ApiError(extractErrorMessage(data, status), status, data)
+    }
+    return {
+      ...data,
+      certificate: data?.certificate ? normalizeManagedCertificate(data.certificate) : undefined,
+      run: data?.run ? normalizeCertificateRun(data.run) : undefined,
+    }
+  },
+
+  async listCertificateRuns(certId: string): Promise<CertificateRunsPayload> {
+    const encoded = encodeURIComponent(certId)
+    const { data } = await requestJson<CertificateRunsPayload>(`/certificates/${encoded}/runs`)
+    return {
+      certificateId: data?.certificateId ?? certId,
+      runs: Array.isArray(data?.runs) ? data.runs.map(normalizeCertificateRun) : [],
+    }
+  },
+
+  async getCertificateOnePanelHostOptions(
+    hostId: string,
+  ): Promise<CertificateOnePanelHostOptionsResponse> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<CertificateOnePanelHostOptionsResponse>(
+      `/certificates/hosts/${encoded}/one-panel/options`,
+      { timeoutMs: 20_000 },
+    )
+    return {
+      hostId: data?.hostId ?? hostId,
+      hostName: data?.hostName ?? '',
+      pluginEnabled: Boolean(data?.pluginEnabled),
+      configured: Boolean(data?.configured),
+      apiVersion: data?.apiVersion || undefined,
+      openRestyNotDetected: Boolean(data?.openRestyNotDetected),
+      websites: Array.isArray(data?.websites) ? data.websites : [],
+      certificates: Array.isArray(data?.certificates) ? data.certificates : [],
+      message: data?.message || undefined,
+    }
+  },
+
+  async listCertificateDeployTargets(certId: string): Promise<CertificateDeployTargetsPayload> {
+    const encoded = encodeURIComponent(certId)
+    const { data } = await requestJson<CertificateDeployTargetsPayload>(
+      `/certificates/${encoded}/targets`,
+    )
+    return {
+      certificateId: data?.certificateId ?? certId,
+      targets: Array.isArray(data?.targets)
+        ? data.targets.map(normalizeCertificateDeployTarget)
+        : [],
+    }
+  },
+
+  async createCertificateDeployTarget(
+    certId: string,
+    payload: UpsertCertificateDeployTargetRequest,
+  ): Promise<CertificateDeployTargetMutationResponse> {
+    const encoded = encodeURIComponent(certId)
+    const { data } = await requestJson<CertificateDeployTargetMutationResponse>(
+      `/certificates/${encoded}/targets`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ...data,
+      target: data?.target ? normalizeCertificateDeployTarget(data.target) : undefined,
+      certificate: data?.certificate ? normalizeManagedCertificate(data.certificate) : undefined,
+    }
+  },
+
+  async updateCertificateDeployTarget(
+    certId: string,
+    targetId: string,
+    payload: UpsertCertificateDeployTargetRequest,
+  ): Promise<CertificateDeployTargetMutationResponse> {
+    const encodedCert = encodeURIComponent(certId)
+    const encodedTarget = encodeURIComponent(targetId)
+    const { data } = await requestJson<CertificateDeployTargetMutationResponse>(
+      `/certificates/${encodedCert}/targets/${encodedTarget}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ...data,
+      target: data?.target ? normalizeCertificateDeployTarget(data.target) : undefined,
+      certificate: data?.certificate ? normalizeManagedCertificate(data.certificate) : undefined,
+    }
+  },
+
+  async deleteCertificateDeployTarget(
+    certId: string,
+    targetId: string,
+    payload: DeleteCertificateDeployTargetRequest,
+  ): Promise<CertificateDeployTargetMutationResponse> {
+    const encodedCert = encodeURIComponent(certId)
+    const encodedTarget = encodeURIComponent(targetId)
+    const { data } = await requestJson<CertificateDeployTargetMutationResponse>(
+      `/certificates/${encodedCert}/targets/${encodedTarget}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ...data,
+      target: data?.target ? normalizeCertificateDeployTarget(data.target) : undefined,
+      certificate: data?.certificate ? normalizeManagedCertificate(data.certificate) : undefined,
+    }
+  },
+
+  async deployManagedCertificate(
+    certId: string,
+    payload: DeployCertificateRequest,
+  ): Promise<DeployCertificateResponse> {
+    const encoded = encodeURIComponent(certId)
+    const { status, data } = await requestJson<DeployCertificateResponse>(
+      `/certificates/${encoded}/deploy`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: 180_000,
+        acceptStatuses: [400, 403, 409, 502],
+      },
+    )
+    if (!data || typeof data !== 'object' || !('ok' in data)) {
+      throw new ApiError(extractErrorMessage(data, status), status, data)
+    }
+    return normalizeDeployCertificateResponse(data)
+  },
+
+  async deployCertificateTarget(
+    certId: string,
+    targetId: string,
+    payload: DeployCertificateRequest,
+  ): Promise<DeployCertificateResponse> {
+    const encodedCert = encodeURIComponent(certId)
+    const encodedTarget = encodeURIComponent(targetId)
+    const { status, data } = await requestJson<DeployCertificateResponse>(
+      `/certificates/${encodedCert}/targets/${encodedTarget}/deploy`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: 120_000,
+        acceptStatuses: [400, 403, 409, 502],
+      },
+    )
+    if (!data || typeof data !== 'object' || !('ok' in data)) {
+      throw new ApiError(extractErrorMessage(data, status), status, data)
+    }
+    return normalizeDeployCertificateResponse(data)
+  },
+
+  async listCertificateHostBtPanelSites(
+    hostId: string,
+  ): Promise<CertificateHostBtPanelSitesPayload> {
+    const encoded = encodeURIComponent(hostId)
+    const { data } = await requestJson<CertificateHostBtPanelSitesPayload>(
+      `/certificates/hosts/${encoded}/bt-panel/sites`,
+      { timeoutMs: 20_000 },
+    )
+    return {
+      hostId: data?.hostId ?? hostId,
+      pluginEnabled: data?.pluginEnabled !== false,
+      bound: Boolean(data?.bound),
+      panelUrl: data?.panelUrl || undefined,
+      btVersion: data?.btVersion || undefined,
+      sites: Array.isArray(data?.sites)
+        ? data.sites.map((site) => ({
+            id: typeof site.id === 'number' ? site.id : 0,
+            name: site.name ?? '',
+            siteType: site.siteType === 'docker' ? 'docker' : 'classic',
+            projectType: site.projectType ?? '',
+            status: site.status ?? '1',
+            path: site.path || undefined,
+            ps: site.ps || undefined,
+          }))
+        : [],
+    }
+  },
+
+  async verifyCnameDelegation(
+    payload: VerifyCNAMEDelegationRequest,
+  ): Promise<VerifyCNAMEDelegationResponse> {
+    const { data } = await requestJson<VerifyCNAMEDelegationResponse>(
+      '/certificates/verify-cname',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: 20_000,
+      },
+    )
+    return {
+      ok: Boolean(data?.ok),
+      results: Array.isArray(data?.results) ? data.results : [],
+      message: data?.message ?? '',
+    }
+  },
+
+  async downloadCertificateFile(
+    certId: string,
+    part: CertDownloadPart,
+    actor = 'admin',
+  ): Promise<{ blob: Blob; filename: string }> {
+    const encoded = encodeURIComponent(certId)
+    const url = `${API_BASE}/certificates/${encoded}/download`
+    if (import.meta.env.VITE_DEMO_MODE === 'true') {
+      const demo = await import('./demoMock')
+      const { data } = await demo.handleDemoApiRequest<{
+        filename: string
+        contentType: string
+        content: string
+      }>(url, {
+        method: 'POST',
+        body: JSON.stringify({ part, actor }),
+      })
+      const blob = new Blob([data.content], {
+        type: data.contentType || 'application/x-pem-file; charset=utf-8',
+      })
+      return { blob, filename: data.filename }
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: part === 'bundle' ? 'application/zip, application/json' : 'application/x-pem-file, application/json',
+      },
+      body: JSON.stringify({ part, actor }),
+    })
+
+    if (!res.ok) {
+      handleUnauthorizedStatus(res.status, url)
+      const ct = res.headers.get('content-type') ?? ''
+      const parsed = ct.includes('application/json')
+        ? await res.json().catch(() => null)
+        : await res.text().catch(() => '')
+      throw new ApiError(extractErrorMessage(parsed, res.status, url), res.status, parsed)
+    }
+
+    const disp = res.headers.get('content-disposition') ?? ''
+    const match = disp.match(/filename="?([^";]+)"?/i)
+    const fallbackName =
+      part === 'bundle'
+        ? `${certId}-bundle.zip`
+        : part === 'privkey'
+          ? `${certId}-privkey.pem`
+          : `${certId}-fullchain.pem`
+    const blob = await res.blob()
+    return { blob, filename: match?.[1] || fallbackName }
   },
 
   async syncDomains(payload?: SyncDomainsRequest): Promise<SyncDomainsResponse> {

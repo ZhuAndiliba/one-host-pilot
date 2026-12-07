@@ -5,7 +5,10 @@
 // ohp-probe compiles with zero third-party dependencies.
 package protocol
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // ============================================================================
 // 1. Constants & Shared Enums
@@ -185,16 +188,18 @@ type ProbeFirewallRule struct {
 // ProbeNginxSite represents a read-only parsed Nginx site configuration.
 // Status is one of "ok", "warn", "error", or "stopped".
 type ProbeNginxSite struct {
-	Name           string   `json:"name"`
-	ServerNames    []string `json:"server_names"`
-	ListenPorts    []int    `json:"listen_ports"`
-	RootOrUpstream string   `json:"root_or_upstream"`
-	Status         string   `json:"status"`
-	TLSCertDomain  string   `json:"tls_cert_domain,omitempty"`
-	TLSDaysLeft    *int     `json:"tls_days_left"`
-	HTTPCheckCode  *int     `json:"http_check_code"`
-	ConfigPath     string   `json:"config_path,omitempty"`
-	ConfigExcerpt  string   `json:"config_excerpt"`
+	Name                  string   `json:"name"`
+	ServerNames           []string `json:"server_names"`
+	ListenPorts           []int    `json:"listen_ports"`
+	RootOrUpstream        string   `json:"root_or_upstream"`
+	Status                string   `json:"status"`
+	TLSCertDomain         string   `json:"tls_cert_domain,omitempty"`
+	TLSDaysLeft           *int     `json:"tls_days_left"`
+	SSLCertificatePath    string   `json:"ssl_certificate_path,omitempty"`
+	SSLCertificateKeyPath string   `json:"ssl_certificate_key_path,omitempty"`
+	HTTPCheckCode         *int     `json:"http_check_code"`
+	ConfigPath            string   `json:"config_path,omitempty"`
+	ConfigExcerpt         string   `json:"config_excerpt"`
 }
 
 // ProbeSSHKey represents a read-only authorized public key entry (never private keys).
@@ -466,19 +471,21 @@ type FirewallRule struct {
 // NginxSite aligns with src/types/domain.ts NginxSite.
 // Status is one of "ok", "warn", "error", or "stopped".
 type NginxSite struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	ServerNames       []string `json:"serverNames"`
-	ListenPorts       []int    `json:"listenPorts"`
-	RootOrUpstream    string   `json:"rootOrUpstream"`
-	Status            string   `json:"status"`
-	TLSCertDomain     string   `json:"tlsCertDomain,omitempty"`
-	TLSDaysLeft       *int     `json:"tlsDaysLeft"`
-	HTTPCheckCode     *int     `json:"httpCheckCode"`
-	LinkedServiceID   string   `json:"linkedServiceId,omitempty"`
-	LinkedEndpointIDs []string `json:"linkedEndpointIds"`
-	ConfigPath        string   `json:"configPath,omitempty"`
-	ConfigExcerpt     string   `json:"configExcerpt"`
+	ID                    string   `json:"id"`
+	Name                  string   `json:"name"`
+	ServerNames           []string `json:"serverNames"`
+	ListenPorts           []int    `json:"listenPorts"`
+	RootOrUpstream        string   `json:"rootOrUpstream"`
+	Status                string   `json:"status"`
+	TLSCertDomain         string   `json:"tlsCertDomain,omitempty"`
+	TLSDaysLeft           *int     `json:"tlsDaysLeft"`
+	SSLCertificatePath    string   `json:"sslCertificatePath,omitempty"`
+	SSLCertificateKeyPath string   `json:"sslCertificateKeyPath,omitempty"`
+	HTTPCheckCode         *int     `json:"httpCheckCode"`
+	LinkedServiceID       string   `json:"linkedServiceId,omitempty"`
+	LinkedEndpointIDs     []string `json:"linkedEndpointIds"`
+	ConfigPath            string   `json:"configPath,omitempty"`
+	ConfigExcerpt         string   `json:"configExcerpt"`
 }
 
 type SshKey struct {
@@ -1277,22 +1284,31 @@ type SyncDomainsResponse struct {
 	AuditLog         *AuditLogEntry `json:"auditLog,omitempty"`
 }
 
+// DNSAccountCertificateRef describes a managed certificate or DNS validation
+// delegation rule that references a shared DNS provider account.
+type DNSAccountCertificateRef struct {
+	CertificateID   string `json:"certificateId"`
+	CertificateName string `json:"certificateName"`
+	Usage           string `json:"usage,omitempty"` // "default" | "direct" | "cname_delegation"
+}
+
 // DNSProviderAccountDTO describes a named DNS provider account
 // (Cloudflare, Aliyun, TencentCloud API 3.0, or legacy DNSPod Token).
 // Security invariant: NEVER include raw plaintext secret values.
 type DNSProviderAccountDTO struct {
-	ID              string            `json:"id"`
-	Provider        string            `json:"provider"`
-	Name            string            `json:"name"`
-	Note            string            `json:"note,omitempty"`
-	Enabled         bool              `json:"enabled"`
-	SecretsMasked   map[string]string `json:"secretsMasked"`
-	LastTestedAt    string            `json:"lastTestedAt,omitempty"`
-	LastTestOK      *bool             `json:"lastTestOk,omitempty"`
-	LastTestMessage string            `json:"lastTestMessage,omitempty"`
-	DomainCount     int               `json:"domainCount"`
-	CreatedAt       string            `json:"createdAt"`
-	UpdatedAt       string            `json:"updatedAt"`
+	ID               string            `json:"id"`
+	Provider         string            `json:"provider"`
+	Name             string            `json:"name"`
+	Note             string            `json:"note,omitempty"`
+	Enabled          bool              `json:"enabled"`
+	SecretsMasked    map[string]string `json:"secretsMasked"`
+	LastTestedAt     string            `json:"lastTestedAt,omitempty"`
+	LastTestOK       *bool             `json:"lastTestOk,omitempty"`
+	LastTestMessage  string            `json:"lastTestMessage,omitempty"`
+	DomainCount      int               `json:"domainCount"`
+	CertificateCount int               `json:"certificateCount"`
+	CreatedAt        string            `json:"createdAt"`
+	UpdatedAt        string            `json:"updatedAt"`
 }
 
 type DNSProviderAccountsPayload struct {
@@ -1320,10 +1336,11 @@ type DeleteDNSProviderAccountRequest struct {
 }
 
 type DNSProviderAccountMutationResponse struct {
-	OK       bool                   `json:"ok"`
-	Account  *DNSProviderAccountDTO `json:"account,omitempty"`
-	AuditLog *AuditLogEntry         `json:"auditLog,omitempty"`
-	Message  string                 `json:"message"`
+	OK                       bool                       `json:"ok"`
+	Account                  *DNSProviderAccountDTO     `json:"account,omitempty"`
+	ReferencedByCertificates []DNSAccountCertificateRef `json:"referencedByCertificates,omitempty"`
+	AuditLog                 *AuditLogEntry             `json:"auditLog,omitempty"`
+	Message                  string                     `json:"message"`
 }
 
 type UpsertDNSRecordRequest struct {
@@ -1871,4 +1888,516 @@ type ClaudeCommandRuleTestResult struct {
 	MatchedSource string `json:"matchedSource"` // "redline" | "custom_deny" | "builtin_allow" | "custom_allow" | "unmatched"
 	MatchedRule   string `json:"matchedRule"`
 	Reason        string `json:"reason"`
+}
+
+// ============================================================================
+// Certificates Plugin — Multi-ACME Account DTOs (NEVER expose raw secrets)
+// ============================================================================
+
+const (
+	ACMECAProviderLetsEncrypt        = "letsencrypt"
+	ACMECAProviderLetsEncryptStaging = "letsencrypt_staging"
+	ACMECAProviderZeroSSL            = "zerossl"
+	ACMECAProviderGoogle             = "google"
+	ACMECAProviderCustom             = "custom"
+)
+
+const (
+	ACMEDirectoryLetsEncrypt        = "https://acme-v02.api.letsencrypt.org/directory"
+	ACMEDirectoryLetsEncryptStaging = "https://acme-staging-v02.api.letsencrypt.org/directory"
+	ACMEDirectoryZeroSSL            = "https://acme.zerossl.com/v2/DV90"
+	ACMEDirectoryGoogle             = "https://dv.acme-v02.api.pki.goog/directory"
+)
+
+const (
+	ACMEAccountStatusReady      = "ready"
+	ACMEAccountStatusRegistered = "registered"
+	ACMEAccountStatusError      = "error"
+)
+
+// ACMEAccountDTO is the secret-free API representation of a persisted ACME account.
+// Security invariant: NEVER include raw private key PEM or raw EAB HMAC key fields.
+type ACMEAccountDTO struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	CAProvider       string `json:"caProvider"`
+	DirectoryURL     string `json:"directoryUrl"`
+	Email            string `json:"email"`
+	EABKID           string `json:"eabKid,omitempty"`
+	HasEABHMACKey    bool   `json:"hasEabHmacKey"`
+	EABHMACKeyMasked string `json:"eabHmacKeyMasked,omitempty"`
+	HasAccountKey    bool   `json:"hasAccountKey"`
+	AccountKeyMasked string `json:"accountKeyMasked"`
+	AccountURI       string `json:"accountUri,omitempty"`
+	IsDefault        bool   `json:"isDefault"`
+	Status           string `json:"status"`
+	LastError        string `json:"lastError,omitempty"`
+	CertificateCount int    `json:"certificateCount"`
+	CreatedAt        string `json:"createdAt"`
+	UpdatedAt        string `json:"updatedAt"`
+}
+
+type ACMEAccountsPayload struct {
+	Accounts []ACMEAccountDTO `json:"accounts"`
+}
+
+type UpsertACMEAccountRequest struct {
+	Name         string `json:"name,omitempty"`
+	CAProvider   string `json:"caProvider,omitempty"`
+	DirectoryURL string `json:"directoryUrl,omitempty"`
+	Email        string `json:"email"`
+	EABKID       string `json:"eabKid,omitempty"`
+	EABHMACKey   string `json:"eabHmacKey,omitempty"`
+	ClearEAB     bool   `json:"clearEab,omitempty"`
+	IsDefault    *bool  `json:"isDefault,omitempty"`
+	Actor        string `json:"actor,omitempty"`
+}
+
+type DeleteACMEAccountRequest struct {
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type ACMEAccountMutationResponse struct {
+	OK                       bool                       `json:"ok"`
+	Account                  *ACMEAccountDTO            `json:"account,omitempty"`
+	ReferencedByCertificates []DNSAccountCertificateRef `json:"referencedByCertificates,omitempty"`
+	AuditLog                 *AuditLogEntry             `json:"auditLog,omitempty"`
+	Message                  string                     `json:"message"`
+}
+
+// ============================================================================
+// Certificates Plugin — Managed Certificates, DNS-01 / CNAME Delegation & Runs
+// ============================================================================
+
+const (
+	CertKeyAlgoEC256   = "ec256"
+	CertKeyAlgoRSA2048 = "rsa2048"
+	CertKeyAlgoRSA4096 = "rsa4096"
+)
+
+const (
+	CertValidationModeDirect          = "direct"
+	CertValidationModeCNAMEDelegation = "cname_delegation"
+)
+
+const (
+	ManagedCertStatusPending  = "pending"
+	ManagedCertStatusIssuing  = "issuing"
+	ManagedCertStatusIssued   = "issued"
+	ManagedCertStatusRenewDue = "renew_due"
+	ManagedCertStatusFailed   = "failed"
+)
+
+const (
+	CertRunActionIssue         = "issue"
+	CertRunActionRenew         = "renew"
+	CertRunActionDeploy        = "deploy"
+	CertRunActionCatchupDeploy = "catchup_deploy"
+)
+
+const (
+	CertRunStatusRunning = "running"
+	CertRunStatusSuccess = "success"
+	CertRunStatusFailed  = "failed"
+	CertRunStatusBlocked = "blocked"
+)
+
+// CertificateDomainValidationRule specifies per-domain DNS-01 validation settings
+// (either direct DNS account write or explicit CNAME delegation to a controlled target).
+type CertificateDomainValidationRule struct {
+	Domain               string `json:"domain"`
+	Mode                 string `json:"mode"` // "direct" | "cname_delegation"
+	DNSAccountID         string `json:"dnsAccountId,omitempty"`
+	DNSAccountName       string `json:"dnsAccountName,omitempty"`
+	DNSProvider          string `json:"dnsProvider,omitempty"`
+	DelegationTargetFQDN string `json:"delegationTargetFqdn,omitempty"`
+	ChallengeRecordName  string `json:"challengeRecordName,omitempty"`
+}
+
+// CertificateTargetSummaryDTO summarizes attached deployment targets for a managed
+// certificate (zeroed when running in managed-only mode without deploy targets).
+type CertificateTargetSummaryDTO struct {
+	Total          int `json:"total"`
+	Enabled        int `json:"enabled"`
+	Synced         int `json:"synced"`
+	PendingCatchup int `json:"pendingCatchup"`
+	Failed         int `json:"failed"`
+}
+
+// ManagedCertificateDTO is the secret-free API representation of a managed certificate.
+// Security invariant: NEVER include raw fullchain_pem or privkey_pem fields here.
+type ManagedCertificateDTO struct {
+	ID                    string                            `json:"id"`
+	Name                  string                            `json:"name"`
+	ACMEAccountID         string                            `json:"acmeAccountId"`
+	ACMEAccountName       string                            `json:"acmeAccountName,omitempty"`
+	ACMECAProvider        string                            `json:"acmeCaProvider,omitempty"`
+	Domains               []string                          `json:"domains"`
+	RegisteredDomainID    string                            `json:"registeredDomainId,omitempty"`
+	HostnameEndpointID    string                            `json:"hostnameEndpointId,omitempty"`
+	KeyAlgorithm          string                            `json:"keyAlgorithm"`
+	ValidationMode        string                            `json:"validationMode"`
+	DefaultDNSAccountID   string                            `json:"defaultDnsAccountId,omitempty"`
+	DefaultDNSAccountName string                            `json:"defaultDnsAccountName,omitempty"`
+	DefaultDNSProvider    string                            `json:"defaultDnsProvider,omitempty"`
+	DelegationTargetFQDN  string                            `json:"delegationTargetFqdn,omitempty"`
+	ValidationRules       []CertificateDomainValidationRule `json:"validationRules"`
+	AutoRenew             bool                              `json:"autoRenew"`
+	RenewBeforeDays       int                               `json:"renewBeforeDays"`
+	Status                string                            `json:"status"`
+	HasCertificate        bool                              `json:"hasCertificate"`
+	CertSerial            string                            `json:"certSerial,omitempty"`
+	CertFingerprint       string                            `json:"certFingerprint,omitempty"`
+	CertIssuer            string                            `json:"certIssuer,omitempty"`
+	CertNotBefore         string                            `json:"certNotBefore,omitempty"`
+	CertNotAfter          string                            `json:"certNotAfter,omitempty"`
+	DaysLeft              *int                              `json:"daysLeft"`
+	CertSANs              []string                          `json:"certSans"`
+	LastIssuedAt          string                            `json:"lastIssuedAt,omitempty"`
+	LastError             string                            `json:"lastError,omitempty"`
+	ConsecutiveFailures   int                               `json:"consecutiveFailures"`
+	NextRetryAt           string                            `json:"nextRetryAt,omitempty"`
+	TargetSummary         CertificateTargetSummaryDTO       `json:"targetSummary"`
+	CreatedAt             string                            `json:"createdAt"`
+	UpdatedAt             string                            `json:"updatedAt"`
+}
+
+// ManagedCertificatesSummaryDTO aggregates high-level alert & lifecycle counters
+// for global navigation badges and dashboard banners.
+type ManagedCertificatesSummaryDTO struct {
+	Total          int `json:"total"`
+	Issued         int `json:"issued"`
+	Pending        int `json:"pending"`
+	ExpiringSoon   int `json:"expiringSoon"`
+	Failed         int `json:"failed"`
+	IssueFailed    int `json:"issueFailed"`
+	PendingCatchup int `json:"pendingCatchup"`
+	DeployFailed   int `json:"deployFailed"`
+	AttentionCount int `json:"attentionCount"`
+}
+
+type ManagedCertificatesPayload struct {
+	Certificates []ManagedCertificateDTO       `json:"certificates"`
+	Summary      ManagedCertificatesSummaryDTO `json:"summary"`
+}
+
+type CertificateRunDTO struct {
+	ID              string `json:"id"`
+	CertificateID   string `json:"certificateId"`
+	TargetID        string `json:"targetId,omitempty"`
+	TargetName      string `json:"targetName,omitempty"`
+	Action          string `json:"action"`        // "issue" | "renew" | "deploy" | "catchup_deploy"
+	TriggerSource   string `json:"triggerSource"` // "manual" | "system:cert-renewer"
+	Actor           string `json:"actor"`
+	Status          string `json:"status"` // "running" | "success" | "failed" | "blocked"
+	Summary         string `json:"summary"`
+	Output          string `json:"output,omitempty"`
+	ErrorMessage    string `json:"errorMessage,omitempty"`
+	CertFingerprint string `json:"certFingerprint,omitempty"`
+	StartedAt       string `json:"startedAt"`
+	FinishedAt      string `json:"finishedAt,omitempty"`
+}
+
+type ManagedCertificateDetailPayload struct {
+	Certificate ManagedCertificateDTO        `json:"certificate"`
+	Targets     []CertificateDeployTargetDTO `json:"targets"`
+	Runs        []CertificateRunDTO          `json:"runs"`
+}
+
+type CertificateRunsPayload struct {
+	CertificateID string              `json:"certificateId"`
+	Runs          []CertificateRunDTO `json:"runs"`
+}
+
+type UpsertManagedCertificateRequest struct {
+	Name                 string                            `json:"name,omitempty"`
+	ACMEAccountID        string                            `json:"acmeAccountId"`
+	Domains              []string                          `json:"domains"`
+	RegisteredDomainID   string                            `json:"registeredDomainId,omitempty"`
+	HostnameEndpointID   string                            `json:"hostnameEndpointId,omitempty"`
+	KeyAlgorithm         string                            `json:"keyAlgorithm,omitempty"`
+	ValidationMode       string                            `json:"validationMode,omitempty"`
+	DefaultDNSAccountID  string                            `json:"defaultDnsAccountId,omitempty"`
+	DelegationTargetFQDN string                            `json:"delegationTargetFqdn,omitempty"`
+	ValidationRules      []CertificateDomainValidationRule `json:"validationRules,omitempty"`
+	AutoRenew            *bool                             `json:"autoRenew,omitempty"`
+	RenewBeforeDays      *int                              `json:"renewBeforeDays,omitempty"`
+	Actor                string                            `json:"actor,omitempty"`
+}
+
+type DeleteManagedCertificateRequest struct {
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type IssueManagedCertificateRequest struct {
+	ForceReissue    bool   `json:"forceReissue,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation,omitempty"`
+	Actor           string `json:"actor,omitempty"`
+}
+
+type ManagedCertificateMutationResponse struct {
+	OK          bool                   `json:"ok"`
+	Certificate *ManagedCertificateDTO `json:"certificate,omitempty"`
+	Run         *CertificateRunDTO     `json:"run,omitempty"`
+	AuditLog    *AuditLogEntry         `json:"auditLog,omitempty"`
+	Message     string                 `json:"message"`
+}
+
+type VerifyCNAMEDelegationItemInput struct {
+	Domain               string `json:"domain"`
+	DelegationTargetFQDN string `json:"delegationTargetFqdn"`
+}
+
+type VerifyCNAMEDelegationRequest struct {
+	Domain               string                           `json:"domain,omitempty"`
+	Domains              []string                         `json:"domains,omitempty"`
+	DelegationTargetFQDN string                           `json:"delegationTargetFqdn,omitempty"`
+	Items                []VerifyCNAMEDelegationItemInput `json:"items,omitempty"`
+}
+
+type VerifyCNAMEDelegationResultItem struct {
+	Domain         string `json:"domain"`
+	ChallengeFQDN  string `json:"challengeFqdn"`
+	ExpectedTarget string `json:"expectedTarget"`
+	ObservedCNAME  string `json:"observedCname,omitempty"`
+	Matched        bool   `json:"matched"`
+	Guidance       string `json:"guidance"`
+	Message        string `json:"message"`
+}
+
+type VerifyCNAMEDelegationResponse struct {
+	OK      bool                              `json:"ok"`
+	Results []VerifyCNAMEDelegationResultItem `json:"results"`
+	Message string                            `json:"message"`
+}
+
+type DownloadCertificateRequest struct {
+	Part  string `json:"part,omitempty"` // "fullchain" | "privkey" | "bundle"
+	Actor string `json:"actor,omitempty"`
+}
+
+// ============================================================================
+// Certificates Plugin — Declarative Deployment Targets & Execution DTOs
+// ============================================================================
+
+const (
+	CertDeployTargetTypeManagedHostFile = "managed_host_file"
+	CertDeployTargetTypeOnePanelSite    = "one_panel_site"
+	CertDeployTargetTypeBtPanelSite     = "bt_panel_site"
+)
+
+const (
+	CertDeployTargetStatusIdle                = "idle"
+	CertDeployTargetStatusSynced              = "synced"
+	CertDeployTargetStatusPendingRetry        = "pending_retry"
+	CertDeployTargetStatusBlockedDisconnected = "blocked_disconnected"
+	CertDeployTargetStatusFailed              = "failed"
+)
+
+const (
+	CertHostReloadNone              = "none"
+	CertHostReloadNginx             = "nginx_reload"
+	CertHostReloadSystemdReload     = "systemd_reload"
+	CertHostReloadSystemdRestart    = "systemd_restart"
+	CertHostReloadDockerRestart     = "docker_restart"
+	CertHostReloadDockerNginxReload = "docker_nginx_reload"
+	CertHostReloadCustomShell       = "custom_shell"
+)
+
+const (
+	BtSiteTypeClassic = "classic"
+	BtSiteTypeDocker  = "docker"
+)
+
+// ManagedHostFileTargetConfig defines the structured configuration for a
+// managed_host_file certificate deployment target.
+type ManagedHostFileTargetConfig struct {
+	CertPath            string `json:"certPath"`
+	KeyPath             string `json:"keyPath"`
+	ReloadAction        string `json:"reloadAction"` // "none" | "nginx_reload" | "systemd_reload" | "systemd_restart" | "docker_restart" | "docker_nginx_reload" | "custom_shell"
+	SystemdUnit         string `json:"systemdUnit,omitempty"`
+	DockerContainer     string `json:"dockerContainer,omitempty"`
+	CustomShellCommand  string `json:"customShellCommand,omitempty"`
+	RollbackOnFailure   *bool  `json:"rollbackOnFailure,omitempty"`
+	SourceNginxSiteName string `json:"sourceNginxSiteName,omitempty"`
+}
+
+// BtPanelSiteTargetConfig defines the structured configuration for a
+// bt_panel_site certificate deployment target (classic Baota sites & 13.x Docker sites).
+type BtPanelSiteTargetConfig struct {
+	SiteName    string `json:"siteName"`
+	SiteType    string `json:"siteType"`              // "classic" | "docker"
+	SiteID      int    `json:"siteId,omitempty"`      // optional numeric site ID from Baota ListSites
+	ProjectType string `json:"projectType,omitempty"` // display label e.g. "PHP", "Proxy", "Docker反代"
+}
+
+// CertificateBtPanelSiteOption describes a single Baota website on a managed host
+// selectable as a certificate deployment target.
+type CertificateBtPanelSiteOption struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	SiteType    string `json:"siteType"`    // "classic" | "docker"
+	ProjectType string `json:"projectType"` // e.g. "PHP", "Proxy", "Docker", "Docker反代"
+	Status      string `json:"status"`      // "1" | "0"
+	Path        string `json:"path,omitempty"`
+	PS          string `json:"ps,omitempty"`
+}
+
+// CertificateHostBtPanelSitesPayload returns a host's Baota website list for
+// binding a bt_panel_site certificate deployment target.
+// Security invariant: NEVER includes raw or encrypted Baota API keys.
+type CertificateHostBtPanelSitesPayload struct {
+	HostID        string                         `json:"hostId"`
+	PluginEnabled bool                           `json:"pluginEnabled"`
+	Bound         bool                           `json:"bound"`
+	PanelURL      string                         `json:"panelUrl,omitempty"`
+	BtVersion     string                         `json:"btVersion,omitempty"`
+	Sites         []CertificateBtPanelSiteOption `json:"sites"`
+}
+
+// CertificateDeployTargetDTO is the API representation of a persisted
+// certificate deployment target. Config holds the target-type-specific JSON
+// object so future adapters (1Panel, Baota) can extend cleanly without schema churn.
+type CertificateDeployTargetDTO struct {
+	ID                      string          `json:"id"`
+	ManagedCertificateID    string          `json:"managedCertificateId"`
+	Name                    string          `json:"name"`
+	Enabled                 bool            `json:"enabled"`
+	TargetType              string          `json:"targetType"`
+	HostID                  string          `json:"hostId"`
+	HostName                string          `json:"hostName,omitempty"`
+	HostProbeStatus         string          `json:"hostProbeStatus,omitempty"`
+	Config                  json.RawMessage `json:"config"`
+	LastDeployedFingerprint string          `json:"lastDeployedFingerprint,omitempty"`
+	NeedsSync               bool            `json:"needsSync"`
+	Status                  string          `json:"status"`
+	LastDeployedAt          string          `json:"lastDeployedAt,omitempty"`
+	LastError               string          `json:"lastError,omitempty"`
+	CreatedAt               string          `json:"createdAt"`
+	UpdatedAt               string          `json:"updatedAt"`
+}
+
+type CertificateDeployTargetsPayload struct {
+	CertificateID string                       `json:"certificateId"`
+	Targets       []CertificateDeployTargetDTO `json:"targets"`
+}
+
+type UpsertCertificateDeployTargetRequest struct {
+	Name            string          `json:"name,omitempty"`
+	Enabled         *bool           `json:"enabled,omitempty"`
+	TargetType      string          `json:"targetType"`
+	HostID          string          `json:"hostId"`
+	Config          json.RawMessage `json:"config"`
+	ViaConfirmation bool            `json:"viaConfirmation,omitempty"`
+	Actor           string          `json:"actor,omitempty"`
+}
+
+type DeleteCertificateDeployTargetRequest struct {
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type CertificateDeployTargetMutationResponse struct {
+	OK          bool                        `json:"ok"`
+	Target      *CertificateDeployTargetDTO `json:"target,omitempty"`
+	Certificate *ManagedCertificateDTO      `json:"certificate,omitempty"`
+	AuditLog    *AuditLogEntry              `json:"auditLog,omitempty"`
+	Message     string                      `json:"message"`
+}
+
+type DeployCertificateRequest struct {
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation"`
+}
+
+type CertificateDeployItemResult struct {
+	TargetID   string                      `json:"targetId"`
+	TargetName string                      `json:"targetName"`
+	HostID     string                      `json:"hostId"`
+	HostName   string                      `json:"hostName,omitempty"`
+	OK         bool                        `json:"ok"`
+	Error      string                      `json:"error,omitempty"`
+	PluginID   string                      `json:"pluginId,omitempty"`
+	Blocked    bool                        `json:"blocked,omitempty"`
+	RolledBack bool                        `json:"rolledBack,omitempty"`
+	HTTPStatus int                         `json:"httpStatus"`
+	Status     string                      `json:"status"`
+	Message    string                      `json:"message"`
+	Target     *CertificateDeployTargetDTO `json:"target,omitempty"`
+	Run        *CertificateRunDTO          `json:"run,omitempty"`
+	AuditLog   *AuditLogEntry              `json:"auditLog,omitempty"`
+}
+
+type DeployCertificateResponse struct {
+	OK             bool                          `json:"ok"`
+	Error          string                        `json:"error,omitempty"`
+	PluginID       string                        `json:"pluginId,omitempty"`
+	Certificate    *ManagedCertificateDTO        `json:"certificate,omitempty"`
+	Target         *CertificateDeployTargetDTO   `json:"target,omitempty"`
+	Run            *CertificateRunDTO            `json:"run,omitempty"`
+	AuditLog       *AuditLogEntry                `json:"auditLog,omitempty"`
+	TotalTargets   int                           `json:"totalTargets"`
+	SucceededCount int                           `json:"succeededCount"`
+	BlockedCount   int                           `json:"blockedCount"`
+	FailedCount    int                           `json:"failedCount"`
+	Results        []CertificateDeployItemResult `json:"results"`
+	Message        string                        `json:"message"`
+}
+
+const (
+	CertOnePanelDeployModeSSLID     = "ssl_id"
+	CertOnePanelDeployModeWebsiteID = "website_id"
+)
+
+// OnePanelSiteTargetConfig defines the structured configuration for a
+// one_panel_site certificate deployment target.
+type OnePanelSiteTargetConfig struct {
+	DeployMode       string `json:"deployMode"` // "ssl_id" | "website_id"
+	SSLID            uint64 `json:"sslId,omitempty"`
+	SSLPrimaryDomain string `json:"sslPrimaryDomain,omitempty"`
+	WebsiteID        uint64 `json:"websiteId,omitempty"`
+	WebsiteName      string `json:"websiteName,omitempty"`
+	Description      string `json:"description,omitempty"`
+}
+
+// OnePanelSSLCertMetadata is a strictly secret-free summary of a 1Panel website
+// SSL certificate returned for target binding. NEVER include privateKey or pem.
+type OnePanelSSLCertMetadata struct {
+	ID            uint64   `json:"id"`
+	PrimaryDomain string   `json:"primaryDomain"`
+	Domains       []string `json:"domains"`
+	Provider      string   `json:"provider,omitempty"`
+	Issuer        string   `json:"issuer,omitempty"`
+	Organization  string   `json:"organization,omitempty"`
+	Status        string   `json:"status,omitempty"`
+	StartDate     string   `json:"startDate,omitempty"`
+	ExpireDate    string   `json:"expireDate,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	AutoRenew     bool     `json:"autoRenew"`
+}
+
+// OnePanelWebsiteOption is a safe summary of a 1Panel website for certificate binding.
+type OnePanelWebsiteOption struct {
+	ID            uint64 `json:"id"`
+	PrimaryDomain string `json:"primaryDomain"`
+	Alias         string `json:"alias"`
+	Type          string `json:"type"`
+	Status        string `json:"status"`
+	Protocol      string `json:"protocol"`
+}
+
+// CertificateOnePanelHostOptionsResponse lists a host's 1Panel websites and safe
+// SSL certificate metadata for binding a one_panel_site deploy target.
+type CertificateOnePanelHostOptionsResponse struct {
+	HostID               string                    `json:"hostId"`
+	HostName             string                    `json:"hostName"`
+	PluginEnabled        bool                      `json:"pluginEnabled"`
+	Configured           bool                      `json:"configured"`
+	APIVersion           string                    `json:"apiVersion,omitempty"`
+	OpenRestyNotDetected bool                      `json:"openRestyNotDetected,omitempty"`
+	Websites             []OnePanelWebsiteOption   `json:"websites"`
+	Certificates         []OnePanelSSLCertMetadata `json:"certificates"`
+	Message              string                    `json:"message,omitempty"`
 }

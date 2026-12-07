@@ -2,6 +2,7 @@ package ohpd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -17,6 +18,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrUnauthorized indicates invalid, mismatched, or revoked probe credentials.
 	ErrUnauthorized = errors.New("unauthorized")
+	// ErrResourceInUse indicates a resource cannot be deleted because active dependents reference it.
+	ErrResourceInUse = errors.New("resource in use")
 )
 
 // IngestReportParams captures the computed state for a validated probe report.
@@ -34,6 +37,7 @@ type IngestReportParams struct {
 // IngestReportResult summarizes the persisted freshness state after ingestion.
 type IngestReportResult struct {
 	ProbeStatus         protocol.ProbeStatus
+	PreviousProbeStatus protocol.ProbeStatus
 	IsRepeatedSample    bool
 	LastSampleAt        time.Time
 	LastSampleChangedAt time.Time
@@ -175,7 +179,7 @@ type DNSProviderAccountRecord struct {
 }
 
 // ToDTO converts a persisted provider account into a secret-free API DTO.
-func (r *DNSProviderAccountRecord) ToDTO(domainCount int) protocol.DNSProviderAccountDTO {
+func (r *DNSProviderAccountRecord) ToDTO(domainCount, certificateCount int) protocol.DNSProviderAccountDTO {
 	masked := make(map[string]string)
 	if r == nil {
 		return protocol.DNSProviderAccountDTO{SecretsMasked: masked}
@@ -189,18 +193,173 @@ func (r *DNSProviderAccountRecord) ToDTO(domainCount int) protocol.DNSProviderAc
 		lastTestOK = &v
 	}
 	return protocol.DNSProviderAccountDTO{
+		ID:               r.ID,
+		Provider:         r.Provider,
+		Name:             r.Name,
+		Note:             r.Note,
+		Enabled:          r.Enabled,
+		SecretsMasked:    masked,
+		LastTestedAt:     formatTimestamp(r.LastTestedAt),
+		LastTestOK:       lastTestOK,
+		LastTestMessage:  r.LastTestMessage,
+		DomainCount:      domainCount,
+		CertificateCount: certificateCount,
+		CreatedAt:        r.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:        r.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// DNSAccountRefBinding represents one reference from a managed certificate (or its
+// per-domain validation / CNAME delegation rule) to a shared DNS provider account.
+type DNSAccountRefBinding struct {
+	AccountID string
+	Usage     string // "default" | "direct" | "cname_delegation"
+}
+
+// ACMEAccountRecord represents a persisted ACME account in acme_accounts.
+// Security invariant: NEVER serialize ACMEAccountRecord directly to HTTP;
+// always convert via ToDTO() so AccountKeyEnc and EABHMACKeyEnc stay server-side.
+type ACMEAccountRecord struct {
+	ID               string
+	Name             string
+	CAProvider       string
+	DirectoryURL     string
+	Email            string
+	EABKID           string
+	EABHMACKeyEnc    string
+	EABHMACKeyMasked string
+	AccountKeyEnc    string
+	AccountKeyMasked string
+	AccountURI       string
+	IsDefault        bool
+	Status           string
+	LastError        string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// ToDTO converts a persisted ACME account into a secret-free API DTO.
+func (r *ACMEAccountRecord) ToDTO(certificateCount int) protocol.ACMEAccountDTO {
+	if r == nil {
+		return protocol.ACMEAccountDTO{}
+	}
+	status := strings.TrimSpace(r.Status)
+	if status == "" {
+		status = protocol.ACMEAccountStatusReady
+	}
+	return protocol.ACMEAccountDTO{
+		ID:               r.ID,
+		Name:             r.Name,
+		CAProvider:       r.CAProvider,
+		DirectoryURL:     r.DirectoryURL,
+		Email:            r.Email,
+		EABKID:           r.EABKID,
+		HasEABHMACKey:    strings.TrimSpace(r.EABHMACKeyEnc) != "",
+		EABHMACKeyMasked: r.EABHMACKeyMasked,
+		HasAccountKey:    strings.TrimSpace(r.AccountKeyEnc) != "",
+		AccountKeyMasked: r.AccountKeyMasked,
+		AccountURI:       r.AccountURI,
+		IsDefault:        r.IsDefault,
+		Status:           status,
+		LastError:        r.LastError,
+		CertificateCount: certificateCount,
+		CreatedAt:        r.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:        r.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// ManagedCertificateRecord represents a persisted declarative managed certificate
+// in managed_certificates.
+// Security invariant: NEVER serialize ManagedCertificateRecord directly to HTTP;
+// always convert via ToDTO() so FullchainPEMEnc and PrivkeyPEMEnc stay server-side.
+type ManagedCertificateRecord struct {
+	ID                   string
+	Name                 string
+	ACMEAccountID        string
+	Domains              []string
+	RegisteredDomainID   string
+	HostnameEndpointID   string
+	KeyAlgorithm         string
+	ValidationMode       string
+	DefaultDNSAccountID  string
+	DelegationTargetFQDN string
+	ValidationRules      []protocol.CertificateDomainValidationRule
+	AutoRenew            bool
+	RenewBeforeDays      int
+	Status               string
+	CertSerial           string
+	CertFingerprint      string
+	CertIssuer           string
+	CertNotBefore        *time.Time
+	CertNotAfter         *time.Time
+	CertSANs             []string
+	FullchainPEMEnc      string
+	PrivkeyPEMEnc        string
+	LastIssuedAt         *time.Time
+	LastError            string
+	ConsecutiveFailures  int
+	NextRetryAt          *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+}
+
+// CertificateRunRecord represents a single issuance, renewal, or deployment run
+// persisted in certificate_runs.
+type CertificateRunRecord struct {
+	ID              string
+	CertificateID   string
+	TargetID        string
+	TargetName      string
+	Action          string
+	TriggerSource   string
+	Actor           string
+	Status          string
+	Summary         string
+	Output          string
+	ErrorMessage    string
+	CertFingerprint string
+	StartedAt       time.Time
+	FinishedAt      *time.Time
+}
+
+// CertificateDeployTargetRecord represents a persisted declarative deployment
+// target in certificate_deploy_targets.
+type CertificateDeployTargetRecord struct {
+	ID                      string
+	ManagedCertificateID    string
+	Name                    string
+	Enabled                 bool
+	TargetType              string
+	HostID                  string
+	ConfigJSON              json.RawMessage
+	LastDeployedFingerprint string
+	Status                  string
+	LastDeployedAt          *time.Time
+	LastError               string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+}
+
+// ToDTO converts a persisted execution run into a secret-free API DTO.
+func (r *CertificateRunRecord) ToDTO() protocol.CertificateRunDTO {
+	if r == nil {
+		return protocol.CertificateRunDTO{}
+	}
+	return protocol.CertificateRunDTO{
 		ID:              r.ID,
-		Provider:        r.Provider,
-		Name:            r.Name,
-		Note:            r.Note,
-		Enabled:         r.Enabled,
-		SecretsMasked:   masked,
-		LastTestedAt:    formatTimestamp(r.LastTestedAt),
-		LastTestOK:      lastTestOK,
-		LastTestMessage: r.LastTestMessage,
-		DomainCount:     domainCount,
-		CreatedAt:       r.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:       r.UpdatedAt.UTC().Format(time.RFC3339),
+		CertificateID:   r.CertificateID,
+		TargetID:        r.TargetID,
+		TargetName:      r.TargetName,
+		Action:          r.Action,
+		TriggerSource:   r.TriggerSource,
+		Actor:           r.Actor,
+		Status:          r.Status,
+		Summary:         r.Summary,
+		Output:          r.Output,
+		ErrorMessage:    r.ErrorMessage,
+		CertFingerprint: r.CertFingerprint,
+		StartedAt:       r.StartedAt.UTC().Format(time.RFC3339),
+		FinishedAt:      formatTimestamp(r.FinishedAt),
 	}
 }
 
@@ -384,6 +543,35 @@ type Store interface {
 	UpdateDNSProviderAccountTestResult(ctx context.Context, id string, testedAt time.Time, ok bool, message string) error
 	DeleteDNSProviderAccount(ctx context.Context, id string, now time.Time) error
 	BackfillLegacyDomainAccount(ctx context.Context, provider, accountID, accountName string, now time.Time) error
+	ListDNSAccountCertificateRefs(ctx context.Context, accountID string) ([]protocol.DNSAccountCertificateRef, error)
+	CountDNSAccountCertificateRefs(ctx context.Context) (map[string]int, error)
+	ReplaceCertificateDNSAccountRefs(ctx context.Context, certificateID, certificateName string, refs []DNSAccountRefBinding, now time.Time) error
+
+	// ACME Accounts (certificates plugin)
+	ListACMEAccounts(ctx context.Context) ([]ACMEAccountRecord, error)
+	GetACMEAccount(ctx context.Context, id string) (*ACMEAccountRecord, error)
+	UpsertACMEAccount(ctx context.Context, rec ACMEAccountRecord, now time.Time) (*ACMEAccountRecord, error)
+	UpdateACMEAccountRegistration(ctx context.Context, id, accountURI, status, lastError string, now time.Time) error
+	DeleteACMEAccount(ctx context.Context, id string) error
+	CountACMEAccountCertificates(ctx context.Context) (map[string]int, error)
+	ListACMEAccountCertificateRefs(ctx context.Context, acmeAccountID string) ([]protocol.DNSAccountCertificateRef, error)
+
+	// Managed Certificates, Deployment Targets & Execution Runs (certificates plugin)
+	ListManagedCertificates(ctx context.Context) ([]ManagedCertificateRecord, error)
+	GetManagedCertificate(ctx context.Context, id string) (*ManagedCertificateRecord, error)
+	UpsertManagedCertificate(ctx context.Context, rec ManagedCertificateRecord, dnsRefs []DNSAccountRefBinding, now time.Time) (*ManagedCertificateRecord, error)
+	UpdateManagedCertificateIssuanceState(ctx context.Context, rec ManagedCertificateRecord, now time.Time) (*ManagedCertificateRecord, error)
+	DeleteManagedCertificate(ctx context.Context, id string) error
+	ListCertificateDeployTargets(ctx context.Context, certificateID string) ([]CertificateDeployTargetRecord, error)
+	ListAllCertificateDeployTargets(ctx context.Context) ([]CertificateDeployTargetRecord, error)
+	ListCertificateDeployTargetsByHost(ctx context.Context, hostID string) ([]CertificateDeployTargetRecord, error)
+	GetCertificateDeployTarget(ctx context.Context, certificateID, targetID string) (*CertificateDeployTargetRecord, error)
+	UpsertCertificateDeployTarget(ctx context.Context, rec CertificateDeployTargetRecord, now time.Time) (*CertificateDeployTargetRecord, error)
+	UpdateCertificateDeployTargetState(ctx context.Context, targetID, status, lastDeployedFingerprint, lastError string, lastDeployedAt *time.Time, now time.Time) (*CertificateDeployTargetRecord, error)
+	DeleteCertificateDeployTarget(ctx context.Context, certificateID, targetID string) error
+	CreateCertificateRun(ctx context.Context, run CertificateRunRecord) (*CertificateRunRecord, error)
+	UpdateCertificateRun(ctx context.Context, run CertificateRunRecord) (*CertificateRunRecord, error)
+	ListCertificateRuns(ctx context.Context, certificateID string, limit int) ([]CertificateRunRecord, error)
 	GetRegisteredDomain(ctx context.Context, domainID string, now time.Time) (*protocol.RegisteredDomain, error)
 	UpsertSyncedDomain(ctx context.Context, in SyncedDomainUpsert, now time.Time) (*protocol.RegisteredDomain, error)
 	ReplaceDomainDNSRecords(ctx context.Context, domainID, provider string, records []protocol.DNSRecord, syncedAt time.Time) (int, error)
@@ -773,19 +961,21 @@ func ConvertProbeNginxSites(hostID string, sites []protocol.ProbeNginxSite, site
 			eps = []string{}
 		}
 		out = append(out, protocol.NginxSite{
-			ID:                s.Name,
-			Name:              s.Name,
-			ServerNames:       serverNames,
-			ListenPorts:       listenPorts,
-			RootOrUpstream:    s.RootOrUpstream,
-			Status:            s.Status,
-			TLSCertDomain:     s.TLSCertDomain,
-			TLSDaysLeft:       s.TLSDaysLeft,
-			HTTPCheckCode:     s.HTTPCheckCode,
-			LinkedServiceID:   siteServices[s.Name],
-			LinkedEndpointIDs: eps,
-			ConfigPath:        s.ConfigPath,
-			ConfigExcerpt:     s.ConfigExcerpt,
+			ID:                    s.Name,
+			Name:                  s.Name,
+			ServerNames:           serverNames,
+			ListenPorts:           listenPorts,
+			RootOrUpstream:        s.RootOrUpstream,
+			Status:                s.Status,
+			TLSCertDomain:         s.TLSCertDomain,
+			TLSDaysLeft:           s.TLSDaysLeft,
+			SSLCertificatePath:    s.SSLCertificatePath,
+			SSLCertificateKeyPath: s.SSLCertificateKeyPath,
+			HTTPCheckCode:         s.HTTPCheckCode,
+			LinkedServiceID:       siteServices[s.Name],
+			LinkedEndpointIDs:     eps,
+			ConfigPath:            s.ConfigPath,
+			ConfigExcerpt:         s.ConfigExcerpt,
 		})
 	}
 	return out

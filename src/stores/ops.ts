@@ -302,10 +302,13 @@ async function refreshAll(options?: { silent?: boolean; hostId?: string }): Prom
     if (domainsRes.status === 'fulfilled') {
       registeredDomains.value = domainsRes.value.domains
       hostnameEndpoints.value = domainsRes.value.endpoints
-      void refreshDnsAccounts()
-    } else if (!firstError) {
+    } else if (
+      !(domainsRes.reason instanceof ApiError && domainsRes.reason.status === 403) &&
+      !firstError
+    ) {
       firstError = domainsRes.reason instanceof Error ? domainsRes.reason.message : '域名资产拉取失败'
     }
+    void refreshDnsAccounts()
 
     const detailTarget = options?.hostId ?? activeHostDetailId.value
     if (detailTarget && hostsRes.status === 'fulfilled') {
@@ -1956,9 +1959,23 @@ function requestDeleteDnsAccount(
   onDone?: (resp: DNSProviderAccountMutationResponse) => void,
 ): void {
   const providerLabel = formatProviderName(acct.provider)
+  const impactParts: string[] = []
+  if (acct.certificateCount > 0) {
+    impactParts.push(
+      `该账号当前仍被 ${acct.certificateCount} 张托管证书或 DNS 验证委派规则引用，服务端将拒绝删除，请先解绑相关证书。`,
+    )
+  }
+  if (acct.domainCount > 0) {
+    impactParts.push(
+      `该账号关联 ${acct.domainCount} 个生效域名，删除后将解除绑定并清除缓存的权威解析记录，已录入的域名本身会被保留。`,
+    )
+  }
+  if (impactParts.length === 0) {
+    impactParts.push('删除后仅移除该共享 DNS 账号的加密凭据，不影响现有公网解析。')
+  }
   requestConfirm({
-    title: `删除域名商账号 · ${acct.name}`,
-    description: `将移除 ${providerLabel} 账号「${acct.name}」及其加密凭据。`,
+    title: `删除共享 DNS 账号 · ${acct.name}`,
+    description: `将移除 ${providerLabel} 共享 DNS 账号「${acct.name}」及其加密凭据。`,
     riskLevel: 'high',
     hostId: 'global',
     targetType: 'domain',
@@ -1966,11 +1983,8 @@ function requestDeleteDnsAccount(
     targetLabel: `${acct.name} (${providerLabel})`,
     actionCode: 'dns_account_delete',
     confirmButtonText: '确认删除账号',
-    commandPreview: `删除 ${providerLabel} 账号「${acct.name}」`,
-    impactSummary:
-      acct.domainCount > 0
-        ? `该账号当前关联 ${acct.domainCount} 个生效域名。删除后将解除绑定并清除缓存的权威解析记录，已录入的域名本身会被保留，不影响现有公网解析。`
-        : '删除后仅移除该账号的加密凭据，不影响现有公网解析。',
+    commandPreview: `删除共享 DNS 账号「${acct.name}」`,
+    impactSummary: impactParts.join(' '),
     execute: async () => {
       try {
         const resp = await ohpApi.deleteDnsAccount(acct.id, {
@@ -1982,10 +1996,19 @@ function requestDeleteDnsAccount(
         }
         await Promise.all([refreshDnsAccounts(), refreshDomains()])
         void refreshAuditLogs()
-        setFeedback('success', resp.message || `已删除域名商账号「${acct.name}」`)
+        setFeedback('success', resp.message || `已删除共享 DNS 账号「${acct.name}」`)
         onDone?.(resp)
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '删除域名商账号失败'
+        if (err instanceof ApiError && err.status === 409) {
+          const body = err.body as DNSProviderAccountMutationResponse | null
+          if (body?.auditLog) {
+            upsertAuditLogLocal(body.auditLog)
+          }
+          void refreshAuditLogs()
+          setFeedback('warn', body?.message || err.message || '该 DNS 账号仍被托管证书引用，无法删除。')
+          return
+        }
+        const msg = err instanceof Error ? err.message : '删除共享 DNS 账号失败'
         setFeedback('error', `删除账号失败：${msg}`)
       }
     },

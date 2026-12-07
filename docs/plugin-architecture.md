@@ -18,7 +18,7 @@ OH Pilot 的插件体系采用 **In-tree Self-Registering（仓库内自注册�
 
 ## 2. 总体架构与注册生命周期
 
-当前前端 12 个内置清单（**11 个可开关内置插件 + 1 个原生内置核心 Claude AI**）全部采用目录自发现；后端控制面中，`bt-panel`、`one-panel` 和 `web-ssh` 使用 `RegisterPlugin` 自注册链路，其余内置模块与原生 Claude AI 核心仍直接挂载于 `server.go`：
+当前前端 14 个内置清单（**13 个可开关内置插件 + 1 个原生内置核心 Claude AI**）全部采用目录自发现；后端控制面中，`bt-panel`、`one-panel`、`web-ssh` 和 `certificates` 使用 `RegisterPlugin` 自注册链路，其余内置模块与原生 Claude AI 核心仍直接挂载于 `server.go`：
 
 ```mermaid
 flowchart TD
@@ -75,7 +75,7 @@ flowchart TD
 
 为保证新增社区插件无需改动核心类型定义文件，同时维持所有内置插件的 TypeScript 自动补全，`src/types/domain.ts` 将以下标识符声明为开放字符串联合类型：
 
-- `PluginId = BuiltinPluginId | (string & {})`（`BuiltinPluginId` 收录 11 个可开关内置插件 + 1 个原生内置核心 `claude`，共 12 个内置 ID）
+- `PluginId = BuiltinPluginId | (string & {})`（`BuiltinPluginId` 收录 13 个可开关内置插件 + 1 个原生内置核心 `claude`，共 14 个内置 ID）
 - `HostTabId = BuiltinHostTabId | (string & {})`
 - `DeploymentRuntimeType = BuiltinDeploymentRuntimeType | (string & {})`
 - `PluginScope = 'global' | 'host' | 'none'`
@@ -149,7 +149,7 @@ type BackendPlugin interface {
 - `(s *Server) RequirePluginEnabled(w http.ResponseWriter, r *http.Request, pluginID string) bool`：插件路由统一使用的启停守卫；当插件停用时输出 `HTTP 403` JSON `{"ok":false,"error":"plugin_disabled","pluginId":"<pluginID>"}` 并返回 `false`。
 
 > **当前后端迁移进度**：
-> - **已使用 `RegisterPlugin` 自注册**：`bt-panel`（`btpanel_handlers.go`）、`one-panel`（`one_panel_plugin.go`）和 `web-ssh`（`terminal_ws.go`）在 `init()` 中完成注册，由 `mountRegisteredPlugins(mux)` 动态挂载。
+> - **已使用 `RegisterPlugin` 自注册**：`bt-panel`（`btpanel_handlers.go`）、`one-panel`（`one_panel_plugin.go`）、`web-ssh`（`terminal_ws.go`）和 `certificates`（`certificates_plugin.go`）在 `init()` 中完成注册，由 `mountRegisteredPlugins(mux)` 动态挂载。
 > - **仍在 `server.go` 中直接挂载（其余 8 个内置插件 + 原生核心 Claude AI）**：`monitoring`、`systemd`、`docker`、`network`、`nginx`、`domains`、`ssh`、`looseleaf-theme` 及 `claude` 的路由与配置仍由 `server.go` 与迁移种子直接管理，确保线上接口稳定；**所有新社区插件均应采用 `RegisterPlugin` 自注册方式（`<id>_plugin.go`）实现**。
 
 ### 4.2 作用域隔离的加密配置表（`backend/migrations/018_plugin_settings.sql`）
@@ -336,7 +336,7 @@ sequenceDiagram
 ### 4.5 插件感知的 MCP 工具隐藏与分阶段审计
 
 1. **插件感知与策略感知的 MCP 工具裁剪（`visibleClaudeToolCatalog`）**：
-   - 控制面 `POST /api/v1/mcp`（`tools/list`）与 Claude AI 对话循环共用的 34 工具目录受插件状态和权限矩阵（`claude_tool_policies`）双重过滤。
+   - 控制面 `POST /api/v1/mcp`（`tools/list`）与 Claude AI 对话循环共用的 35 工具目录受插件状态和权限矩阵（`claude_tool_policies`）双重过滤。
    - 当 `one-panel` 插件处于停用状态时，其 7 个官方 API 工具（`onepanel_list_overview`、`onepanel_read_logs`、`onepanel_operate_app`、`onepanel_toggle_website`、`onepanel_operate_cronjob`、`onepanel_manage_firewall`、`onepanel_backup_database`）自动从 `tools/list` 响应中隐藏（避免向模型注入无效工具定义消耗上下文 Token）；即使外部 MCP 客户端直接发起 `tools/call`，`openClaudeOnePanelSession` 仍会二次校验插件启用状态并拒绝执行。
    - 任意在权限矩阵中设为 `deny` 的工具同样从 `tools/list` 隐藏；`ssh_debug_exec` 仅在至少存在一台主机处于有效临时调试窗口时暴露。
 2. **外部集成的分阶段审计结果（PR #4，迁移 `023`）**：
@@ -347,9 +347,9 @@ sequenceDiagram
 
 ## 5. 内置插件清单与试点拆解
 
-### 5.1 11 个可开关内置插件 + 1 个原生内置核心（Claude AI）
+### 5.1 13 个可开关内置插件 + 1 个原生内置核心（Claude AI）
 
-共 12 个前端自注册清单（按 `order` 排序）。宝塔与 1Panel 都是默认关闭的内置集成，在插件中心的「可选集成与扩展」分组按需启用：
+共 14 个前端自注册清单（按 `order` 排序）。宝塔与 1Panel 都是默认关闭的内置集成，在插件中心的「可选集成与扩展」分组按需启用：
 
 | `order` | 插件 ID | 名称 | 分类 | 前端 `scope` / 说明 | 可开关 | 默认启用 | 后端挂载方式 |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
@@ -359,11 +359,12 @@ sequenceDiagram
 | 40 | `network` | 网络与防火墙 | `edge` | `none` | 是 | 启用 | `server.go` 内置路由 |
 | 50 | `nginx` | Nginx 站点 | `edge` | `none`（并入单机多来源「站点」页签） | 是 | 启用 | `server.go` 内置路由 |
 | 60 | `domains` | 域名资产 | `edge` | `global`（`hasGlobalSettings: true`，Cloudflare / 阿里云 DNS / 腾讯云 DNS API 3.0 / DNSPod Token） | 是 | 启用 | `server.go` 内置路由 |
+| 65 | `certificates` | 自动证书 | `security` | `global`（`hasGlobalSettings: true`，共享 DNS 账号池、多 CA DNS-01 与多目标自动下发） | 是 | 启用 | `RegisterPlugin`（`certificates_plugin.go`） |
 | 70 | `ssh` | SSH 与公钥 | `security` | `none` | 是 | 启用 | `server.go` 内置路由 |
 | 80 | `web-ssh` | SSH 网页终端 | `security` | 前端 `none` / 后端 `PluginScopeHost`（见下方说明） | 是 | 启用 | `RegisterPlugin`（`terminal_ws.go`） |
 | 90 | `bt-panel` | 宝塔面板 | `integration` | `host` | 是 | **关闭** | `RegisterPlugin`（`btpanel_handlers.go`） |
 | 92 | `one-panel` | 1Panel | `integration` | `host`（v1/v2 官方 API：应用、OpenResty 站点并入「站点」、防火墙、计划任务、数据库备份） | 是 | **关闭** | `RegisterPlugin`（`one_panel_plugin.go`） |
-| 95 | `claude` | Claude 排查助手 | `assistant` | `global`（34 工具 + 权限与白名单中心，在 `/plugins?tab=settings`「Claude AI 与权限」配置） | **否**（原生内置核心） | 启用 | `server.go` 内置核心路由 + `/api/v1/mcp` |
+| 95 | `claude` | Claude 排查助手 | `assistant` | `global`（35 工具 + 权限与白名单中心，在 `/plugins?tab=settings`「Claude AI 与权限」配置） | **否**（原生内置核心） | 启用 | `server.go` 内置核心路由 + `/api/v1/mcp` |
 | 100 | `looseleaf-theme` | 纸墨手绘主题 | `appearance` | `none`（在 `/plugins?tab=settings`「常规与外观」切换） | 是 | **关闭** | 前端主题层 + `plugin_configs` 开关 |
 
 > **关于 `web-ssh` 前后端 `scope` 差异的说明**：  

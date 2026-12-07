@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   AlertTriangle,
   Boxes,
@@ -17,6 +18,7 @@ import {
   Search,
   Settings2,
   Shield,
+  ShieldCheck,
   Square,
   Terminal,
   Trash2,
@@ -36,6 +38,7 @@ import type {
   ServerNode,
 } from '@/types/domain'
 import { useOpsStore } from '@/stores/ops'
+import { usePluginStore } from '@/stores/plugins'
 import { InkBadge, InkCard } from '@/components/looseleaf'
 import { Badge, Button, Input, Sheet } from '@/components/ui'
 import { focusFrameClass, formatClockOnly, formatFullLocalTime } from './hostFormat'
@@ -45,8 +48,31 @@ const props = defineProps<{
   focusId?: string | null
 }>()
 
+const router = useRouter()
 const opsStore = useOpsStore()
+const pluginStore = usePluginStore()
+const isCertificatesEnabled = computed(() => pluginStore.isEnabled('certificates'))
 const hasPendingConfirm = computed(() => opsStore.pendingAction.value !== null)
+
+function bindManagedCertificateForBtSite(site: BtSite) {
+  const isDocker = (site.projectType ?? '').toLowerCase().includes('docker')
+  const query: Record<string, string> = {
+    action: 'bind_target',
+    targetType: 'bt_panel_site',
+    hostId: props.host.id,
+    hostName: props.host.name,
+    siteName: site.name,
+    siteType: isDocker ? 'docker' : 'classic',
+    domain: site.name,
+  }
+  if (site.id > 0) {
+    query.siteId = String(site.id)
+  }
+  if (site.projectType) {
+    query.projectType = site.projectType
+  }
+  void router.push({ path: '/certificates', query })
+}
 
 type SubTab = 'projects' | 'sites' | 'firewall' | 'crontabs' | 'databases'
 const activeSubTab = ref<SubTab>('projects')
@@ -1014,26 +1040,38 @@ function firewallPolicyVariant(types?: string) {
                   {{ formatSiteExpiry(site.edate) }}
                 </td>
                 <td class="whitespace-nowrap py-1.5 pl-2 pr-3 text-right">
-                  <Button
-                    v-if="isSiteRunning(site)"
-                    size="xs"
-                    variant="ghost"
-                    class="h-6 px-2 text-[11px] text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
-                    @click="requestSiteToggle(site)"
-                  >
-                    <Square class="h-3 w-3" />
-                    停用
-                  </Button>
-                  <Button
-                    v-else
-                    size="xs"
-                    variant="outline"
-                    class="h-6 px-2 text-[11px]"
-                    @click="requestSiteToggle(site)"
-                  >
-                    <Play class="h-3 w-3" />
-                    启用
-                  </Button>
+                  <div class="inline-flex items-center justify-end gap-1">
+                    <Button
+                      v-if="isCertificatesEnabled"
+                      size="xs"
+                      variant="outline"
+                      class="h-6 px-2 text-[11px]"
+                      @click="bindManagedCertificateForBtSite(site)"
+                    >
+                      <ShieldCheck class="h-3 w-3 text-marker" />
+                      绑定托管证书
+                    </Button>
+                    <Button
+                      v-if="isSiteRunning(site)"
+                      size="xs"
+                      variant="ghost"
+                      class="h-6 px-2 text-[11px] text-status-danger hover:bg-status-danger-bg hover:text-status-danger"
+                      @click="requestSiteToggle(site)"
+                    >
+                      <Square class="h-3 w-3" />
+                      停用
+                    </Button>
+                    <Button
+                      v-else
+                      size="xs"
+                      variant="outline"
+                      class="h-6 px-2 text-[11px]"
+                      @click="requestSiteToggle(site)"
+                    >
+                      <Play class="h-3 w-3" />
+                      启用
+                    </Button>
+                  </div>
                 </td>
               </tr>
             </tbody>
