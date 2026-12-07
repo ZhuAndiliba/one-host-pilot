@@ -22,7 +22,7 @@ import (
 
 const (
 	// ProbeVersion is reported in every ProbeReport.
-	ProbeVersion = "0.3.2"
+	ProbeVersion = "0.3.3"
 
 	// DefaultInterval is the default reporting interval in daemon mode.
 	DefaultInterval = 15 * time.Second

@@ -72,7 +72,7 @@ func TestSystemUpdateCheck_CacheDetectionAndOutdatedProbes(t *testing.T) {
 	srv.SetClock(func() time.Time { return now })
 
 	// Seed master Docker host (only ohp-api + ohp-web running; ohp-claude intentionally stopped).
-	regMaster := registerAndReportHost(t, store, now, "host-master", "主控宿主机", "0.3.2", []protocol.ProbeDockerContainer{
+	regMaster := registerAndReportHost(t, store, now, "host-master", "主控宿主机", probe.ProbeVersion, []protocol.ProbeDockerContainer{
 		{ID: "c1", Name: "ohp-api", Image: "ghcr.io/zhuandiliba/one-host-pilot-api:latest", ComposeProject: "one-host-pilot", ComposeService: "ohp-api", ComposeWorkdir: "/opt/one-host-pilot", State: "running", Health: "healthy"},
 		{ID: "c2", Name: "ohp-web", Image: "ghcr.io/zhuandiliba/one-host-pilot-web:latest", ComposeProject: "one-host-pilot", ComposeService: "ohp-web", ComposeWorkdir: "/opt/one-host-pilot", State: "running", Health: "healthy"},
 		{ID: "c3", Name: "ohp-claude", Image: "ghcr.io/zhuandiliba/one-host-pilot-claude:latest", ComposeProject: "one-host-pilot", ComposeService: "ohp-claude", ComposeWorkdir: "/opt/one-host-pilot", State: "exited", Health: "none"},
@@ -152,7 +152,7 @@ func TestSystemSelfUpgrade_TwoPhaseRollbackAndConfirmGate(t *testing.T) {
 	now := time.Date(2026, 12, 6, 13, 0, 0, 0, time.UTC)
 	srv.SetClock(func() time.Time { return now })
 
-	registerAndReportHost(t, store, now, "host-master", "主控宿主机", "0.3.2", []protocol.ProbeDockerContainer{
+	registerAndReportHost(t, store, now, "host-master", "主控宿主机", probe.ProbeVersion, []protocol.ProbeDockerContainer{
 		{ID: "c1", Name: "ohp-api", Image: "ghcr.io/zhuandiliba/one-host-pilot-api:latest", ComposeProject: "one-host-pilot", ComposeService: "ohp-api", ComposeWorkdir: "/opt/one-host-pilot", State: "running", Health: "healthy"},
 		{ID: "c2", Name: "ohp-web", Image: "ghcr.io/zhuandiliba/one-host-pilot-web:latest", ComposeProject: "one-host-pilot", ComposeService: "ohp-web", ComposeWorkdir: "/opt/one-host-pilot", State: "running", Health: "healthy"},
 	})

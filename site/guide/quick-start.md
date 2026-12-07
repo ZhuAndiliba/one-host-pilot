@@ -259,7 +259,7 @@ curl -fsS http://127.0.0.1:19113/api/v1/health
 预期返回 JSON（`status` 和 `dbStatus` 均为 `ok`）：
 
 ```json
-{"status":"ok","version":"0.4.0","serverTime":"2026-04-12T08:15:30Z","dbStatus":"ok"}
+{"status":"ok","version":"0.5.0","serverTime":"2026-04-12T08:15:30Z","dbStatus":"ok"}
 ```
 
 ```bash
