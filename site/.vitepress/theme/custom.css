@@ -427,6 +427,38 @@ html {
   color: var(--lp-badge-red-fg);
 }
 
+/* Guide Screenshots & Collapsible Details Polish */
+.vp-doc img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 18px 0 22px;
+  border-radius: 10px;
+  border: 1px solid var(--vp-c-divider);
+  box-shadow: var(--lp-shadow-xl);
+}
+
+.vp-doc .custom-block.details {
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.vp-doc .custom-block.details:hover {
+  border-color: var(--lp-border-strong);
+}
+
+.vp-doc .custom-block.details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--vp-c-text-1);
+  user-select: none;
+}
+
+.vp-doc .custom-block.details[open] summary {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+
 /* Search Button & Local Search Modal (Geist Material Modal) */
 .DocSearch-Button {
   border-radius: 6px !important;

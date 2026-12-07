@@ -35,12 +35,13 @@ export default defineConfig({
 
     nav: [
       { text: '首页', link: '/' },
-      { text: '快速开始', link: '/guide/quick-start' },
+      { text: '5 分钟上手', link: '/guide/quick-start' },
       {
         text: '使用指南',
-        link: '/guide/introduction',
-        activeMatch: '^/guide/(?!quick-start)',
+        link: '/guide/host-operations',
+        activeMatch: '^/guide/(?!quick-start|faq)',
       },
+      { text: '常见问题', link: '/guide/faq' },
       {
         text: '在线 Demo',
         link: '/demo/',
@@ -55,31 +56,35 @@ export default defineConfig({
     sidebar: {
       '/guide/': [
         {
-          text: '入门',
+          text: '5 分钟上手',
           items: [
-            { text: '项目概览与架构', link: '/guide/introduction' },
-            { text: '快速开始', link: '/guide/quick-start' },
-            { text: 'Docker 架构与反向代理', link: '/guide/docker-architecture' },
+            { text: '快速安装与首次登录', link: '/guide/quick-start' },
+            { text: '接入第一台服务器', link: '/guide/onboarding-hosts' },
+            { text: '面板日常运维', link: '/guide/host-operations' },
           ],
         },
         {
-          text: '运维与资产',
+          text: '按需配置功能',
           items: [
-            { text: '接入宿主机与远端节点', link: '/guide/onboarding-hosts' },
-            { text: '单机日常运维与插件', link: '/guide/host-operations' },
-            { text: '服务拓扑与域名资产', link: '/guide/services-and-domains' },
+            { text: '配置 AI 运维助手', link: '/guide/claude-ai' },
+            { text: '配置域名 DNS 与服务监测', link: '/guide/services-and-domains' },
+            { text: '接入宝塔 / 1Panel 面板', link: '/guide/panel-bridges' },
           ],
         },
         {
-          text: 'AI 助手',
+          text: '生产运维与排错',
           items: [
-            { text: 'Claude 与多模型 AI 运维助手', link: '/guide/claude-ai' },
+            { text: 'HTTPS 反向代理与环境变量', link: '/guide/docker-architecture' },
+            { text: '升级、备份与迁移', link: '/guide/security-and-troubleshooting' },
+            { text: '常见问题（FAQ）', link: '/guide/faq' },
           ],
         },
         {
-          text: '安全与维护',
+          text: '架构与进阶开发',
+          collapsed: true,
           items: [
-            { text: '安全模型、备份与排错', link: '/guide/security-and-troubleshooting' },
+            { text: '工作原理与安全架构', link: '/guide/introduction' },
+            { text: '源码运行与外部 MCP 接入', link: '/guide/development-and-mcp' },
           ],
         },
       ],
