@@ -466,3 +466,150 @@ func TestContainerMode_DisableLocalHostRoutesAllHostsViaSSH(t *testing.T) {
 		t.Fatalf("expected host-ubuntu-main action routed via SSHExecutor to host.docker.internal, got %q", actionCall)
 	}
 }
+
+func TestFormatSSHTestFailureMessage_Diagnostics(t *testing.T) {
+	cases := []struct {
+		name           string
+		raw            string
+		wantContains   []string
+		wantNotContain []string
+	}{
+		{
+			name: "password-only permission denied strips known_hosts warning",
+			raw: "Warning: Permanently added '203.0.113.10' (ED25519) to the list of known hosts.\r\n" +
+				"root@203.0.113.10: Permission denied (password).",
+			wantContains: []string{
+				"目标机 SSH 服务端未开启公钥认证（仅允许密码登录）",
+				"PubkeyAuthentication yes",
+				"（原始信息：root@203.0.113.10: Permission denied (password).）",
+			},
+			wantNotContain: []string{"Permanently added"},
+		},
+		{
+			name: "keyboard-interactive only without publickey",
+			raw:  "root@203.0.113.10: Permission denied (keyboard-interactive).",
+			wantContains: []string{
+				"目标机 SSH 服务端未开启公钥认证（仅允许密码登录）",
+				"sshd -T",
+			},
+		},
+		{
+			name: "publickey rejected",
+			raw: "Warning: Permanently added '[203.0.113.10]:2222' (ED25519) to the list of known hosts.\n" +
+				"root@203.0.113.10: Permission denied (publickey,password).",
+			wantContains: []string{
+				"目标机未接受主控公钥",
+				"~/.ssh/authorized_keys",
+				"--ssh-pubkey",
+				"（原始信息：root@203.0.113.10: Permission denied (publickey,password).）",
+			},
+			wantNotContain: []string{"Permanently added"},
+		},
+		{
+			name: "host key identification changed",
+			raw:  "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.",
+			wantContains: []string{
+				"目标主机 SSH 指纹已变更",
+				"known_hosts",
+			},
+		},
+		{
+			name: "connection refused",
+			raw:  "ssh: connect to host 203.0.113.10 port 22: Connection refused",
+			wantContains: []string{
+				"无法连接到目标主机的 SSH 端口",
+				"Connection refused",
+			},
+		},
+		{
+			name: "connection timed out",
+			raw:  "ssh: connect to host 203.0.113.10 port 22: Connection timed out",
+			wantContains: []string{
+				"无法连接到目标主机的 SSH 端口",
+				"Connection timed out",
+			},
+		},
+		{
+			name: "no route to host",
+			raw:  "ssh: connect to host 203.0.113.10 port 22: No route to host",
+			wantContains: []string{
+				"无法连接到目标主机的 SSH 端口",
+				"No route to host",
+			},
+		},
+		{
+			name:         "fallback generic error",
+			raw:          "kex_exchange_identification: Connection closed by remote host",
+			wantContains: []string{"SSH 连通失败：kex_exchange_identification: Connection closed by remote host"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatSSHTestFailureMessage(tc.raw)
+			for _, sub := range tc.wantContains {
+				if !strings.Contains(got, sub) {
+					t.Fatalf("expected diagnosis to contain %q, got %q", sub, got)
+				}
+			}
+			for _, bad := range tc.wantNotContain {
+				if strings.Contains(got, bad) {
+					t.Fatalf("expected diagnosis NOT to contain %q, got %q", bad, got)
+				}
+			}
+		})
+	}
+}
+
+func TestHandleTestHostSSH_FormatsPasswordOnlyFailure(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "ohp_ed25519")
+	pubPath := filepath.Join(dir, "ohp_ed25519.pub")
+	if err := os.WriteFile(keyPath, []byte("dummy-key"), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	if err := os.WriteFile(pubPath, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestDiagKey ohp-master\n"), 0o644); err != nil {
+		t.Fatalf("write pub: %v", err)
+	}
+
+	store := NewMemStore()
+	cfg := DefaultConfig()
+	cfg.MasterSSHKeyPath = keyPath
+	cfg.MasterSSHPubkeyPath = pubPath
+	cfg.MasterSSHKnownHosts = filepath.Join(dir, "known_hosts")
+	cfg.LocalHostID = "none"
+	cfg.DisableLocalExec = true
+	srv := NewServer(cfg, store)
+
+	t0 := time.Date(2026, 12, 7, 3, 20, 0, 0, time.UTC)
+	srv.SetClock(func() time.Time { return t0 })
+
+	_ = doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/register", protocol.RegisterHostRequest{
+		ID:   "host-diag-1",
+		Name: "Diag Node",
+		IP:   "203.0.113.10",
+	}, nil)
+
+	srv.SetSSHRunner(func(_ context.Context, _ []byte, _ string, _ ...string) ([]byte, error) {
+		return []byte("Warning: Permanently added '203.0.113.10' (ED25519) to the list of known hosts.\nroot@203.0.113.10: Permission denied (password).\n"), errors.New("exit status 255")
+	})
+
+	rec := doJSONReq(t, srv, http.MethodPost, "/api/v1/hosts/host-diag-1/ssh-config/test", protocol.TestHostSSHRequest{
+		SSHHost: "203.0.113.10",
+		SSHPort: 22,
+		SSHUser: "root",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on ssh-config/test failure response, got %d %s", rec.Code, rec.Body.String())
+	}
+	var resp protocol.TestHostSSHResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.OK {
+		t.Fatalf("expected ok=false, got %+v", resp)
+	}
+	if !strings.Contains(resp.Message, "目标机 SSH 服务端未开启公钥认证（仅允许密码登录）") || strings.Contains(resp.Message, "Permanently added") {
+		t.Fatalf("unexpected formatted diagnosis message: %q", resp.Message)
+	}
+}

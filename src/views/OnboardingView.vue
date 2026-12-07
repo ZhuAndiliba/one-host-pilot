@@ -238,6 +238,7 @@ const registeredHostOnline = computed(
 )
 
 // Optional SSH quick setup
+const includeSshPubkey = ref(true)
 const sshPanelOpen = ref(false)
 const sshTargetHostId = ref('')
 const sshHost = ref('host.docker.internal')
@@ -305,16 +306,27 @@ const effectiveHostProbeUrl = computed(() =>
     : cleanProbeServerUrl.value || status.value?.probeServerUrl || suggestProbeServerUrl(),
 )
 
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+const masterSshPubkey = computed(() => status.value?.masterSshPubkey?.trim() ?? '')
+
 const installCommand = computed(() => {
   if (!registeredHost.value) return ''
   const srv = registeredServerUrl.value || effectiveHostProbeUrl.value
-  return `curl -fsSL "${srv}/install/probe.sh" | sudo bash -s -- --server "${srv}" --host-id "${registeredHost.value.hostId}" --cred-id "${registeredHost.value.credentialId}" --token "${registeredHost.value.token}"`
+  const base = `curl -fsSL "${srv}/install/probe.sh" | sudo bash -s -- --server "${srv}" --host-id "${registeredHost.value.hostId}" --cred-id "${registeredHost.value.credentialId}" --token "${registeredHost.value.token}"`
+  if (includeSshPubkey.value && masterSshPubkey.value) {
+    const singleLineKey = masterSshPubkey.value.replace(/[\r\n]+/g, ' ')
+    return `${base} --ssh-pubkey ${shellSingleQuote(singleLineKey)}`
+  }
+  return base
 })
 
 const masterPubkeyCommand = computed(() => {
-  const pubkey = status.value?.masterSshPubkey?.trim() ?? ''
+  const pubkey = masterSshPubkey.value
   if (!pubkey) return ''
-  return `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${pubkey}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`
+  return `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo ${shellSingleQuote(pubkey.replace(/[\r\n]+/g, ' '))} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`
 })
 
 const effectiveSshHostId = computed(
@@ -1451,8 +1463,25 @@ onBeforeUnmount(() => {
                 </Button>
               </div>
 
+              <label
+                v-if="masterSshPubkey"
+                class="flex cursor-pointer items-start gap-2 rounded-md border border-border/80 bg-card/85 px-3 py-2 text-xs transition-colors hover:bg-card"
+              >
+                <input
+                  v-model="includeSshPubkey"
+                  type="checkbox"
+                  class="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer accent-primary"
+                />
+                <span class="min-w-0 leading-snug">
+                  <span class="font-medium text-ink">同时写入主控 SSH 公钥（一键打通免密连接）</span>
+                  <span class="block text-[11px] text-ink-muted">
+                    写入 root 的 authorized_keys 并检测 sshd 公钥配置
+                  </span>
+                </span>
+              </label>
+
               <pre
-                class="font-mono-num overflow-x-auto rounded-md border border-border bg-card p-2.5 text-[11.5px] leading-relaxed text-ink select-all"
+                class="font-mono-num overflow-x-auto rounded-md border border-border bg-card p-2.5 text-[11.5px] leading-relaxed text-ink select-all whitespace-pre-wrap break-all"
               >{{ installCommand }}</pre>
 
               <!-- Live 3s Heartbeat Status -->
@@ -1506,6 +1535,16 @@ onBeforeUnmount(() => {
             </button>
 
             <div v-if="sshPanelOpen" class="space-y-3 border-t border-border p-4">
+              <div
+                v-if="includeSshPubkey && masterSshPubkey"
+                class="flex items-start gap-2 rounded-md border border-[var(--ll-ok-border)] bg-status-ok-bg/60 px-3 py-2 text-[11.5px] text-status-ok"
+              >
+                <CheckCircle2 class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  若执行上方安装命令时已勾选写入公钥，可直接填写 SSH 地址点击测试连通，无需重复复制公钥。
+                </span>
+              </div>
+
               <div v-if="masterPubkeyCommand" class="space-y-1.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="text-xs font-medium text-ink">1. 在目标主机追加主控专用公钥</span>

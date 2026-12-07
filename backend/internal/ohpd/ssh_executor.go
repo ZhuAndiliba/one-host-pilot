@@ -29,9 +29,10 @@ const (
 )
 
 var (
-	sshHostRe       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,252}$`)
-	sshUserRe       = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9._-]{0,31}$`)
-	probeIntervalRe = regexp.MustCompile(`^\d{1,4}[smh]?$`)
+	sshHostRe              = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,252}$`)
+	sshUserRe              = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9._-]{0,31}$`)
+	probeIntervalRe        = regexp.MustCompile(`^\d{1,4}[smh]?$`)
+	sshPermDeniedMethodsRe = regexp.MustCompile(`(?i)permission denied\s*\(([^)]+)\)`)
 )
 
 // SSHRunner invokes the local ssh binary (never a local shell) with optional stdin bytes.
@@ -989,6 +990,59 @@ func (s *Server) isLocalHost(hostID string) bool {
 	return strings.TrimSpace(hostID) == localID
 }
 
+func cleanSSHTestError(rawErr string) string {
+	normalized := strings.ReplaceAll(rawErr, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "warning: permanently added ") && strings.Contains(lower, "to the list of known hosts") {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	cleaned := strings.Join(kept, " | ")
+	if cleaned == "" {
+		cleaned = strings.TrimSpace(rawErr)
+	}
+	return truncateString(cleaned, 300)
+}
+
+// formatSSHTestFailureMessage strips harmless OpenSSH known_hosts auto-add noise
+// and turns raw ssh stderr into actionable Chinese diagnostics.
+func formatSSHTestFailureMessage(rawErr string) string {
+	cleanErr := cleanSSHTestError(rawErr)
+	if cleanErr == "" {
+		return "SSH 连通失败：未知错误"
+	}
+	lower := strings.ToLower(cleanErr)
+
+	if m := sshPermDeniedMethodsRe.FindStringSubmatch(cleanErr); len(m) >= 2 {
+		methods := strings.ToLower(m[1])
+		if !strings.Contains(methods, "publickey") {
+			return fmt.Sprintf("SSH 连通失败：目标机 SSH 服务端未开启公钥认证（仅允许密码登录），请在目标机执行 sshd -T | grep -E 'pubkeyauthentication|permitrootlogin' 检查，开启 PubkeyAuthentication yes 并重载 sshd 后重试。（原始信息：%s）", cleanErr)
+		}
+		return fmt.Sprintf("SSH 连通失败：目标机未接受主控公钥；请确认主控公钥已写入目标用户的 ~/.ssh/authorized_keys（目录 700 / 文件 600），或使用带 --ssh-pubkey 的探针命令一键写入。（原始信息：%s）", cleanErr)
+	}
+
+	if strings.Contains(lower, "remote host identification has changed") {
+		return fmt.Sprintf("SSH 连通失败：目标主机 SSH 指纹已变更（可能重装过系统），请先清理主控 known_hosts 中的旧指纹后重试。（原始信息：%s）", cleanErr)
+	}
+
+	if strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "connection timed out") ||
+		strings.Contains(lower, "operation timed out") ||
+		strings.Contains(lower, "no route to host") {
+		return fmt.Sprintf("SSH 连通失败：无法连接到目标主机的 SSH 端口，请检查 SSH 地址、端口、安全组/防火墙放行规则及目标机 sshd 服务状态。（原始信息：%s）", cleanErr)
+	}
+
+	return fmt.Sprintf("SSH 连通失败：%s", cleanErr)
+}
+
 func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 	hostID := strings.TrimSpace(r.PathValue("id"))
 	if hostID == "" {
@@ -1085,8 +1139,9 @@ func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 		if errText == "" {
 			errText = callErr.Error()
 		}
-		errMsg := truncateString(errText, 300)
-		_ = s.store.UpdateHostSSHTestResult(r.Context(), hostID, sshHost, sshPort, sshUser, "error", errMsg, false, testedAt)
+		cleanErr := cleanSSHTestError(errText)
+		diagMsg := formatSSHTestFailureMessage(errText)
+		_ = s.store.UpdateHostSSHTestResult(r.Context(), hostID, sshHost, sshPort, sshUser, "error", cleanErr, false, testedAt)
 		_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
 			ID:              NewID("aud"),
 			CreatedAt:       testedAt,
@@ -1096,7 +1151,7 @@ func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 			TargetLabel:     targetStr,
 			Action:          "ssh_test",
 			Result:          protocol.AuditResultFailed,
-			Detail:          fmt.Sprintf("主控 SSH 连通测试失败（%s）：%s", targetStr, errMsg),
+			Detail:          fmt.Sprintf("主控 SSH 连通测试失败（%s）：%s", targetStr, cleanErr),
 			ViaConfirmation: false,
 		})
 		writeJSON(w, http.StatusOK, protocol.TestHostSSHResponse{
@@ -1104,7 +1159,7 @@ func (s *Server) handleTestHostSSH(w http.ResponseWriter, r *http.Request) {
 			HostID:    hostID,
 			SSHTarget: targetStr,
 			LatencyMs: latencyMs,
-			Message:   fmt.Sprintf("SSH 连通失败：%s", errMsg),
+			Message:   diagMsg,
 			TestedAt:  testedAt.Format(time.RFC3339),
 		})
 		return

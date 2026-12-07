@@ -7,11 +7,13 @@
 #     --host-id "my-node-01" \
 #     --cred-id "cred_xxxx" \
 #     --token "<one-time-token>" \
-#     [--interval 15s] [--no-docker-ro] [--insecure]
+#     [--interval 15s] [--no-docker-ro] [--insecure] \
+#     [--ssh-pubkey "ssh-ed25519 AAAA... ohp-master"] [--ssh-user root]
 #
 # Idempotent upgrade / server URL update on an existing probe host (preserves credentials in /etc/ohp/probe.env):
 #   curl -fsSL "<server>/install/probe.sh" | sudo bash -s -- \
-#     --upgrade-only [--server "http://127.0.0.1:19114"] [--interval 15s]
+#     --upgrade-only [--server "http://127.0.0.1:19114"] [--interval 15s] \
+#     [--ssh-pubkey "ssh-ed25519 AAAA... ohp-master"] [--ssh-user root]
 #
 # Security guarantees:
 #   - Outbound-only telemetry probe (ZERO listening TCP/UDP ports).
@@ -20,6 +22,8 @@
 #   - Optional read-only Docker Unix socket proxy (/run/ohp/docker-ro.sock) allows
 #     strictly GET metadata/stats only; `ohp-probe` is NEVER added to the `docker` group.
 #   - Never prints or logs the probe bearer token.
+#   - Strictly opt-in SSH public key authorization: when --ssh-pubkey is omitted,
+#     ~/.ssh/authorized_keys is NEVER modified; sshd_config is NEVER modified.
 
 set -euo pipefail
 
@@ -29,6 +33,14 @@ HOST_ID=""
 CRED_ID=""
 TOKEN=""
 INTERVAL=""
+SSH_PUBKEY=""
+SSH_USER="root"
+SSH_PUBKEY_CLEAN=""
+SSH_PUBKEY_TYPE=""
+SSH_PUBKEY_BLOB=""
+SSH_HOME=""
+SSH_GID=""
+SSH_PUBKEY_STATUS=""
 UPGRADE_ONLY=0
 NO_DOCKER_RO=0
 INSECURE=0
@@ -45,20 +57,22 @@ Usage (fresh install):
   install-probe.sh --server <URL> --host-id <ID> --cred-id <CRED_ID> --token <TOKEN> [options]
 
 Usage (upgrade existing node preserving /etc/ohp/probe.env credentials):
-  install-probe.sh --upgrade-only [--server <URL>] [--interval <DUR>] [--no-docker-ro] [--insecure]
+  install-probe.sh --upgrade-only [--server <URL>] [--interval <DUR>] [--no-docker-ro] [--insecure] [--ssh-pubkey <PUBKEY>] [--ssh-user <USER>]
 
 Required flags (for fresh install):
-  --server <URL>       Control-plane base URL (e.g. https://ohp.example.com or http://127.0.0.1:19114)
-  --host-id <ID>       Registered host ID
-  --cred-id <CRED_ID>  Per-host probe credential ID
-  --token <TOKEN>      Per-host probe bearer token
+  --server <URL>         Control-plane base URL (e.g. https://ohp.example.com or http://127.0.0.1:19114)
+  --host-id <ID>         Registered host ID
+  --cred-id <CRED_ID>    Per-host probe credential ID
+  --token <TOKEN>        Per-host probe bearer token
 
 Optional flags:
-  --upgrade-only       Preserve omitted fields (host-id/cred-id/token/server/interval) from /etc/ohp/probe.env
-  --interval <DUR>     Reporting interval (default: 15s, or existing value in --upgrade-only mode)
-  --no-docker-ro       Skip installing ohp-docker-ro-proxy even if Docker is present
-  --insecure           Pass -k to curl for self-signed HTTPS certificates
-  -h, --help           Show this help message
+  --upgrade-only         Preserve omitted fields (host-id/cred-id/token/server/interval) from /etc/ohp/probe.env
+  --interval <DUR>       Reporting interval (default: 15s, or existing value in --upgrade-only mode)
+  --no-docker-ro         Skip installing ohp-docker-ro-proxy even if Docker is present
+  --insecure             Pass -k to curl for self-signed HTTPS certificates
+  --ssh-pubkey <PUBKEY>  Optional single-line OpenSSH public key to append idempotently to ~/.ssh/authorized_keys (omitted = never touch authorized_keys)
+  --ssh-user <USER>      Target Linux account for --ssh-pubkey authorized_keys (default: root)
+  -h, --help             Show this help message
 EOF
 }
 
@@ -91,6 +105,137 @@ validate_no_newline() {
   if [[ "${val}" == *$'\n'* || "${val}" == *$'\r'* ]]; then
     die "${name} must not contain newline characters"
   fi
+}
+
+validate_ssh_pubkey() {
+  local raw="$1"
+  local LC_ALL=C
+
+  if [[ "${raw}" == *$'\n'* || "${raw}" == *$'\r'* || "${raw}" =~ [[:cntrl:]] ]]; then
+    die "--ssh-pubkey must be a single line without newlines or control characters"
+  fi
+
+  # Trim leading/trailing spaces only
+  local trimmed="${raw#"${raw%%[! ]*}"}"
+  trimmed="${trimmed%"${trimmed##*[! ]}"}"
+
+  local pubkey_re='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) +([A-Za-z0-9+/]+={0,2})( +.+)?$'
+  if [[ ! "${trimmed}" =~ ${pubkey_re} ]]; then
+    die "--ssh-pubkey is not a valid OpenSSH public key (supported types: ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256/384/521, sk-ssh-ed25519@openssh.com, sk-ecdsa-sha2-nistp256@openssh.com)"
+  fi
+
+  local key_type="${BASH_REMATCH[1]}"
+  local key_blob="${BASH_REMATCH[2]}"
+  if [[ "${#key_blob}" -lt 20 ]]; then
+    die "--ssh-pubkey key blob is too short (must be at least 20 base64 characters)"
+  fi
+
+  SSH_PUBKEY_CLEAN="${trimmed}"
+  SSH_PUBKEY_TYPE="${key_type}"
+  SSH_PUBKEY_BLOB="${key_blob}"
+}
+
+validate_ssh_user() {
+  local user="$1"
+  local LC_ALL=C
+  local user_re='^[a-z_][a-z0-9_-]{0,31}$'
+
+  if [[ ! "${user}" =~ ${user_re} ]]; then
+    die "--ssh-user '${user}' is invalid (must match ^[a-z_][a-z0-9_-]{0,31}$)"
+  fi
+
+  local passwd_entry ssh_gid ssh_home
+  passwd_entry="$(getent passwd "${user}" 2>/dev/null || true)"
+  if [[ -z "${passwd_entry}" ]]; then
+    die "--ssh-user '${user}' does not exist on this host (getent passwd returned empty)"
+  fi
+
+  IFS=':' read -r _ _ _ ssh_gid _ ssh_home _ <<< "${passwd_entry}"
+  if [[ ! "${ssh_gid}" =~ ^[0-9]+$ ]]; then
+    die "Invalid primary GID '${ssh_gid}' for --ssh-user '${user}'"
+  fi
+  if [[ -z "${ssh_home}" || "${ssh_home}" != /* || "${ssh_home}" =~ ^/+$ ]]; then
+    die "Refusing to write authorized_keys: invalid home directory '${ssh_home}' for user '${user}'"
+  fi
+
+  # Normalize trailing slashes (safe since we already rejected ^/+$)
+  while [[ "${ssh_home}" == */ ]]; do
+    ssh_home="${ssh_home%/}"
+  done
+
+  if [[ ! -d "${ssh_home}" ]]; then
+    die "Home directory '${ssh_home}' for --ssh-user '${user}' does not exist"
+  fi
+
+  SSH_HOME="${ssh_home}"
+  SSH_GID="${ssh_gid}"
+}
+
+check_sshd_preflight() {
+  local target_user="${1:-${SSH_USER}}"
+  local sshd_bin=""
+  if command -v sshd >/dev/null 2>&1; then
+    sshd_bin="$(command -v sshd)"
+  elif [[ -x /usr/sbin/sshd ]]; then
+    sshd_bin="/usr/sbin/sshd"
+  elif [[ -x /sbin/sshd ]]; then
+    sshd_bin="/sbin/sshd"
+  fi
+
+  if [[ -z "${sshd_bin}" ]]; then
+    return 0
+  fi
+
+  local sshd_cfg=""
+  sshd_cfg="$("${sshd_bin}" -T </dev/null 2>/dev/null || true)"
+  if [[ -z "${sshd_cfg}" ]]; then
+    return 0
+  fi
+
+  local pubkey_auth permit_root
+  pubkey_auth="$(printf '%s\n' "${sshd_cfg}" | awk 'tolower($1) == "pubkeyauthentication" { print tolower($2); exit }')"
+  permit_root="$(printf '%s\n' "${sshd_cfg}" | awk 'tolower($1) == "permitrootlogin" { print tolower($2); exit }')"
+
+  if [[ "${pubkey_auth}" == "no" ]]; then
+    printf '\n[警告] 检测到目标机 SSH 服务端关闭了公钥认证（PubkeyAuthentication no），面板测试 SSH 将报 Permission denied (password)！\n' >&2
+    printf '请手动执行以下命令开启公钥认证并重载 sshd：\n' >&2
+    printf "  printf '\\\\nPubkeyAuthentication yes\\\\n' >> /etc/ssh/sshd_config && (systemctl reload sshd 2>/dev/null || systemctl reload ssh)\n\n" >&2
+  fi
+
+  if [[ "${target_user}" == "root" && "${permit_root}" == "no" ]]; then
+    printf '\n[警告] 检测到 PermitRootLogin no，root 用户无法通过 SSH 登录；请改为 PermitRootLogin prohibit-password 或使用 --ssh-user 指定非 root 用户。\n\n' >&2
+  fi
+}
+
+install_ssh_pubkey() {
+  local ssh_dir="${SSH_HOME}/.ssh"
+  local auth_keys="${ssh_dir}/authorized_keys"
+
+  mkdir -p "${ssh_dir}"
+  chmod 700 "${ssh_dir}"
+  touch "${auth_keys}"
+  chmod 600 "${auth_keys}"
+
+  local normalized_active=""
+  normalized_active="$(grep -v '^[[:space:]]*#' "${auth_keys}" 2>/dev/null | tr -s '[:blank:]' ' ' | sed 's/^/ /; s/$/ /' || true)"
+
+  if printf '%s\n' "${normalized_active}" | grep -Fq -- " ${SSH_PUBKEY_TYPE} ${SSH_PUBKEY_BLOB} "; then
+    log_info "主控 SSH 公钥已存在，跳过重复写入（${auth_keys}）"
+    SSH_PUBKEY_STATUS="already present (${auth_keys})"
+  else
+    if [[ -s "${auth_keys}" ]] && [[ "$(tail -c 1 "${auth_keys}" | wc -l)" -eq 0 ]]; then
+      printf '\n' >> "${auth_keys}"
+    fi
+    printf '%s\n' "${SSH_PUBKEY_CLEAN}" >> "${auth_keys}"
+    log_info "已写入主控 SSH 公钥至 ${auth_keys}"
+    SSH_PUBKEY_STATUS="written (${auth_keys})"
+  fi
+
+  chown "${SSH_USER}:${SSH_GID}" "${ssh_dir}" "${auth_keys}"
+  chmod 700 "${ssh_dir}"
+  chmod 600 "${auth_keys}"
+
+  check_sshd_preflight "${SSH_USER}"
 }
 
 # Safely parse KEY=VALUE entries from an existing /etc/ohp/probe.env without
@@ -239,6 +384,26 @@ main() {
         INTERVAL="${1#*=}"
         shift
         ;;
+      --ssh-pubkey)
+        require_value "$1" "${2:-}"
+        SSH_PUBKEY="$2"
+        shift 2
+        ;;
+      --ssh-pubkey=*)
+        SSH_PUBKEY="${1#*=}"
+        require_value "--ssh-pubkey" "${SSH_PUBKEY}"
+        shift
+        ;;
+      --ssh-user)
+        require_value "$1" "${2:-}"
+        SSH_USER="$2"
+        shift 2
+        ;;
+      --ssh-user=*)
+        SSH_USER="${1#*=}"
+        require_value "--ssh-user" "${SSH_USER}"
+        shift
+        ;;
       --upgrade-only)
         UPGRADE_ONLY=1
         shift
@@ -295,6 +460,12 @@ main() {
   validate_no_newline "--cred-id" "${CRED_ID}"
   validate_no_newline "--token" "${TOKEN}"
   validate_no_newline "--interval" "${INTERVAL}"
+  validate_no_newline "--ssh-user" "${SSH_USER}"
+
+  if [[ -n "${SSH_PUBKEY}" ]]; then
+    validate_ssh_pubkey "${SSH_PUBKEY}"
+    validate_ssh_user "${SSH_USER}"
+  fi
 
   SERVER="${SERVER%/}"
   if [[ ! "${SERVER}" =~ ^https?:// ]]; then
@@ -486,7 +657,12 @@ EOF
   chmod 0644 /etc/systemd/system/ohp-probe.service
   log_info "Installed hardened probe unit (/etc/systemd/system/ohp-probe.service)"
 
-  # 6. Best-effort read-only ACLs (strictly read-only, NEVER expose private keys)
+  # 6. Optional opt-in master SSH public key installation & read-only sshd preflight
+  if [[ -n "${SSH_PUBKEY}" ]]; then
+    install_ssh_pubkey
+  fi
+
+  # 7. Best-effort read-only ACLs (strictly read-only, NEVER expose private keys)
   if ! command -v setfacl >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
     log_info "setfacl not found; attempting best-effort install of 'acl' package ..."
     (DEBIAN_FRONTEND=noninteractive apt-get update -qq </dev/null >/dev/null 2>&1 \
@@ -543,7 +719,7 @@ EOF
     log_info "setfacl not installed; skipping optional read-only ACLs (probe will gracefully report restricted collectors)."
   fi
 
-  # 7. Reload systemd and start services (</dev/null prevents stdin consumption when piped)
+  # 8. Reload systemd and start services (</dev/null prevents stdin consumption when piped)
   systemctl daemon-reload </dev/null
 
   if [[ "${docker_ro_installed}" -eq 1 ]]; then
@@ -583,6 +759,11 @@ EOF
   Report Interval  : ${INTERVAL}
   ohp-probe        : ${probe_state} (User=ohp-probe, Read-Only, 0 listening ports)
   docker-ro-proxy  : ${proxy_state} (GET-only Unix socket, no TCP/UDP ports)
+EOF
+  if [[ -n "${SSH_PUBKEY_STATUS}" ]]; then
+    printf '  SSH Public Key   : %s (user=%s)\n' "${SSH_PUBKEY_STATUS}" "${SSH_USER}"
+  fi
+  cat <<EOF
 
 Security Summary / 安全基线:
   - Outbound-only HTTPS/HTTP POST (不监听任何 TCP/UDP 端口)

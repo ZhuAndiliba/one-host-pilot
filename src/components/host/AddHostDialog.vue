@@ -44,8 +44,13 @@ const serverUrl = ref('')
 // Onboarding result
 const registered = ref<RegisterHostResponse | null>(null)
 const kernelInfo = ref<KernelInfoResponse | null>(null)
+const includeSshPubkey = ref(true)
 const copiedKey = ref<'install' | 'pubkey' | null>(null)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
 
 function fallbackServerUrl(): string {
   if (typeof window === 'undefined') return 'http://127.0.0.1:18090'
@@ -86,6 +91,7 @@ watch(
     role.value = ''
     serverUrl.value = fallbackServerUrl()
     registered.value = null
+    includeSshPubkey.value = true
     copiedKey.value = null
 
     try {
@@ -102,10 +108,17 @@ watch(
 
 const cleanServerUrl = computed(() => serverUrl.value.trim().replace(/\/+$/, ''))
 
+const masterSshPubkey = computed(() => kernelInfo.value?.masterPublicKey?.trim() ?? '')
+
 const installCommand = computed(() => {
   if (!registered.value) return ''
   const srv = cleanServerUrl.value || kernelInfo.value?.defaultProbeServerUrl || fallbackServerUrl()
-  return `curl -fsSL "${srv}/install/probe.sh" | sudo bash -s -- --server "${srv}" --host-id "${registered.value.hostId}" --cred-id "${registered.value.credentialId}" --token "${registered.value.token}"`
+  const base = `curl -fsSL "${srv}/install/probe.sh" | sudo bash -s -- --server "${srv}" --host-id "${registered.value.hostId}" --cred-id "${registered.value.credentialId}" --token "${registered.value.token}"`
+  if (includeSshPubkey.value && masterSshPubkey.value) {
+    const singleLineKey = masterSshPubkey.value.replace(/[\r\n]+/g, ' ')
+    return `${base} --ssh-pubkey ${shellSingleQuote(singleLineKey)}`
+  }
+  return base
 })
 
 async function copyText(text: string, key: 'install' | 'pubkey') {
@@ -327,6 +340,23 @@ function handleOpenChange(next: boolean) {
             <span>{{ copiedKey === 'install' ? '已复制' : '复制安装命令' }}</span>
           </Button>
         </div>
+
+        <label
+          v-if="masterSshPubkey"
+          class="flex cursor-pointer items-start gap-2 rounded-md border border-border/80 bg-muted/30 px-2.5 py-2 text-xs transition-colors hover:bg-muted/45"
+        >
+          <input
+            v-model="includeSshPubkey"
+            type="checkbox"
+            class="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer accent-primary"
+          />
+          <span class="min-w-0 leading-snug">
+            <span class="font-medium text-ink">同时写入主控 SSH 公钥（一键打通免密连接）</span>
+            <span class="block text-[11px] text-ink-muted">
+              写入 root 的 authorized_keys 并检测 sshd 公钥配置
+            </span>
+          </span>
+        </label>
 
         <pre
           class="overflow-x-auto rounded-md border border-border bg-muted/45 p-2.5 font-mono-num text-[11px] leading-relaxed text-ink select-all whitespace-pre-wrap break-all"
