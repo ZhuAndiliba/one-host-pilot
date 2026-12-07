@@ -33,17 +33,21 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 - **防误删**：即使误执行 `docker compose down -v`，宿主机 `./data/` 中的数据库、SSH 私钥与会话数据也毫发无损。
 - **易盘点与迁移**：配置、密钥和全部持久化状态都在同一个文件夹内；手动部署前只需执行一次 `mkdir -p data/postgres data/ssh data/claude && chmod 700 data/ssh && chown 1000:1000 data/claude` 即可确保权限就绪。
 
-### 日常使用中最实用的两个设计亮点
+### 日常使用中最实用的三个设计亮点
 
 1. **被管机直接从主控 `:19114` 拉取探针，完全不需要访问 GitHub**
    `ohp-api` 镜像已经内置交叉编译好的 `linux/amd64` 与 `linux/arm64` 版 `ohp-probe`、`ohp-docker-ro-proxy` 二进制文件和 `sha256sums.txt`。给新机器装探针时，安装脚本直接从你自己的主控下载并完成 SHA-256 校验，国内云服务器和纯内网机器不需要配任何代理。
 2. **1 GB 低配主控机可跳过 `ohp-claude`，直接用 Go `direct-api` 模式**
-   `ohp-claude` 仅在使用官方 Node.js 版 Claude Code CLI 引擎时需要。如果主控内存吃紧（如 1 GB VPS），只启动前 3 个容器就能省下约 250–400 MB 内存：
+   `ohp-claude` 仅在使用官方 Node.js 版 Claude Code CLI 引擎时需要。如果主控内存吃紧（如 512 MB–1 GB VPS），只启动前 3 个容器就能省下约 750 MB 镜像磁盘与 300–600 MB 峰值内存：
    ```bash
    cd /opt/one-host-pilot
    docker compose --env-file .env up -d ohp-postgres ohp-api ohp-web
    ```
-   登录面板后，在 **插件与设置 → 系统设置 → Claude AI 与权限** 里将 AI 引擎选为 **直连 API（`direct-api`）**，依然可以使用 Anthropic / OpenAI / DeepSeek / Gemini / Qwen / 中转站 / 本地 Ollama 和全部 27 个内置运维与官方 API 工具。
+   登录面板后，在 **插件与设置 → 系统设置 → Claude AI 与权限** 里将 AI 引擎选为 **直连 API（`direct-api`）**，依然可以使用 Anthropic / OpenAI / DeepSeek / Gemini / Qwen / 中转站 / 本地 Ollama 和全部内置运维与官方 API 工具。
+3. **内置日志轮转、内存上限与历史采样自动清理**
+   - 4 个容器均已内置 Docker `json-file` 日志轮转（`max-size: 10m`、`max-file: 3`，全栈日志封顶 120 MB），长期运行不会撑爆宿主机磁盘。
+   - `ohp-claude` 默认限制容器内存 `768m` 且设置 `NODE_OPTIONS=--max-old-space-size=384`，防止 AI 复杂排查时峰值内存连坐影响数据库。
+   - `ohp-api` 默认保留最近 **30 天** 的历史监控采样并每小时小批次自动清理（始终保留每台主机的最新快照，含断联主机）；也可在 **插件与设置 → 系统设置 → 版本与系统 → 数据保留与存储** 中直接查看数据库体积、修改保留天数或一键立即清理。
 
 ### `:19114` 探针端口与 `ohp-claude` 隔离说明
 
@@ -80,6 +84,10 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 | `OHP_STALE_THRESHOLD_SEC` | 否 | `120` | 样本内容持续无更新标记为陈旧样本（`stale`）的阈值（秒） |
 | `OHP_DISCONNECT_THRESHOLD_SEC` | 否 | `180` | 探针失联标记为断联（`disconnected`）的阈值（秒） |
 | `OHP_REPORT_INTERVAL_SEC` | 否 | `15` | 推荐探针上报间隔（秒） |
+| `OHP_METRIC_RETENTION_DAYS` | 否 | `30` | 历史监控采样默认保留天数（`0` 关闭自动清理，小盘机建议 `7`）；在面板「数据保留与存储」修改后以数据库配置为准 |
+| `OHP_METRIC_PRUNE_INTERVAL` | 否 | `1h` | 后台分批清理过期历史采样的执行周期（支持 Go 时长如 `30m`/`1h`，也可用 `OHP_METRIC_PRUNE_INTERVAL_SEC` 指定秒数） |
+| `OHP_CLAUDE_MEM_LIMIT` | 否 | `768m` | `ohp-claude` 容器内存上限，防止 AI CLI 峰值占用影响同机服务与数据库 |
+| `OHP_CLAUDE_NODE_OPTIONS` | 否 | `--max-old-space-size=384` | 传递给 `ohp-claude` 容器内 Node.js 的堆上限参数 |
 
 ---
 

@@ -9,7 +9,7 @@
 - **管理登录与接口鉴权**：面板默认使用 `.env` 中的 `OHP_ADMIN_KEY` 登录，也支持在首次初始化引导（`/onboarding`）或 **插件与设置** 中自定义管理密钥（以加盐 `PBKDF2-HMAC-SHA256` 哈希存于 PostgreSQL `system_onboarding` 表并覆盖 `.env`）。登录成功后签发 `HMAC-SHA256` 签名的 `HttpOnly` Cookie（默认 `168` 小时有效，可通过 `OHP_SESSION_TTL_HOURS` 调整）。同一 IP 在 5 分钟内登录失败达 10 次会触发 `429` 限流；轮换管理密钥后所有其他浏览器上的旧会话立即作废。若忘记自定义数据库密钥，可在 `.env` 临时设置 `OHP_FORCE_ENV_ADMIN_KEY=true` 回退至 `.env` 密钥恢复登录。CLI 与外部 MCP 支持 `X-OHP-Admin-Key` 或 `Authorization: Bearer` 鉴权。
 - **凭据静态加密与探针哈希**：DNS 服务商 API Token、Claude API Key 和宝塔密钥全部由 `OHP_SECRET_KEY` 经 **AES-256-GCM 加密**存入 PostgreSQL；各主机探针令牌数据库仅保留 `SHA-256` 摘要，可单机随时轮换或吊销。
 - **节点状态判定与断联禁写**：探针缺失的字段直接显示为「缺测」或 `—`（不伪装成 `0%`）；样本超过 `120s` 无实质变化标为 `stale`（样本停滞）；超过 `180s` 未收到有效上报标为 `disconnected`（保留历史告警不误报恢复，且**拒绝所有写操作与 AI 写工具并返回 `409 Conflict`**）。
-- **AI 能力权限矩阵、动态白名单与密钥零泄露**：在 **插件与设置 → 系统设置 → Claude AI 与权限**（`/plugins?tab=settings&section=ai`）中，27 项内置/MCP 工具支持按能力域与单工具 3 态控制（`自动` / `审批` / `禁用`——`禁用` 自动移出 MCP `tools/list`，`审批` 在 `full_access` 主机上亦强制弹窗确认）；SSH 排查支持可编辑的命令/目录白名单、实时规则测试器与自定义黑名单（`custom_deny`），且所有主机（含 `full_access` 与 `ssh_debug_exec`）均无条件受 **L0 安全红线** 与 `custom_deny` 强约束。DNS 与宝塔官方 API 工具均由 `ohp-api` 服务端持钥调用，其中 `bt_set_site_ssl` 支持 `copyFromSite` 零泄露复用同机证书，PEM 私钥永不进入 LLM 上下文且审批卡自动脱敏。
+- **AI 能力权限矩阵、动态白名单与密钥零泄露**：在 **插件与设置 → 系统设置 → Claude AI 与权限**（`/plugins?tab=settings&section=ai`）中，34 项内置/MCP 工具（6 大能力域）支持按能力域与单工具 3 态控制（`自动` / `审批` / `禁用`——`禁用` 自动移出 MCP `tools/list`，`审批` 在 `full_access` 主机上亦强制弹窗确认）；SSH 排查支持可编辑的命令/目录白名单、实时规则测试器与自定义黑名单（`custom_deny`），且所有主机（含 `full_access` 与 `ssh_debug_exec`）均无条件受 **L0 安全红线** 与 `custom_deny` 强约束。DNS、宝塔与 1Panel v1/v2 官方 API 工具均由 `ohp-api` 服务端持钥调用（复用单机并发写锁与绑定校验），其中 `bt_set_site_ssl` 支持 `copyFromSite` 零泄露复用同机证书（PEM 私钥永不进入 LLM 上下文且审批卡自动脱敏），且 `one-panel` 插件未启用时 7 项 `onepanel_*` 工具自动从 MCP `tools/list` 隐藏。
 - **容器最小权限与 `:19114` 端口隔离**：4 容器的权限边界、只读探针端口白名单与反向代理配置详见 [Docker 架构与反向代理](./docker-architecture.md)。
 
 ---
@@ -165,20 +165,31 @@ docker compose --env-file .env up -d
 
 ### 1. 升级主控 4 容器（GHCR 预构建版）
 
-数据库结构迁移会在 `ohp-api` 启动时自动幂等执行，不需要手动跑 SQL：
+数据库结构迁移会在 `ohp-api` 启动时自动幂等执行，不需要手动跑 SQL。最简便的方式是在面板 **插件与设置 → 系统设置 → 版本与系统** 点击 **一键更新**（内置旧镜像回滚保护，健康检查通过后自动清理被替换的旧版镜像与 24 小时前的悬空层）；也可以手动执行：
 
 ```bash
 cd /opt/one-host-pilot
 docker compose --env-file .env pull
 docker compose --env-file .env up -d
 docker compose --env-file .env ps
+# 可选：手动回收悬空旧镜像层
+docker image prune -f
 ```
+
+### 2. 历史采样保留与磁盘清理
+
+探针默认每 15 秒上报一次，单台主机约产生 `2.6 MB/天`（~`78 MB/月`）采样记录。为防止长期运行撑爆磁盘，`ohp-api` 默认每小时小批次自动清理超过 **30 天** 的历史采样（始终保留每台主机的最新快照，断联主机不受影响）。
+
+你可以随时前往 **插件与设置 → 系统设置 → 版本与系统 → 数据保留与存储**：
+- 实时查看 PostgreSQL 数据库总大小、历史采样表占用与行数；
+- 在线调整保留天数（`7 / 14 / 30 / 90 / 180 / 365 天` 或 `不自动清理`），保存后持久化到数据库并覆盖 `.env` 中的 `OHP_METRIC_RETENTION_DAYS`；
+- 点击 **立即清理过期采样**（需二次确认）马上回收过期数据。
 
 ::: info 旧版 Docker 命名卷用户重新运行 `bootstrap.sh` 说明
 早期安装若使用的是 Docker 命名卷（`one-host-pilot_ohp-pgdata` / `one-host-pilot_ohp-ssh` / `one-host-pilot_ohp-claude-data`），重新运行最新版 `bootstrap.sh` 时，脚本检测到旧卷存在且 `./data/postgres` 为空会**主动中止保护**，不会覆盖你的 `docker-compose.yml` 或启动空库。按终端提示先 `docker compose stop`，再用 `cp -a` 把 3 个旧卷的 `_data/.` 分别复制到 `./data/{postgres,ssh,claude}` 并校准目录权限后重新运行 `bootstrap.sh` 即可无损切换（旧命名卷可暂留作回滚快照）；若确定要丢弃旧库做全新安装，可传入 `--skip-legacy-check`。
 :::
 
-### 2. 无损升级被管机探针
+### 3. 无损升级被管机探针
 
 在被管机上带 `--upgrade-only` 重新执行安装脚本，会保留现有的 `/etc/ohp/probe.env` 凭据与上报周期，只替换二进制文件并重启服务：
 
@@ -307,7 +318,7 @@ docker compose --env-file .env logs -n 80 ohp-claude
 ```
 
 - **如果确认是小内存机器 OOM（例如 1 GB 内存 VPS）**：
-  - **推荐做法**：进入 **`插件与设置 → 系统设置 → Claude AI 与权限`** 点击 **配置模型与接口**，把运行引擎切换为 **轻量直连 API（`direct-api`）**（同样支持 Anthropic 与 OpenAI 兼容模型、27 项内置工具、实时直播终端和 Diff 审批），然后停掉 `ohp-claude` 容器释放内存：
+  - **推荐做法**：进入 **`插件与设置 → 系统设置 → Claude AI 与权限`** 点击 **配置模型与接口**，把运行引擎切换为 **轻量直连 API（`direct-api`）**（同样支持 Anthropic 与 OpenAI 兼容模型、34 项内置工具、实时直播终端和 Diff 审批），然后停掉 `ohp-claude` 容器释放内存：
     ```bash
     docker compose --env-file .env stop ohp-claude
     ```

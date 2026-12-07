@@ -5,6 +5,10 @@
 1. **只读监控通道**：被管机运行非 root 的 `ohp-probe`（如果装有 Docker 会附带只读代理 `ohp-docker-ro-proxy`），单向出站上报给主控 `:19114`，**被管机不用开放任何额外监控端口**。
 2. **主动运维与 Web SSH 通道**：被管机把主控专属 Ed25519 公钥写入 `authorized_keys`，由 `ohp-api` 通过 SSH 执行远程运维操作和打开浏览器终端。
 
+::: tip 首次登录可直接走 4 步初始化引导（`/onboarding`）
+全新部署首次登录后，面板会自动进入 **首次初始化引导页（`/onboarding`）**，在一套向导内完成探针上报地址确认、可选自定义管理密钥、接入第一台主机（支持一键接入当前宿主机探针与 SSH 连通测试），以及按需配置 DNS 云商账号与 AI 模型密钥；之后可随时在 **插件与设置 → 系统设置 → 常规与外观** 中重新打开向导（详见 [快速开始](./quick-start.md)）。日常新增更多主机时按以下流程操作即可。
+:::
+
 ---
 
 ## 最省心流程：面板「添加主机 → 一键远程安装」（推荐）
@@ -139,7 +143,7 @@ OHP_INTERVAL=15s
 | **SSH 主机 / IP** | `host.docker.internal` | `198.51.100.20`（可达 IP 或内网 IP） |
 | **SSH 端口 / 用户** | `22`（或自定义端口）/ `root` | `22`（或自定义端口）/ `root` |
 | **探针上报地址** | **`http://127.0.0.1:19114`** | `http://203.0.113.10:19114` 或 `https://probe.example.com` |
-| **宝塔面板地址（可选）** | `http://host.docker.internal:8888` | `http://198.51.100.20:8888` |
+| **宝塔 / 1Panel 面板地址（可选）** | `http://host.docker.internal:<端口>` | `http(s)://198.51.100.20:<端口>` |
 
 ### 1. 探针上报地址务必改成 `http://127.0.0.1:19114`
 
@@ -163,7 +167,7 @@ sudo ufw allow from "$SUBNET" to any port 22 proto tcp comment "OH Pilot contain
 sudo ufw reload
 ```
 
-> 同时确保宿主机 `/etc/ssh/sshd_config` 没有把 `ListenAddress` 写死成只监听公网 IP（默认监听全部网卡 `0.0.0.0` 即可）。如果宿主机还装了宝塔面板，绑定宝塔时面板地址也要填 `http://host.docker.internal:8888`（不能填 `127.0.0.1:8888`，容器里的 `127.0.0.1` 是容器自己）。
+> 同时确保宿主机 `/etc/ssh/sshd_config` 没有把 `ListenAddress` 写死成只监听公网 IP（默认监听全部网卡 `0.0.0.0` 即可）。如果宿主机还装了宝塔或 1Panel 面板，绑定时面板地址同样要填 `http(s)://host.docker.internal:<端口>`（不能填 `127.0.0.1`，容器里的 `127.0.0.1` 是容器自己），并将 `one-host-pilot_ohp-net` 网桥网关 IP 加入对应面板的 API IP 白名单。
 
 ---
 
@@ -209,7 +213,7 @@ ops ALL=(ALL) NOPASSWD: ALL
 
 1. 进入左侧 **服务总览**（或进入该主机的 **主机详情 → 部署项目** 页签）。
 2. 点击右上角 **`发现并同步资产`**。
-3. OH Pilot 会自动扫描该主机正在运行的 **Docker Compose 项目、工作池容器、systemd 服务、Nginx 反向代理站点与宝塔项目**，并把已配置的反代域名关联到 **域名资产**，无需手工一条条录入。
+3. OH Pilot 会自动扫描该主机正在运行的 **Docker Compose 项目、工作池容器、systemd 服务、本机 Nginx 反向代理站点与宝塔项目**（启用 `bt-panel` 并绑定后），并把已配置的反代域名关联到 **域名资产**，无需手工一条条录入；如该机还运行着 **1Panel**，在启用 `one-panel` 插件并绑定连接后，可在单机 **1Panel** 与统一 **站点** 页签拉取管理应用、OpenResty 站点、防火墙、计划任务和数据库。
 
 ---
 
@@ -289,5 +293,5 @@ sudo userdel ohp-probe 2>/dev/null || true
 
 ## 下一步
 
-- 节点上线后，查看 [单机日常运维与插件](./host-operations.md) 了解 Docker Compose 在线编辑与回滚、Web SSH、UFW 与宝塔桥接。
+- 节点上线后，查看 [单机日常运维与插件](./host-operations.md) 了解 Docker Compose 在线编辑与回滚、Web SSH、UFW、宝塔与 1Panel 桥接。
 - 想梳理跨机服务拓扑或接入 Cloudflare / 阿里云 / 腾讯云 / DNSPod 多账号 DNS？前往 [服务拓扑与域名资产](./services-and-domains.md)。
