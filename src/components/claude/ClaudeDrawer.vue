@@ -14,10 +14,12 @@ import {
   Columns2,
   Compass,
   Copy,
+  Database,
   Globe,
   GripHorizontal,
   History,
   Layers,
+  LayoutGrid,
   Loader2,
   Lock,
   Maximize2,
@@ -1188,10 +1190,18 @@ const TOOL_DISPLAY_MAP: Record<string, ToolDisplayMeta> = {
   create_dns_record: { label: '新增 DNS 记录', icon: Globe },
   update_dns_record: { label: '修改 DNS 记录', icon: Globe },
   delete_dns_record: { label: '删除 DNS 记录', icon: Globe },
-  // Baota Panel (3 new tools)
+  // Baota Panel (3 tools)
   bt_list_sites: { label: '查询宝塔网站列表', icon: Layers },
   bt_create_reverse_proxy_site: { label: '宝塔新建反代网站', icon: Layers },
   bt_set_site_ssl: { label: '宝塔部署 SSL 证书', icon: Lock },
+  // 1Panel (7 new tools)
+  onepanel_list_overview: { label: '查询 1Panel 资产概览', icon: LayoutGrid },
+  onepanel_read_logs: { label: '读取 1Panel 站点/任务日志', icon: Terminal },
+  onepanel_operate_app: { label: '1Panel 启停/重启应用', icon: LayoutGrid },
+  onepanel_toggle_website: { label: '1Panel 启停网站', icon: Globe },
+  onepanel_operate_cronjob: { label: '1Panel 管理/执行计划任务', icon: Clock },
+  onepanel_manage_firewall: { label: '1Panel 管理防火墙规则', icon: ShieldCheck },
+  onepanel_backup_database: { label: '1Panel 备份数据库', icon: Database },
   // SSH Channels
   ssh_readonly_inspect: { label: 'SSH 白名单巡检', icon: Terminal },
   ssh_debug_exec: { label: 'SSH 自由调试执行', icon: Terminal },
@@ -1284,6 +1294,117 @@ function extractToolParamPreview(
     if (typeof obj.forceHttps === 'boolean') {
       rows.push({ label: '强制 HTTPS', value: obj.forceHttps ? '开启' : '不开启' })
     }
+    if (str('reason')) rows.push({ label: '原因', value: str('reason') })
+    return rows
+  }
+
+  if (toolName === 'onepanel_list_overview') {
+    if (str('hostId')) rows.push({ label: '主机', value: str('hostId'), mono: true })
+    if (str('scope')) {
+      const scopeLabels: Record<string, string> = {
+        all: '全部资产',
+        apps: '应用列表',
+        websites: '网站列表',
+        firewall: '防火墙规则',
+        cronjobs: '计划任务',
+        databases: '数据库与实例',
+      }
+      const s = str('scope')
+      rows.push({ label: '查询范围', value: scopeLabels[s] ?? s })
+    }
+    if (str('engine')) rows.push({ label: '数据库引擎', value: str('engine'), mono: true })
+    if (str('instance')) rows.push({ label: '实例名称', value: str('instance'), mono: true })
+    if (str('page')) rows.push({ label: '页码', value: str('page'), mono: true })
+    return rows
+  }
+
+  if (toolName === 'onepanel_read_logs') {
+    if (str('hostId')) rows.push({ label: '主机', value: str('hostId'), mono: true })
+    if (str('targetType')) {
+      const t = str('targetType')
+      rows.push({ label: '日志目标', value: t === 'website' ? '网站日志' : t === 'cronjob' ? '计划任务记录' : t })
+    }
+    if (str('id')) rows.push({ label: '目标 ID', value: str('id'), mono: true })
+    if (str('logKind')) {
+      const k = str('logKind')
+      rows.push({ label: '日志类型', value: k === 'access' ? '访问日志 (access)' : k === 'error' ? '错误日志 (error)' : k })
+    }
+    if (str('page')) rows.push({ label: '页码', value: str('page'), mono: true })
+    return rows
+  }
+
+  if (toolName === 'onepanel_operate_app') {
+    if (str('hostId')) rows.push({ label: '主机', value: str('hostId'), mono: true })
+    if (str('name')) rows.push({ label: '应用名称', value: str('name'), mono: true })
+    if (str('id')) rows.push({ label: '应用 ID', value: str('id'), mono: true })
+    if (str('action')) {
+      const actionLabels: Record<string, string> = {
+        start: '启动 (start)',
+        stop: '停止 (stop)',
+        restart: '重启 (restart)',
+      }
+      const a = str('action')
+      rows.push({ label: '执行动作', value: actionLabels[a] ?? a })
+    }
+    if (str('reason')) rows.push({ label: '原因', value: str('reason') })
+    return rows
+  }
+
+  if (toolName === 'onepanel_toggle_website') {
+    if (str('hostId')) rows.push({ label: '主机', value: str('hostId'), mono: true })
+    if (str('name')) rows.push({ label: '网站名称', value: str('name'), mono: true })
+    if (str('id')) rows.push({ label: '网站 ID', value: str('id'), mono: true })
+    if (typeof obj.enabled === 'boolean') {
+      rows.push({ label: '目标状态', value: obj.enabled ? '启用网站' : '停用网站' })
+    }
+    if (str('reason')) rows.push({ label: '原因', value: str('reason') })
+    return rows
+  }
+
+  if (toolName === 'onepanel_operate_cronjob') {
+    if (str('hostId')) rows.push({ label: '主机', value: str('hostId'), mono: true })
+    if (str('name')) rows.push({ label: '任务名称', value: str('name'), mono: true })
+    if (str('id')) rows.push({ label: '任务 ID', value: str('id'), mono: true })
+    if (str('action')) {
+      const actionLabels: Record<string, string> = {
+        enable: '启用任务',
+        disable: '停用任务',
+        run: '立即执行',
+      }
+      const a = str('action')
+      rows.push({ label: '执行动作', value: actionLabels[a] ?? a })
+    }
+    if (str('reason')) rows.push({ label: '原因', value: str('reason') })
+    return rows
+  }
+
+  if (toolName === 'onepanel_manage_firewall') {
+    if (str('hostId')) rows.push({ label: '主机', value: str('hostId'), mono: true })
+    if (str('action')) {
+      const a = str('action')
+      rows.push({ label: '规则动作', value: a === 'allow' ? '放行端口' : a === 'delete' ? '删除规则' : a })
+    }
+    const port = str('port')
+    const protocol = str('protocol')
+    if (port || protocol) {
+      rows.push({
+        label: '端口/协议',
+        value: port && protocol ? `${port}/${protocol}` : port || protocol,
+        mono: true,
+      })
+    }
+    if (str('source')) rows.push({ label: '来源地址', value: str('source'), mono: true })
+    if (str('ruleId')) rows.push({ label: '规则 ID', value: str('ruleId'), mono: true })
+    if (str('reason')) rows.push({ label: '原因', value: str('reason') })
+    return rows
+  }
+
+  if (toolName === 'onepanel_backup_database') {
+    if (str('hostId')) rows.push({ label: '主机', value: str('hostId'), mono: true })
+    if (str('engine')) rows.push({ label: '数据库引擎', value: str('engine'), mono: true })
+    if (str('instance')) rows.push({ label: '数据库实例', value: str('instance'), mono: true })
+    if (str('name')) rows.push({ label: '数据库名', value: str('name'), mono: true })
+    if (str('id')) rows.push({ label: '数据库 ID', value: str('id'), mono: true })
     if (str('reason')) rows.push({ label: '原因', value: str('reason') })
     return rows
   }

@@ -11,6 +11,7 @@ import {
   Globe,
   Info,
   Layers,
+  LayoutGrid,
   Loader2,
   Lock,
   Play,
@@ -40,6 +41,7 @@ import {
   useSecondTicker,
 } from '@/stores/claude'
 import { useOpsStore } from '@/stores/ops'
+import { usePluginStore } from '@/stores/plugins'
 import { useThemeStore } from '@/stores/theme'
 import type {
   ClaudeBuiltinCommandItem,
@@ -60,8 +62,11 @@ type PermissionsTab = 'overview' | 'matrix' | 'rules'
 
 const claudeStore = useClaudeStore()
 const opsStore = useOpsStore()
+const pluginStore = usePluginStore()
 const { isLooseleaf } = useThemeStore()
 const nowMs = useSecondTicker()
+
+const onePanelPluginEnabled = computed(() => pluginStore.isEnabled('one-panel'))
 
 const activeTab = ref<PermissionsTab>('overview')
 
@@ -182,8 +187,9 @@ const DOMAIN_PRIORITY_ORDER: Readonly<Record<string, number>> = {
   host_ops: 0,
   dns: 1,
   bt_panel: 2,
-  ssh: 3,
-  host_read: 4,
+  one_panel: 3,
+  ssh: 4,
+  host_read: 5,
 }
 
 const MATRIX_FILTER_OPTIONS: ReadonlyArray<{
@@ -221,6 +227,7 @@ const filteredDomains = computed<ClaudeToolDomainGroup[]>(() => {
 function isDomainExpanded(domainId: string): boolean {
   if (toolSearch.value.trim() !== '' || matrixFilter.value !== 'all') return true
   if (domainId in expandedDomains.value) return Boolean(expandedDomains.value[domainId])
+  if (domainId === 'one_panel') return onePanelPluginEnabled.value
   return domainId !== 'host_read'
 }
 
@@ -289,6 +296,8 @@ function domainIcon(domainId: string) {
       return Globe
     case 'bt_panel':
       return Layers
+    case 'one_panel':
+      return LayoutGrid
     case 'ssh':
       return Terminal
     default:
@@ -443,6 +452,7 @@ async function refreshAll() {
     loadOverview(),
     claudeStore.loadConfig(true),
     claudeStore.loadPolicies(),
+    pluginStore.hasHydrated.value ? Promise.resolve(true) : pluginStore.hydratePlugins(),
   ])
 }
 
@@ -1235,6 +1245,13 @@ onMounted(() => {
               />
               <span class="truncate text-[13px] font-semibold text-foreground">
                 {{ group.label }}
+              </span>
+              <span
+                v-if="group.id === 'one_panel' && !onePanelPluginEnabled"
+                class="shrink-0 whitespace-nowrap rounded-full border border-border bg-muted px-2 py-[1px] text-[10.5px] font-medium text-muted-foreground"
+                title="1Panel 插件当前未启用，AI 不会加载此组工具；可先预设权限，或在插件中心启用后立即生效"
+              >
+                插件未启用
               </span>
               <span class="shrink-0 whitespace-nowrap rounded-full border border-border/80 bg-card/80 px-2 py-[1px] font-mono-num text-[10.5px] text-muted-foreground">
                 {{ domainSummaryText(group) }}

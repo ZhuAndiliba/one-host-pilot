@@ -753,11 +753,11 @@ func TestBuildAnthropicHistory_ReconstructsMultiTurnToolCalls(t *testing.T) {
 }
 
 func TestOpenWebSSHToolAndTextOffsetInterleaving(t *testing.T) {
-	if got := len(claudeToolCatalog(false)); got != 26 {
-		t.Fatalf("expected 26 default tools (18 read + 8 write), got %d", got)
+	if got := len(claudeToolCatalog(false)); got != 33 {
+		t.Fatalf("expected 33 default tools, got %d", got)
 	}
-	if got := len(claudeToolCatalog(true)); got != 27 {
-		t.Fatalf("expected 27 tools with Plan 2 debug shell, got %d", got)
+	if got := len(claudeToolCatalog(true)); got != 34 {
+		t.Fatalf("expected 34 tools with Plan 2 debug shell, got %d", got)
 	}
 	// Verify UTF-16 code unit length matches JS string.length for BMP Chinese + surrogate-pair emoji!
 	if got := utf16CodeUnitLen("好🚀"); got != 3 {
@@ -1344,7 +1344,7 @@ func TestClaudeModelsMaxThinkingAndFullAccessTier(t *testing.T) {
 }
 
 func TestClaudeToolExecutionModeAndUnifiedTerminalStream(t *testing.T) {
-	// 1. Catalog invariant: exactly 13 "api" tools and 14 "ssh" tools (27 total).
+	// 1. Catalog invariant: exactly 20 "api" tools and 14 "ssh" tools (34 total).
 	specs := claudeToolCatalog(true)
 	apiCount, sshCount := 0, 0
 	for _, sp := range specs {
@@ -1357,8 +1357,8 @@ func TestClaudeToolExecutionModeAndUnifiedTerminalStream(t *testing.T) {
 			t.Fatalf("tool %q has unexpected ExecutionMode %q", sp.Name, sp.ExecutionMode)
 		}
 	}
-	if apiCount != 13 || sshCount != 14 {
-		t.Fatalf("expected 13 api + 14 ssh tools, got api=%d ssh=%d", apiCount, sshCount)
+	if apiCount != 20 || sshCount != 14 {
+		t.Fatalf("expected 20 api + 14 ssh tools, got api=%d ssh=%d", apiCount, sshCount)
 	}
 
 	tmp := t.TempDir()

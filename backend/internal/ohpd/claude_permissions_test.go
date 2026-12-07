@@ -128,7 +128,7 @@ func TestClaudePermissions_MatrixCRUDDomainToggleResetMCPHideAndConfirmOverride(
 	fakeExec := &claudeTestFakeExecutor{}
 	srv.SetExecutor(fakeExec)
 
-	// 1. GET /api/v1/claude/permissions returns 5 domains & 27 tools.
+	// 1. GET /api/v1/claude/permissions returns 6 domains & 34 tools.
 	getRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/claude/permissions", nil, nil)
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/claude/permissions failed: %d %s", getRec.Code, getRec.Body.String())
@@ -137,11 +137,11 @@ func TestClaudePermissions_MatrixCRUDDomainToggleResetMCPHideAndConfirmOverride(
 	if err := json.Unmarshal(getRec.Body.Bytes(), &ov); err != nil {
 		t.Fatalf("decode permissions overview: %v", err)
 	}
-	if len(ov.Domains) != 5 {
-		t.Fatalf("expected 5 domains, got %d", len(ov.Domains))
+	if len(ov.Domains) != 6 {
+		t.Fatalf("expected 6 domains, got %d", len(ov.Domains))
 	}
-	if ov.Summary.TotalTools != 27 {
-		t.Fatalf("expected 27 total tools, got %+v", ov.Summary)
+	if ov.Summary.TotalTools != 34 {
+		t.Fatalf("expected 34 total tools, got %+v", ov.Summary)
 	}
 	if len(ov.BuiltinCommands) == 0 || len(ov.ReadonlyRoots) == 0 || len(ov.Redlines.SecretPaths) == 0 {
 		t.Fatalf("expected populated builtins/roots/redlines, got %d/%d/%d",

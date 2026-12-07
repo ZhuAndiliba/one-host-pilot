@@ -56,6 +56,11 @@ var claudeDomainOrder = []claudeDomainMeta{
 		Description: "查询宝塔网站列表、创建反向代理站点及配置/复用 SSL 证书",
 	},
 	{
+		ID:          "one_panel",
+		Label:       "1Panel 面板联动",
+		Description: "通过 1Panel 官方 API 管理应用、网站、计划任务、防火墙与数据库备份",
+	},
+	{
 		ID:          "ssh",
 		Label:       "SSH 命令通道",
 		Description: "通过白名单只读排查命令或临时 SSH 调试通道执行宿主机诊断",
@@ -258,16 +263,20 @@ func (s *Server) resolveEffectiveToolPolicy(ctx context.Context, spec ClaudeTool
 	return def, false
 }
 
-// visibleClaudeToolCatalog returns the tool catalog filtered by effective DB policies,
-// omitting any tool whose effective policy mode is "deny".
+// visibleClaudeToolCatalog returns the tool catalog filtered by effective DB policies
+// and plugin availability:
+//   - Omits any tool whose effective policy mode is "deny".
+//   - Omits all "one_panel" domain tools whenever the "one-panel" plugin is disabled (zero wasted tokens).
 func (s *Server) visibleClaudeToolCatalog(ctx context.Context, includeDebug bool) []ClaudeToolSpec {
 	catalog := claudeToolCatalog(includeDebug)
-	policies, err := s.store.ListClaudeToolPolicies(ctx)
-	if err != nil || len(policies) == 0 {
-		return catalog
-	}
+	policies, _ := s.store.ListClaudeToolPolicies(ctx)
+	onePanelEnabled := s.isOnePanelPluginEnabled(ctx)
+
 	out := make([]ClaudeToolSpec, 0, len(catalog))
 	for _, spec := range catalog {
+		if spec.Domain == "one_panel" && !onePanelEnabled {
+			continue
+		}
 		if rec, ok := policies[spec.Name]; ok && rec.Mode == ClaudeToolModeDeny {
 			continue
 		}

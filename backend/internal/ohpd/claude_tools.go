@@ -48,7 +48,7 @@ const (
 // ClaudeToolSpec defines a single tool exposed to both the native SSE Agent and MCP /api/v1/mcp.
 type ClaudeToolSpec struct {
 	Name          string
-	Domain        string // "host_read" | "host_ops" | "dns" | "bt_panel" | "ssh"
+	Domain        string // "host_read" | "host_ops" | "dns" | "bt_panel" | "one_panel" | "ssh"
 	Label         string
 	Category      string // "read" | "write" | "debug"
 	ExecutionMode string // "api" | "ssh"
@@ -185,8 +185,8 @@ var (
 	}
 )
 
-// claudeToolCatalog returns all 26 core tools across 5 capability domains, plus
-// ssh_debug_exec (27 total) when includeDebug is true.
+// claudeToolCatalog returns all 33 core tools across 6 capability domains, plus
+// ssh_debug_exec (34 total) when includeDebug is true.
 func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
 	tools := []ClaudeToolSpec{
 		// Domain 1: host_read (14 tools, default auto)
@@ -447,7 +447,79 @@ func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
 			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"siteName":{"type":"string","description":"目标宝塔站点域名"},"copyFromSite":{"type":"string","description":"可选：从同机已有宝塔站点直接复用证书与私钥（推荐，零私钥暴露）"},"certPem":{"type":"string","description":"可选：PEM 证书内容（未使用 copyFromSite 时提供）"},"keyPem":{"type":"string","description":"可选：PEM 私钥内容（未使用 copyFromSite 时提供）"},"forceHttps":{"type":"boolean","description":"是否同步开启强制 HTTPS"},"reason":{"type":"string","description":"变更原因（可选）"}},"required":["hostId","siteName"]}`),
 		},
 
-		// Domain 5: ssh (2 tools)
+		// Domain 5: one_panel (7 tools)
+		{
+			Name:          "onepanel_list_overview",
+			Domain:        "one_panel",
+			Label:         "查询 1Panel 资产概览",
+			Category:      "read",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
+			Description:   "通过 1Panel 官方 API 查询指定宿主机的应用、网站、防火墙规则、计划任务与数据库列表（绝不暴露 1Panel API 密钥）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"scope":{"type":"string","enum":["all","apps","websites","firewall","cronjobs","databases"],"description":"查询范围，默认 all"},"engine":{"type":"string","description":"可选数据库引擎过滤（mysql/mariadb/postgresql）"},"instance":{"type":"string","description":"可选数据库实例名"},"page":{"type":"integer","description":"页码，默认 1"}},"required":["hostId"]}`),
+		},
+		{
+			Name:          "onepanel_read_logs",
+			Domain:        "one_panel",
+			Label:         "读取 1Panel 站点/任务日志",
+			Category:      "read",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeAuto,
+			Description:   "读取指定宿主机 1Panel 网站的访问/错误日志（自动截断与脱敏）或计划任务执行记录。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"targetType":{"type":"string","enum":["website","cronjob"],"description":"目标类型：website 或 cronjob"},"id":{"type":"integer","description":"1Panel 网站 ID 或计划任务 ID"},"logKind":{"type":"string","enum":["access","error"],"description":"网站日志类型（access/error，默认 error）"},"page":{"type":"integer","description":"页码，默认 1"}},"required":["hostId","targetType","id"]}`),
+		},
+		{
+			Name:          "onepanel_operate_app",
+			Domain:        "one_panel",
+			Label:         "1Panel 启停/重启应用",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "通过 1Panel 官方 API 对已安装应用执行启动、停止或重启操作（经写保护锁、主机在线与绑定校验）。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"id":{"type":"integer","description":"1Panel 已安装应用 ID"},"name":{"type":"string","description":"应用名称"},"action":{"type":"string","enum":["start","stop","restart"],"description":"操作类型"},"reason":{"type":"string","description":"变更原因（可选）"}},"required":["hostId","id","name","action"]}`),
+		},
+		{
+			Name:          "onepanel_toggle_website",
+			Domain:        "one_panel",
+			Label:         "1Panel 启停网站",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "通过 1Panel 官方 API 启用或停用指定网站。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"id":{"type":"integer","description":"1Panel 网站 ID"},"name":{"type":"string","description":"网站主域名或别名"},"enabled":{"type":"boolean","description":"true 为启用，false 为停用"},"reason":{"type":"string","description":"变更原因（可选）"}},"required":["hostId","id","name","enabled"]}`),
+		},
+		{
+			Name:          "onepanel_operate_cronjob",
+			Domain:        "one_panel",
+			Label:         "1Panel 管理/执行计划任务",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "通过 1Panel 官方 API 启用、停用或立即执行指定计划任务。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"id":{"type":"integer","description":"1Panel 计划任务 ID"},"name":{"type":"string","description":"计划任务名称"},"action":{"type":"string","enum":["enable","disable","run"],"description":"操作类型"},"reason":{"type":"string","description":"变更原因（可选）"}},"required":["hostId","id","name","action"]}`),
+		},
+		{
+			Name:          "onepanel_manage_firewall",
+			Domain:        "one_panel",
+			Label:         "1Panel 管理防火墙规则",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "通过 1Panel 官方 API 放行防火墙端口或删除指定防火墙规则。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"action":{"type":"string","enum":["allow","delete"],"description":"操作类型：allow 或 delete"},"port":{"type":"integer","description":"放行端口号（action=allow 时必填）"},"protocol":{"type":"string","enum":["tcp","udp","tcp/udp"],"description":"协议（默认 tcp）"},"source":{"type":"string","description":"允许来源 IP/CIDR（可选）"},"ruleId":{"type":"string","description":"防火墙规则 ID（action=delete 时必填）"},"reason":{"type":"string","description":"变更原因（可选）"}},"required":["hostId","action"]}`),
+		},
+		{
+			Name:          "onepanel_backup_database",
+			Domain:        "one_panel",
+			Label:         "1Panel 备份数据库",
+			Category:      "write",
+			ExecutionMode: "api",
+			DefaultMode:   ClaudeToolModeConfirm,
+			Description:   "通过 1Panel 官方 API 触发指定 MySQL / MariaDB / PostgreSQL 数据库备份并核实备份记录。",
+			InputSchema:   json.RawMessage(`{"type":"object","properties":{"hostId":{"type":"string","description":"宿主机 ID"},"engine":{"type":"string","enum":["mysql","mariadb","postgresql"],"description":"数据库引擎"},"instance":{"type":"string","description":"数据库实例名"},"id":{"type":"integer","description":"数据库 ID"},"name":{"type":"string","description":"数据库名"},"reason":{"type":"string","description":"备份原因（可选）"}},"required":["hostId","engine","instance","id","name"]}`),
+		},
+
+		// Domain 6: ssh (2 tools)
 		{
 			Name:          "ssh_readonly_inspect",
 			Domain:        "ssh",
@@ -2322,6 +2394,9 @@ func (s *Server) executeClaudeToolInner(
 	// =========================================================================
 	if dnsBtRes, handled := s.executeClaudeDNSAndBaotaTool(ctx, spec, effectiveMode, policy, hostID, hostName, rawArgs, execCtx, now, recordAudit); handled {
 		return dnsBtRes
+	}
+	if opRes, handled := s.executeClaudeOnePanelTool(ctx, spec, effectiveMode, policy, hostID, hostName, rawArgs, execCtx, recordAudit); handled {
+		return opRes
 	}
 
 	forceWriteConfirm := effectiveMode == ClaudeToolModeConfirm && policyOverridden

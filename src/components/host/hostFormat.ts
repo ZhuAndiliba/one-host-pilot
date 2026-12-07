@@ -375,6 +375,11 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   claude_dns_record_create: 'AI 新增 DNS 记录',
   claude_dns_record_update: 'AI 修改 DNS 记录',
   claude_dns_record_delete: 'AI 删除 DNS 记录',
+  claude_onepanel_app_operate: 'AI 启停/重启 1Panel 应用',
+  claude_onepanel_website_toggle: 'AI 启停 1Panel 网站',
+  claude_onepanel_cronjob_operate: 'AI 管理/执行 1Panel 计划任务',
+  claude_onepanel_firewall_manage: 'AI 管理 1Panel 防火墙规则',
+  claude_onepanel_database_backup: 'AI 备份 1Panel 数据库',
 }
 
 /** 仅当存在中文映射时返回动作名称，未映射的原始英文 code 返回 null */

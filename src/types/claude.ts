@@ -524,7 +524,7 @@ export interface ClaudeToolPermissionItem {
 }
 
 export interface ClaudeToolDomainGroup {
-  id: 'host_read' | 'host_ops' | 'dns' | 'bt_panel' | 'ssh' | string
+  id: 'host_read' | 'host_ops' | 'dns' | 'bt_panel' | 'one_panel' | 'ssh' | string
   label: string
   description: string
   tools: ClaudeToolPermissionItem[]
