@@ -25,17 +25,17 @@ const marqueeModels = [
 ] as const
 
 const marqueeTools = [
-  'inspect_host_disk_usage',
-  'ssh_readonly_inspect',
-  'docker_compose_diff',
-  'prune_dangling_images',
-  'inspect_container_logs',
-  'open_web_ssh',
-  'nginx_test_reload',
-  'systemd_journal_tail',
-  'ufw_rules_inspect',
-  'dns_record_inspect',
-  'bt_panel_bridge',
+  '磁盘大文件巡检',
+  '实时容器日志',
+  'Compose Diff 审批',
+  '多云 DNS 解析管理',
+  '宝塔 / 1Panel 运维',
+  '一键拉起 Web SSH',
+  'systemd 日志排查',
+  '防火墙规则管理',
+  '网站访问与错误日志',
+  '计划任务即时触发',
+  '数据库一键备份',
 ] as const
 
 /* ==================== BENTO 2: COMPOSE 3-STEP SAFEGUARD ==================== */
@@ -61,7 +61,7 @@ const composeSteps: readonly ComposeStep[] = [
     label: 'Diff 预览',
     badge: 'config 校验通过',
     badgeTone: 'green',
-    footLeft: '变更 2 处 · 自动语法预检',
+    footLeft: '变更 2 处，自动语法预检',
     lines: [
       { kind: 'del', text: '- mem_limit: 512m' },
       { kind: 'add', text: '+ mem_limit: 1024m' },
@@ -73,7 +73,7 @@ const composeSteps: readonly ComposeStep[] = [
     label: '自动备份校验',
     badge: '已备份 .20261204',
     badgeTone: 'blue',
-    footLeft: '写入前留快照 · 零语法报错',
+    footLeft: '写入前留快照，零语法报错',
     lines: [
       { kind: 'info', text: '✓ snapshot -> docker-compose.yml.20261204' },
       { kind: 'add', text: '✓ docker compose config --quiet (exit 0)' },
@@ -85,7 +85,7 @@ const composeSteps: readonly ComposeStep[] = [
     label: '一键回滚',
     badge: '已回滚至稳定版',
     badgeTone: 'amber',
-    footLeft: '秒级还原备份 · 写入操作审计',
+    footLeft: '秒级还原备份，写入操作留痕',
     lines: [
       { kind: 'warn', text: '↺ restore <- docker-compose.yml.20261204' },
       { kind: 'del', text: '- mem_limit: 1024m' },
@@ -120,7 +120,7 @@ const govGroups: readonly GovGroup[] = [
     id: 'disk',
     title: '磁盘与终端',
     chips: ['真实磁盘占用', 'Web SSH 终端'],
-    guardrail: '真实挂载去重 · 缺测不伪装 0%',
+    guardrail: '真实挂载去重，缺测不伪装 0%',
   },
   {
     id: 'proc',
@@ -131,14 +131,14 @@ const govGroups: readonly GovGroup[] = [
   {
     id: 'net',
     title: '站点与网络',
-    chips: ['多来源站点（Nginx / 1Panel）', 'UFW 防火墙', 'SSH 公钥管理'],
-    guardrail: '重载前自动 nginx -t · 聚合本机 Nginx 与 1Panel 站点',
+    chips: ['站点管理', 'UFW 防火墙', 'SSH 公钥管理'],
+    guardrail: '重载前自动 nginx -t，统一管理本机 Nginx 与 1Panel 站点',
   },
   {
     id: 'ext',
     title: '扩展与策略',
-    chips: ['宝塔 / 1Panel 面板按机桥接', 'AI 4 档主机权限'],
-    guardrail: '按机独立宝塔 / 1Panel 凭据 · AI 4 档权限边界',
+    chips: ['按主机绑定宝塔 / 1Panel', 'AI 4 档主机权限'],
+    guardrail: '按主机独立保存凭据，AI 4 档权限可控',
   },
 ]
 
@@ -149,8 +149,8 @@ const activeGovGroup = computed(
 
 /* ==================== BENTO 6: PLUGINS + LIVE LOOSELEAF PREVIEW ==================== */
 const demoPlugins = ref([
-  { id: 'web-ssh', name: 'Web SSH 网页终端', desc: '@xterm/xterm · Ed25519', enabled: true },
-  { id: 'domains', name: '多账号域名管理', desc: 'Cloudflare · 阿里云 · 腾讯云 · DNSPod', enabled: true },
+  { id: 'web-ssh', name: 'Web SSH 网页终端', desc: '完整浏览器终端 / 专属 SSH 密钥', enabled: true },
+  { id: 'domains', name: '多账号域名管理', desc: 'Cloudflare / 阿里云 / 腾讯云 / DNSPod', enabled: true },
   { id: 'bt-panel', name: '宝塔 / 1Panel 面板桥接', desc: '按主机独立凭据', enabled: true },
   { id: 'looseleaf', name: 'Looseleaf 纸墨主题', desc: '可选手绘风格外观', enabled: false },
 ])
@@ -243,11 +243,11 @@ onUnmounted(() => {
             <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z" />
             </svg>
-            <span>内置核心 · 多模型 AI 运维助手</span>
+            <span>内置核心 / 多模型 AI 运维助手</span>
           </div>
           <h3>支持你常用的模型，AI 排障过程看得见、控得住</h3>
           <p>
-            原生支持 <strong>Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、API 中转站与本地 Ollama</strong>；内置 34 个运维与官方 API 工具（磁盘/日志巡检、安全 SSH 白名单、Compose Diff 审批、多云 DNS、宝塔反代/SSL、1Panel 应用/网站/备份、拉起 Web SSH），执行命令实时投屏到悬浮终端，写操作经能力权限矩阵与审批卡精细管控。
+            自由接入 <strong>Claude、DeepSeek、OpenAI、Gemini、通义千问或本地 Ollama</strong>。内置 34 项运维工具，排障命令实时投屏到悬浮终端，任何修改操作先由你点头再执行。
           </p>
 
           <!-- 2-Row Opposite-Direction Infinite CSS Marquee -->
@@ -295,7 +295,7 @@ onUnmounted(() => {
           <div class="lp-bento-widget">
             <div class="lp-widget-head">
               <span>5 档思考强度（可点选体验）</span>
-              <span class="lp-thinking-badge">{{ currentThinking.label }} · {{ currentThinking.id }}</span>
+              <span class="lp-thinking-badge">当前：{{ currentThinking.label }}</span>
             </div>
             <div class="lp-thinking-track" role="group" aria-label="思考强度选择">
               <button
@@ -313,8 +313,8 @@ onUnmounted(() => {
             <div class="lp-widget-foot">
               <span>{{ currentThinking.desc }}</span>
               <div class="lp-sec-pills">
-                <span>34 个运维工具</span>
-                <span>PiP 终端直播</span>
+                <span>34 项运维工具</span>
+                <span>悬浮终端直播</span>
                 <span>按机 4 档权限</span>
               </div>
             </div>
@@ -327,7 +327,7 @@ onUnmounted(() => {
             <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M4 6h16M4 12h16M4 18h10" />
             </svg>
-            <span>高频日常 · 容器与终端</span>
+            <span>高频日常 / 容器与终端</span>
           </div>
           <h3>Compose 在线编辑带 Diff 回滚，内置 Web SSH</h3>
           <p>
@@ -379,7 +379,7 @@ onUnmounted(() => {
 
             <div class="lp-diff-foot">
               <span>{{ activeComposeStep.footLeft }}</span>
-              <span>@xterm/xterm Web SSH</span>
+              <span>浏览器原生终端</span>
             </div>
           </div>
         </div>
@@ -391,18 +391,18 @@ onUnmounted(() => {
               <circle cx="12" cy="12" r="9" />
               <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18" />
             </svg>
-            <span>域名资产 · 多云解析</span>
+            <span>域名资产 / 多云解析</span>
           </div>
           <h3>多账号多云 DNS 解析统一管理</h3>
           <p>
-            统一管理 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 多账号解析记录，自动识别 Cloudflare 小黄云 CDN 代理与源站 IP 暴露风险，支持一键切换代理、查看 SSL 到期并直跳对应主机站点（Nginx / 1Panel）。
+            统一管理 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 多账号解析记录，自动识别 Cloudflare 小黄云 CDN 代理与源站 IP 暴露风险，支持一键切换代理、查看 SSL 到期并直跳对应主机站点。
           </p>
 
           <div class="lp-dns-list">
             <div class="lp-dns-row">
               <div class="lp-dns-meta">
                 <strong>api.demo-ops.dev</strong>
-                <span>Cloudflare · SSL 剩余 78 天</span>
+                <span>Cloudflare / SSL 剩余 78 天</span>
               </div>
               <span class="lp-badge-amber">☁ 小黄云已代理</span>
             </div>
@@ -412,7 +412,7 @@ onUnmounted(() => {
                 <strong>origin.demo-ops.dev</strong>
                 <span class="lp-dns-status" :class="{ protected: originProxied }">
                   <i class="lp-dns-dot" aria-hidden="true" />
-                  {{ originProxied ? '已开启 CDN 代理 · 源站 IP 已隐藏' : '仅 DNS · 提示源站 IP 暴露' }}
+                  {{ originProxied ? '已开启 CDN 代理，源站 IP 已隐藏' : '仅 DNS，提示源站 IP 暴露' }}
                 </span>
               </div>
               <button
@@ -436,11 +436,11 @@ onUnmounted(() => {
             <span class="lp-chain-flow" aria-hidden="true">
               <i class="c1">›</i><i class="c2">›</i>
             </span>
-            <span class="lp-chain-node is-edge">Edge Gateway</span>
+            <span class="lp-chain-node is-edge">业务服务</span>
             <span class="lp-chain-flow" aria-hidden="true">
               <i class="c1">›</i><i class="c2">›</i>
             </span>
-            <span class="lp-chain-node">站点（Nginx / 1Panel）</span>
+            <span class="lp-chain-node">主机站点</span>
           </div>
         </div>
 
@@ -455,7 +455,7 @@ onUnmounted(() => {
           </div>
           <h3>单机日常运维，常用工具一屏全搞定</h3>
           <p>
-            点进任意服务器，4 组清晰的折叠导航把日常排障和维护归置妥当，从磁盘、进程到多来源站点（Nginx / 1Panel）、防火墙和宝塔 / 1Panel 面板按机桥接都能直接操作。
+            点进任意服务器，4 组清晰的折叠导航把日常排障和维护归置妥当，从磁盘、进程到站点管理、防火墙以及按主机绑定宝塔 / 1Panel 都能直接操作。
           </p>
 
           <div class="lp-gov-groups" role="tablist" aria-label="单机运维功能分组">
@@ -485,7 +485,7 @@ onUnmounted(() => {
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                 <path d="m9 12 2 2 4-4" />
               </svg>
-              <span>安全护栏 · {{ activeGovGroup.title }}</span>
+              <span>安全护栏 / {{ activeGovGroup.title }}</span>
             </span>
             <Transition name="lp-step-swap" mode="out-in">
               <span :key="activeGovGroup.id" class="lp-guardrail-text">
@@ -501,11 +501,11 @@ onUnmounted(() => {
             <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
             </svg>
-            <span>安全可控 · 最小权限</span>
+            <span>安全可控 / 最小权限</span>
           </div>
           <h3>安全可控，被管机免开端口</h3>
           <p>
-            被管机只需运行轻量的非 root 只读探针，定时向主控上报指标、无需开放额外入站端口；所有主动变更与 Web SSH 统一走主控 Ed25519 SSH 密钥连接，并写入操作记录。
+            被管机只需运行轻量的非 root 只读探针，定时向主控上报指标、无需开放额外入站端口；所有主动变更与 Web SSH 统一走主控专属 SSH 密钥连接，并写入操作记录。
           </p>
 
           <div ref="flowRef" class="lp-dual-paths" :class="{ 'is-paused': flowPaused }">
@@ -519,25 +519,25 @@ onUnmounted(() => {
                 class="lp-flow-svg"
                 viewBox="0 0 480 68"
                 role="img"
-                aria-label="状态采集通道：ohp-probe 非 root 只读 0 入站端口，每 15 秒出站上报至 ohp-api 19114 端口"
+                aria-label="状态采集通道：轻量探针非 root 只读且无需开放入站端口，每 15 秒出站上报至主控面板"
               >
                 <!-- Source Node -->
                 <rect x="2" y="7" width="174" height="54" rx="7" class="svg-node" />
                 <circle cx="15" cy="24" r="3.5" class="svg-dot-green" />
                 <text x="25" y="28" class="svg-title">ohp-probe</text>
-                <text x="14" y="47" class="svg-sub">非 root 只读 · 0 入站端口</text>
+                <text x="14" y="47" class="svg-sub">非 root 只读 / 0 入站端口</text>
 
                 <!-- Flow Track -->
                 <line x1="178" y1="34" x2="322" y2="34" class="svg-track-base" />
                 <line x1="178" y1="34" x2="322" y2="34" class="svg-pulse green" />
                 <polygon points="320,29.5 329,34 320,38.5" class="svg-arrow-green" />
                 <text x="252" y="21" text-anchor="middle" class="svg-label-green">每 15s 出站上报</text>
-                <text x="252" y="53" text-anchor="middle" class="svg-sub-dim">单向 HTTPS · Token</text>
+                <text x="252" y="53" text-anchor="middle" class="svg-sub-dim">单向 HTTPS / Token</text>
 
                 <!-- Target Node -->
                 <rect x="332" y="7" width="146" height="54" rx="7" class="svg-node" />
-                <text x="344" y="28" class="svg-title">ohp-api :19114</text>
-                <text x="344" y="47" class="svg-sub">主控只读指标入库</text>
+                <text x="344" y="28" class="svg-title">主控面板</text>
+                <text x="344" y="47" class="svg-sub">只读指标入库保存</text>
               </svg>
             </div>
 
@@ -545,26 +545,26 @@ onUnmounted(() => {
             <div class="lp-path-box write">
               <div class="lp-path-title">
                 <span>主动运维与 Web SSH</span>
-                <span class="lp-badge-blue">Ed25519 + 操作记录</span>
+                <span class="lp-badge-blue">专属 SSH 密钥 + 操作记录</span>
               </div>
               <svg
                 class="lp-flow-svg"
                 viewBox="0 0 480 68"
                 role="img"
-                aria-label="主动运维通道：ohp-api 经 Ed25519 二次审批与审计，通过受控 SSH 连接目标机 22 端口"
+                aria-label="主动运维通道：主控面板经专属 SSH 密钥、二次审批与操作留痕，通过受控 SSH 连接目标机"
               >
                 <!-- Source Node -->
                 <rect x="2" y="7" width="174" height="54" rx="7" class="svg-node" />
                 <circle cx="15" cy="24" r="3.5" class="svg-dot-blue" />
-                <text x="25" y="28" class="svg-title">ohp-api</text>
-                <text x="14" y="47" class="svg-sub">Ed25519 · 二次审批 · 审计</text>
+                <text x="25" y="28" class="svg-title">主控面板</text>
+                <text x="14" y="47" class="svg-sub">专属 SSH 密钥 / 审批留痕</text>
 
                 <!-- Flow Track -->
                 <line x1="178" y1="34" x2="322" y2="34" class="svg-track-base" />
                 <line x1="178" y1="34" x2="322" y2="34" class="svg-pulse blue" />
                 <polygon points="320,29.5 329,34 320,38.5" class="svg-arrow-blue" />
                 <text x="252" y="21" text-anchor="middle" class="svg-label-blue">受控 SSH</text>
-                <text x="252" y="53" text-anchor="middle" class="svg-sub-dim">命令审计 · 最小权限</text>
+                <text x="252" y="53" text-anchor="middle" class="svg-sub-dim">命令留痕 / 最小权限</text>
 
                 <!-- Target Node -->
                 <rect x="332" y="7" width="146" height="54" rx="7" class="svg-node" />
@@ -583,7 +583,7 @@ onUnmounted(() => {
                 <rect x="2" y="7" width="20" height="10" rx="5" />
                 <circle cx="16" cy="12" r="3" />
               </svg>
-              <span>内置插件 + Claude AI 原生核心</span>
+              <span>内置插件 + 多模型 AI 核心</span>
             </div>
             <span class="lp-plugin-counter">示例模块 {{ enabledPluginCount }}/4 已开启</span>
           </div>
@@ -862,8 +862,9 @@ button:focus-visible {
 }
 
 .lp-mchip.is-tool {
-  font-family: var(--vp-font-family-mono);
-  font-size: 0.7rem;
+  font-family: var(--vp-font-family-base);
+  font-size: 0.72rem;
+  font-weight: 500;
   color: var(--lp-muted);
 }
 

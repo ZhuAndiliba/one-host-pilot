@@ -6,7 +6,6 @@ import HeroShowcaseWindow from './landing/HeroShowcaseWindow.vue'
 import LiveMetricsStrip from './landing/LiveMetricsStrip.vue'
 import BentoCapabilities from './landing/BentoCapabilities.vue'
 import ThemeCompareSection from './landing/ThemeCompareSection.vue'
-import PhilosophySection from './landing/PhilosophySection.vue'
 import { useScrollReveal } from './landing/useReveal'
 import sitePkg from '../../../package.json'
 
@@ -45,17 +44,8 @@ const heroCommand =
 const installCommands: Record<InstallTab, { title: string; subtitle: string; code: string }> = {
   docker: {
     title: 'Docker Compose 部署（推荐）',
-    subtitle: '免克隆源码，直接拉取 GHCR 多架构镜像（amd64/arm64），默认安装到 /opt/one-host-pilot（Web :19113 / 探针 :19114），数据统一落在 ./data/，首次运行自动生成主控 SSH 密钥。',
-    code: `# 方式 A：一键引导脚本（自动建 ./data/{postgres,ssh,claude}、下载 Compose、生成 0600 随机 .env 并启动）
-curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash
-
-# 方式 B：手动 3 步启动（方便先检查配置再拉起）
-mkdir -p /opt/one-host-pilot && cd /opt/one-host-pilot
-mkdir -p data/postgres data/ssh data/claude && chmod 700 data/ssh && chown 1000:1000 data/claude
-curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/docker/docker-compose.ghcr.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/.env.docker.example -o .env && chmod 600 .env
-# 编辑 .env 填入强随机密钥与访问来源后执行：
-docker compose --env-file .env pull && docker compose --env-file .env up -d`,
+    subtitle: '一行脚本自动拉取镜像并启动（支持 x86 / ARM），数据统一保存在 /opt/one-host-pilot/data，3 分钟即可打开面板。',
+    code: 'curl -fsSL https://raw.githubusercontent.com/ZhuAndiliba/one-host-pilot/main/deploy/bootstrap.sh | bash',
   },
   source: {
     title: '源码直接运行',
@@ -112,7 +102,7 @@ const scenarios: ScenarioItem[] = [
   {
     id: 'onboard',
     tab: '① 一键接入新 VPS 与 Web SSH',
-    badge: '新机上线 · 约 1 分钟',
+    badge: '新机上线 / 约 1 分钟',
     title: '复制公钥 + 一行探针脚本，马上打开浏览器终端',
     desc: '新买一台 VPS 后不用在本地反复改 SSH config，在主控面板添加主机即可实时监控并随时用 Web SSH 连上去维护。',
     steps: [
@@ -120,7 +110,7 @@ const scenarios: ScenarioItem[] = [
       '在「服务器总览」点击添加主机，填入 IP、端口与用户名并测通 SSH 连接',
       '在 VPS 上运行面板生成的一行探针安装命令（或一键远程安装），十几秒后点开 Web SSH',
     ],
-    codeTitle: '新机接入示例 · hk-edge-01',
+    codeTitle: '新机接入示例 / hk-edge-01',
     code: `# 1. 在面板生成并复制的探针安装命令（被管机免开入站端口）
 $ curl -fsSL "http://203.0.113.10:19114/install/probe.sh" | sudo bash -s -- \\
     --server "http://203.0.113.10:19114" \\
@@ -136,19 +126,19 @@ root@hk-edge-01:~# uptime && docker ps -q | wc -l
   {
     id: 'ai-disk',
     tab: '② 让 AI 查磁盘爆满并审批清理',
-    badge: 'AI 排障 · 审批可控',
+    badge: 'AI 排障 / 审批可控',
     title: '一句话让 AI 定位大文件与悬空镜像，核对后再清理',
     desc: '主机磁盘告警时直接问右侧 AI 助手。AI 会调用只读工具排查原因并实时直播命令过程，真正清理前弹出审批卡片由你确认。',
     steps: [
       '输入提问：「sg-app-01 的 /data 快满了，帮我找出最大的目录和可清理的 Docker 悬空镜像」',
-      'AI 自动调用 inspect_host_disk_usage 巡检挂载点、大文件 Top 15 与悬空镜像，命令输出实时投屏到右下角 PiP 终端',
+      'AI 自动巡检挂载点、大文件 Top 15 与悬空镜像，命令输出实时投屏到右下角悬浮终端',
       '核对 AI 给出的清理清单后点击「批准执行」，释放空间并自动写入操作记录',
     ],
-    codeTitle: 'AI 排障会话 · sg-app-01 (confirm_write)',
+    codeTitle: 'AI 排障会话 / sg-app-01（审批写入）',
     code: `你：帮我查 sg-app-01 上 /data 占用 88% 的原因，列出可安全清理项。
 
-[tool] inspect_host_disk_usage(hostId="sg-app-01", paths=["/data"])  0.54s
-  目录汇总: 18.4G /data/docker/overlay2 · 6.2G /data/logs/app-2026-09.log
+[巡检] 磁盘与 Docker 空间分析 (sg-app-01 /data)  0.54s
+  目录汇总: 18.4G /data/docker/overlay2 | 6.2G /data/logs/app-2026-09.log
   悬空镜像: 11 个可回收镜像，共 7.8 GB（journalctl 日志 1.4 GB）
 
 [等待审批] docker image prune -f && truncate -s 0 /data/logs/app-2026-09.log
@@ -157,7 +147,7 @@ root@hk-edge-01:~# uptime && docker ps -q | wc -l
   {
     id: 'compose',
     tab: '③ 改 Docker Compose 预览 Diff 自动校验',
-    badge: '容器运维 · 带回滚',
+    badge: '容器运维 / 带回滚',
     title: '在线改 Compose 先看 Diff、自动备份并校验语法',
     desc: '调整内存限制、环境变量或镜像版本时不用翻终端敲 vim，面板自带 Diff 预览、自动备份和 docker compose config 校验。',
     steps: [
@@ -165,7 +155,7 @@ root@hk-edge-01:~# uptime && docker ps -q | wc -l
       '修改配置后先对比逐行 Diff，保存前自动备份旧版本并执行语法校验',
       '确认无误后应用更新；如果新配置启动失败，直接从备份记录一键回滚',
     ],
-    codeTitle: 'docker-compose.yml · Diff 预览与校验',
+    codeTitle: 'docker-compose.yml / Diff 预览与校验',
     code: `--- /srv/billing/docker-compose.yml (backup .20261204-2055)
 +++ /srv/billing/docker-compose.yml (pending)
 @@ -12,4 +12,5 @@
@@ -176,28 +166,28 @@ root@hk-edge-01:~# uptime && docker ps -q | wc -l
 +    mem_limit: 1024m
 +    restart: unless-stopped
 
-✓ docker compose config 校验通过 · 已自动备份原文件`,
+✓ docker compose config 校验通过，已自动备份原文件`,
   },
   {
     id: 'dns',
     tab: '④ 改多云 DNS 并直跳主机站点',
-    badge: '多云 DNS · 站点联动',
-    title: '多云解析与小黄云一眼看清，直跳主机站点（Nginx / 1Panel）',
-    desc: '把 Cloudflare、阿里云、腾讯云与 DNSPod 的多账号域名收在一起管理，切完解析或小黄云代理后，直接点进目标主机站点（Nginx / 1Panel）完成配置与重载。',
+    badge: '多云 DNS / 站点联动',
+    title: '多云解析与小黄云一眼看清，直跳主机站点',
+    desc: '把 Cloudflare、阿里云、腾讯云与 DNSPod 的多账号域名收在一起管理，切完解析或小黄云代理后，直接点进对应的 Nginx / 1Panel 站点完成配置与重载。',
     steps: [
       '在「域名资产」绑定多个 Cloudflare / 阿里云 / 腾讯云 / DNSPod 账号，统一查看全部解析记录与 SSL 证书到期时间',
       '界面自动标出 Cloudflare CDN 代理状态与源站 IP 暴露提醒，支持在线改记录或一键切换小黄云',
-      '点击域名关联的主机站点，直接跳到该主机的站点（Nginx / 1Panel）页面；本机 Nginx 改完自动跑 nginx -t 再重载',
+      '点击域名关联的主机站点，直接跳到该主机的站点管理页面；本机 Nginx 改完自动跑 nginx -t 再重载',
     ],
-    codeTitle: '域名资产 → 主机站点（Nginx / 1Panel）联动',
-    code: `[Cloudflare · 账号 A]
+    codeTitle: '域名资产 → 主机站点联动',
+    code: `[Cloudflare / 账号 A]
   api.demo-ops.dev    A     203.0.113.10   ☁ 小黄云已代理   TLS 剩余 78 天
   img.demo-ops.dev    A     203.0.113.10   ⚠ 仅 DNS（暴露源站 IP）→ [开启代理]
 
-[阿里云 / 腾讯云 / DNSPod · 账号 B]
+[阿里云 / 腾讯云 / DNSPod / 账号 B]
   app.cloud-site.cn   CNAME edge.demo.dev  TTL 600          TLS 剩余 54 天
 
-→ 点击 api.demo-ops.dev 跳转至 hk-edge-01 / 站点（Nginx / 1Panel）：
+→ 点击 api.demo-ops.dev 跳转至 hk-edge-01 / 主机站点：
   $ nginx -t && systemctl reload nginx   ✓ 校验通过并已平滑重载`,
   },
 ]
@@ -206,53 +196,30 @@ const currentScenario = computed(
   () => scenarios.find((item) => item.id === activeScenario.value) ?? scenarios[0],
 )
 
-const compactContainers = [
-  {
-    name: 'ohp-web',
-    port: ':19113 → 80',
-    desc: '静态前端与 /api 反代（支持 Web SSH 与 SSE 流）',
-  },
-  {
-    name: 'ohp-api',
-    port: ':18090 / :19114',
-    desc: 'Go 后端控制面，:19114 仅处理探针上报与安装脚本',
-  },
-  {
-    name: 'ohp-postgres',
-    port: '仅内网',
-    desc: 'PostgreSQL 18，存主机状态、加密凭据与操作记录',
-  },
-  {
-    name: 'ohp-claude',
-    port: '仅内网',
-    desc: '独立 AI CLI 运行环境，不暴露宿主机端口与 SSH 密钥',
-  },
-]
-
 const guideCards = [
   {
     step: '01',
     href: '/guide/quick-start.html',
     title: '快速安装与首次登录',
-    desc: '完整 .env 示例、CORS 配置与首次启动检查',
+    desc: '一行脚本 3 分钟部署并完成初始化引导',
   },
   {
     step: '02',
     href: '/guide/onboarding-hosts.html',
-    title: '接入宿主机与远端节点',
-    desc: '复制主控 SSH 公钥、接入本机与远端探针安装',
+    title: '接入第一台服务器',
+    desc: '添加主机、复制公钥与一键远程安装探针',
   },
   {
     step: '03',
     href: '/guide/claude-ai.html',
-    title: '配置多模型 AI 助手',
-    desc: '接入 Claude / DeepSeek / OpenAI / Ollama、主机权限与 MCP',
+    title: '按需配置 AI 与插件',
+    desc: '3 步接入多模型 AI、多云商 DNS 与宝塔 / 1Panel',
   },
   {
     step: '04',
-    href: '/guide/security-and-troubleshooting.html',
-    title: '反代、备份与排错手册',
-    desc: 'HTTPS 反向代理、PostgreSQL 备份恢复与常见报错处理',
+    href: '/guide/faq.html',
+    title: '常见问题与运维排错',
+    desc: 'HTTPS 反代、备份迁移及高频报错一步速查',
   },
 ]
 
@@ -340,7 +307,7 @@ onUnmounted(() => {
           data-reveal-delay="0"
         >
           <span class="lp-status-indicator" />
-          <span>支持 Claude / DeepSeek / OpenAI / Ollama · AGPL-3.0 开源自托管</span>
+          <span>支持 Claude、DeepSeek、OpenAI 与 Ollama / AGPL-3.0 开源自托管</span>
           <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M5 12h14m-6-6 6 6-6 6" />
           </svg>
@@ -352,7 +319,7 @@ onUnmounted(() => {
         </h1>
 
         <p class="lp-hero-sub" data-reveal="hero" data-reveal-delay="120">
-          轻量、自托管的多机运维面板。在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、Nginx / 防火墙与宝塔 / 1Panel 管理、Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析，以及可审批的多模型 AI 排障。
+          轻量开源的自托管运维面板。一个网页管好所有 VPS：实时监控、浏览器 Web SSH、Docker Compose 可视化编辑与多云 DNS，并内置每步可审批的多模型 AI 排障助手。
         </p>
 
         <div class="lp-hero-actions" data-reveal="hero" data-reveal-delay="170">
@@ -456,7 +423,7 @@ onUnmounted(() => {
 
           <span class="lp-meta-sep" aria-hidden="true">/</span>
 
-          <span class="lp-meta-pill lp-meta-static">Docker · amd64 &amp; arm64</span>
+          <span class="lp-meta-pill lp-meta-static">Docker (amd64 / arm64)</span>
         </div>
 
         <!-- Interactive Geist Dark Console Showcase -->
@@ -472,13 +439,7 @@ onUnmounted(() => {
     <!-- ==================== CORE CAPABILITIES (BENTO) ==================== -->
     <BentoCapabilities />
 
-    <!-- ==================== DUAL APPEARANCE COMPARISON ==================== -->
-    <ThemeCompareSection :alt="true" />
-
-    <!-- ==================== DESIGN PRINCIPLES ==================== -->
-    <PhilosophySection :alt="false" />
-
-    <!-- ==================== REAL WORKFLOWS + COMPACT DEPLOYMENT OVERVIEW ==================== -->
+    <!-- ==================== REAL WORKFLOWS ==================== -->
     <section class="lp-section lp-section-alt">
       <div class="lp-container">
         <div class="lp-sec-header" data-reveal="up" data-reveal-delay="0">
@@ -529,23 +490,6 @@ onUnmounted(() => {
             <pre class="lp-scenario-code"><code>{{ currentScenario.code }}</code></pre>
           </div>
         </div>
-
-        <!-- Compact 4-container overview -->
-        <div class="lp-mini-arch" data-reveal="up" data-reveal-delay="140">
-          <div class="lp-mini-arch-head">
-            <span>精简部署结构</span>
-            <span>4 个 Docker 容器各司其职，数据库与 AI 容器均不对外暴露端口</span>
-          </div>
-          <div class="lp-mini-arch-grid">
-            <div v-for="c in compactContainers" :key="c.name" class="lp-mini-node">
-              <div class="lp-mini-node-top">
-                <strong>{{ c.name }}</strong>
-                <span class="lp-badge-slate">{{ c.port }}</span>
-              </div>
-              <p>{{ c.desc }}</p>
-            </div>
-          </div>
-        </div>
       </div>
     </section>
 
@@ -592,7 +536,7 @@ onUnmounted(() => {
           <div class="lp-deploy-sub">{{ installCommands[activeInstall].subtitle }}</div>
           <pre class="lp-deploy-code"><code>{{ installCommands[activeInstall].code }}</code></pre>
           <div class="lp-deploy-note">
-            <strong>提醒：</strong>通过公网 IP 或自定义域名访问面板时，请将该地址加入 <code>.env</code> 的 <code>OHP_CORS_ORIGINS</code>（例如 <code>http://你的IP:19113,https://ops.example.com</code>），然后重新执行 <code>docker compose --env-file .env up -d</code>。
+            <strong>提醒：</strong>公网 IP 或域名访问前，按<a class="lp-deploy-link" :href="withBase('/guide/faq.html#q1-cors')">文档</a>补充 <code>.env</code> 中的访问白名单即可。
           </div>
         </div>
 
@@ -614,6 +558,9 @@ onUnmounted(() => {
       </div>
     </section>
 
+    <!-- ==================== DUAL APPEARANCE COMPARISON ==================== -->
+    <ThemeCompareSection :alt="true" />
+
     <!-- ==================== FINAL CTA BANNER ==================== -->
     <section class="lp-section lp-cta-sec">
       <div class="lp-container">
@@ -624,8 +571,8 @@ onUnmounted(() => {
           <span class="lp-crosshair br" aria-hidden="true" />
           <h2>现在就可以在自己的服务器上跑起来</h2>
           <p>
-            所有监控状态、加密凭据与操作记录全部留在你自己的 PostgreSQL 中，无外部遥测。<br />
-            基于 GNU AGPL-3.0 开源，个人与团队可自由部署；如需闭源商业集成可联系获取商业授权。
+            开源免费，数据与密钥加密留在你自己的服务器，零外部遥测。<br />
+            基于 GNU AGPL-3.0 开源协议，个人与团队均可自由部署。
           </p>
           <div class="lp-hero-actions">
             <a class="lp-btn lp-btn-primary" :href="withBase('/guide/quick-start.html')">
@@ -1010,7 +957,7 @@ a.lp-meta-pill:hover {
   color: var(--lp-text);
 }
 
-/* ==================== REAL WORKFLOWS + COMPACT ARCHITECTURE ==================== */
+/* ==================== REAL WORKFLOWS ==================== */
 .lp-flow-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -1184,67 +1131,6 @@ a.lp-meta-pill:hover {
   }
 }
 
-.lp-mini-arch {
-  margin-top: 20px;
-  border: 1px solid var(--lp-border);
-  border-radius: 12px;
-  background: var(--lp-surface);
-  overflow: hidden;
-}
-
-.lp-mini-arch-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--lp-border);
-  background: var(--lp-bg-alt);
-  font-size: 0.79rem;
-  color: var(--lp-muted);
-}
-
-.lp-mini-arch-head span:first-child {
-  font-family: var(--vp-font-family-mono);
-  font-weight: 600;
-  color: var(--lp-text);
-}
-
-.lp-mini-arch-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1px;
-  background: var(--lp-border);
-}
-
-.lp-mini-node {
-  padding: 14px 16px;
-  background: var(--lp-surface);
-}
-
-.lp-mini-node-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
-.lp-mini-node-top strong {
-  font-family: var(--vp-font-family-mono);
-  font-size: 0.84rem;
-  font-weight: 650;
-  color: var(--lp-text);
-}
-
-.lp-mini-node p {
-  margin: 0;
-  font-size: 0.77rem;
-  line-height: 1.58;
-  color: var(--lp-muted);
-}
-
 /* ==================== DEPLOYMENT TERMINAL ==================== */
 .lp-deploy-card {
   max-width: 980px;
@@ -1335,6 +1221,18 @@ a.lp-meta-pill:hover {
   color: #f4f4f5;
 }
 
+.lp-deploy-link {
+  color: #52a8ff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  margin: 0 2px;
+  transition: color 0.14s ease;
+}
+
+.lp-deploy-link:hover {
+  color: #7cc0ff;
+}
+
 .lp-guide-grid {
   margin-top: 28px;
   display: grid;
@@ -1383,7 +1281,7 @@ a.lp-meta-pill:hover {
 
 /* ==================== FINAL CTA (SWISS ARCHITECTURAL FRAME) ==================== */
 .lp-cta-sec {
-  padding-top: 16px;
+  padding-top: 72px;
   padding-bottom: 92px;
 }
 
@@ -1473,10 +1371,6 @@ a.lp-meta-pill:hover {
     grid-template-columns: 1fr;
   }
 
-  .lp-mini-arch-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .lp-guide-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1496,7 +1390,7 @@ a.lp-meta-pill:hover {
   }
 
   .lp-cta-sec {
-    padding-top: 12px;
+    padding-top: 56px;
     padding-bottom: 68px;
   }
 
@@ -1515,10 +1409,6 @@ a.lp-meta-pill:hover {
 
   .lp-scenario-box {
     padding: 18px;
-  }
-
-  .lp-mini-arch-grid {
-    grid-template-columns: 1fr;
   }
 
   .lp-guide-grid {

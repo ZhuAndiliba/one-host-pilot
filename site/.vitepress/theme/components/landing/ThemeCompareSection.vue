@@ -32,8 +32,8 @@ interface CompareHost {
 const compareHosts: CompareHost[] = [
   {
     id: 'hk-edge-01',
-    meta: '203.0.113.10 · Ubuntu 24.04 · aarch64',
-    tier: 'full_access',
+    meta: '203.0.113.10 / Ubuntu 24.04 / aarch64',
+    tier: '全授权',
     tierKind: 'full',
     meters: [
       { label: 'CPU', value: 18 },
@@ -46,8 +46,8 @@ const compareHosts: CompareHost[] = [
   },
   {
     id: 'sg-app-01',
-    meta: '198.51.100.24 · Debian 12 · x86_64',
-    tier: 'confirm_write',
+    meta: '198.51.100.24 / Debian 12 / x86_64',
+    tier: '审批写入',
     tierKind: 'confirm',
     warnCard: true,
     meters: [
@@ -157,7 +157,7 @@ function isPresetActive(pos: number): boolean {
         <h2>精密极简与纸墨手绘，一键切换外观</h2>
         <p>
           默认采用高对比 <strong>Vercel Geist</strong> 精密界面，也可在插件中心随时开启内置的
-          <strong>Looseleaf 纸墨手绘</strong>主题；日间与夜间模式均完整适配，拖动中轴实时对比同一控制台切片。
+          <strong>Looseleaf 纸墨手绘</strong>主题；日间与夜间模式均完整适配，拖动滑块，实时对比同一界面。
         </p>
       </div>
 
@@ -220,7 +220,7 @@ function isPresetActive(pos: number): boolean {
               <div class="tc-topbar-meta">
                 <span class="tc-sync-pill">
                   <i class="tc-live-dot" />
-                  <span>2/2 在线 · 15s 同步</span>
+                  <span>2/2 在线 / 15s 同步</span>
                 </span>
                 <span class="tc-ai-pill">AI 助手</span>
               </div>
@@ -269,8 +269,8 @@ function isPresetActive(pos: number): boolean {
             </div>
 
             <div class="tc-dash-foot">
-              <span class="tc-corner-tag">Vercel Geist · 精密极简</span>
-              <span class="tc-foot-note">1px 发丝网格 · 日间 / 柔炭灰夜间</span>
+              <span class="tc-corner-tag">Vercel Geist / 精密极简</span>
+              <span class="tc-foot-note">1px 发丝网格 / 日间与柔炭灰夜间</span>
             </div>
           </div>
 
@@ -297,7 +297,7 @@ function isPresetActive(pos: number): boolean {
               <div class="tc-topbar-meta">
                 <span class="tc-sync-pill">
                   <i class="tc-live-dot" />
-                  <span>2/2 在线 · 15s 同步</span>
+                  <span>2/2 在线 / 15s 同步</span>
                 </span>
                 <span class="tc-ai-pill">AI 助手</span>
               </div>
@@ -346,8 +346,8 @@ function isPresetActive(pos: number): boolean {
             </div>
 
             <div class="tc-dash-foot">
-              <span class="tc-foot-note">活页点阵纸 · 手绘钢笔墨线与偏移影</span>
-              <span class="tc-corner-tag tc-ll-highlight">Looseleaf · 纸墨手绘</span>
+              <span class="tc-foot-note">活页点阵纸 / 手绘钢笔墨线与偏移影</span>
+              <span class="tc-corner-tag tc-ll-highlight">Looseleaf / 纸墨手绘</span>
             </div>
           </div>
 
@@ -384,7 +384,7 @@ function isPresetActive(pos: number): boolean {
         </div>
 
         <p class="tc-caption">
-          在「插件与设置 → 插件中心」随时热开关 <code>looseleaf-theme</code>；停用后即刻恢复默认 Vercel Geist 外观，不影响历史数据与主机服务。
+          在「插件中心」一键切换纸墨外观，随时可切回默认风格。
         </p>
       </div>
     </div>
@@ -855,7 +855,7 @@ function isPresetActive(pos: number): boolean {
 }
 
 .tc-tier {
-  font-family: var(--vp-font-family-mono);
+  font-family: var(--vp-font-family-base);
   font-size: 0.68rem;
   font-weight: 600;
   padding: 2px 8px;

@@ -110,7 +110,7 @@ function startOverviewLoop(): void {
 const approvalState = ref<ApprovalState>('pending')
 const claudePhase = ref<ClaudePhase>('ready')
 const claudeElapsedMs = ref(420)
-const claudePipTitle = ref('sg-app-01 · ssh_readonly_inspect')
+const claudePipTitle = ref('sg-app-01 / 只读巡检')
 const pipLines = ref<TermLine[]>([])
 let claudePlaybackInterrupted = false
 
@@ -217,7 +217,7 @@ const CLAUDE_INSPECT_SCRIPT: { delay: number; elapsed: number; line: TermLine }[
     elapsed: 420,
     line: {
       id: 'i-12',
-      segments: [{ text: '✓ 排查完成 · 耗时 420ms · 已写入操作记录', cls: 't-green' }],
+      segments: [{ text: '✓ 排查完成，耗时 420ms，已写入操作记录', cls: 't-green' }],
     },
   },
 ]
@@ -237,7 +237,7 @@ const APPROVAL_RESTART_LINES: TermLine[] = [
   },
   {
     id: 'a-3',
-    segments: [{ text: '✓ Up 2s (healthy) · 已写入操作记录', cls: 't-green' }],
+    segments: [{ text: '✓ Up 2s (healthy)，已写入操作记录', cls: 't-green' }],
   },
 ]
 
@@ -245,7 +245,7 @@ const REJECT_AUDIT_LINES: TermLine[] = [
   { id: 'r-0', segments: [], blank: true },
   {
     id: 'r-1',
-    segments: [{ text: '[audit] 写操作已拒绝 · 容器保持现状', cls: 't-amber' }],
+    segments: [{ text: '[audit] 写操作已拒绝，容器保持现状', cls: 't-amber' }],
   },
 ]
 
@@ -284,13 +284,13 @@ function setClaudeCompletedState(): void {
   claudeElapsedMs.value = 420
   const baseLines = CLAUDE_INSPECT_SCRIPT.map((item) => item.line)
   if (approvalState.value === 'approved') {
-    claudePipTitle.value = 'sg-app-01 · docker restart'
+    claudePipTitle.value = 'sg-app-01 / docker restart'
     pipLines.value = [...baseLines, ...APPROVAL_RESTART_LINES]
   } else if (approvalState.value === 'rejected') {
-    claudePipTitle.value = 'sg-app-01 · ssh_readonly_inspect'
+    claudePipTitle.value = 'sg-app-01 / 只读巡检'
     pipLines.value = [...baseLines, ...REJECT_AUDIT_LINES]
   } else {
-    claudePipTitle.value = 'sg-app-01 · ssh_readonly_inspect'
+    claudePipTitle.value = 'sg-app-01 / 只读巡检'
     pipLines.value = baseLines
   }
   scrollPreToBottom(pipPreRef.value)
@@ -299,7 +299,7 @@ function setClaudeCompletedState(): void {
 function startClaudePlayback(): void {
   clearClaudeTimers()
   approvalState.value = 'pending'
-  claudePipTitle.value = 'sg-app-01 · ssh_readonly_inspect'
+  claudePipTitle.value = 'sg-app-01 / 只读巡检'
 
   if (typeof window === 'undefined' || reducedMotion.value) {
     setClaudeCompletedState()
@@ -351,7 +351,7 @@ function handleApproveRestart(): void {
   if (approvalState.value !== 'pending') return
   clearClaudeTimers()
   approvalState.value = 'approved'
-  claudePipTitle.value = 'sg-app-01 · docker restart'
+  claudePipTitle.value = 'sg-app-01 / docker restart'
 
   // Ensure base diagnostic output is present before appending restart execution
   const baseLines = CLAUDE_INSPECT_SCRIPT.map((item) => item.line)
@@ -387,9 +387,9 @@ function handleRejectRestart(): void {
 
 const claudeTraceLabel = computed(() => {
   if (claudePhase.value === 'inspecting') {
-    return `sg-app-01 · ${claudeElapsedMs.value}ms · 实时输出中`
+    return `sg-app-01 / ${claudeElapsedMs.value}ms / 实时输出中`
   }
-  return `sg-app-01 · ${(claudeElapsedMs.value / 1000).toFixed(2)}s · 实时输出`
+  return `sg-app-01 / ${(claudeElapsedMs.value / 1000).toFixed(2)}s / 实时输出`
 })
 
 // ==================== TAB 3: WEB SSH LIVE TYPING & RTT ====================
@@ -599,7 +599,7 @@ const topoPathSummary = computed(() => {
     return 'api.demo-ops.dev → Edge Gateway → edge-nginx (hk-edge-01)'
   }
   if (activeTopoPath.value === 'app') {
-    return 'app.cloud-site.cn → 宝塔 + Docker 混布 → gateway-worker.service (sg-app-01)'
+    return 'app.cloud-site.cn → 宝塔 / 1Panel + Docker 混布 → gateway-worker.service (sg-app-01)'
   }
   return '悬停或点击任意节点，高亮上下游转发与主机落点链路'
 })
@@ -862,7 +862,7 @@ onUnmounted(() => {
                 </div>
                 <div class="lp-kpi">
                   <span class="lp-kpi-label">托管域名</span>
-                  <span class="lp-kpi-val text-green">6<small> CF · 阿里云</small></span>
+                  <span class="lp-kpi-val text-green">6<small> CF / 阿里云</small></span>
                 </div>
               </div>
 
@@ -874,9 +874,9 @@ onUnmounted(() => {
                       <span class="lp-status-dot green" />
                       <strong>hk-edge-01</strong>
                     </div>
-                    <span class="lp-hc-tier tier-full">full_access</span>
+                    <span class="lp-hc-tier tier-full">全授权</span>
                   </div>
-                  <div class="lp-hc-meta">203.0.113.10 · Ubuntu 24.04 · aarch64</div>
+                  <div class="lp-hc-meta">203.0.113.10 / Ubuntu 24.04 / aarch64</div>
                   <div class="lp-meters">
                     <div class="lp-meter">
                       <span>CPU</span>
@@ -910,9 +910,9 @@ onUnmounted(() => {
                       <span class="lp-status-dot green" />
                       <strong>sg-app-01</strong>
                     </div>
-                    <span class="lp-hc-tier tier-confirm">confirm_write</span>
+                    <span class="lp-hc-tier tier-confirm">审批写入</span>
                   </div>
-                  <div class="lp-hc-meta">198.51.100.24 · Debian 12 · x86_64</div>
+                  <div class="lp-hc-meta">198.51.100.24 / Debian 12 / x86_64</div>
                   <div class="lp-meters">
                     <div class="lp-meter">
                       <span>CPU</span>
@@ -950,9 +950,9 @@ onUnmounted(() => {
                       <span class="lp-status-dot green" />
                       <strong>tokyo-db-01</strong>
                     </div>
-                    <span class="lp-hc-tier tier-ro">read_only</span>
+                    <span class="lp-hc-tier tier-ro">只读排查</span>
                   </div>
-                  <div class="lp-hc-meta">192.0.2.88 · Ubuntu 24.04 · PostgreSQL &amp; Redis</div>
+                  <div class="lp-hc-meta">192.0.2.88 / Ubuntu 24.04 / PostgreSQL &amp; Redis</div>
                   <div class="lp-meters">
                     <div class="lp-meter">
                       <span>CPU</span>
@@ -971,7 +971,7 @@ onUnmounted(() => {
                     </div>
                   </div>
                   <div class="lp-hc-foot">
-                    <span class="lp-chip-ok">PG 16 · Redis</span>
+                    <span class="lp-chip-ok">PG 16 / Redis</span>
                     <span class="lp-chip-muted">UFW 已启用</span>
                     <button type="button" class="lp-chip-act" @click="selectTab('ssh')">
                       Web SSH
@@ -993,7 +993,7 @@ onUnmounted(() => {
                 </div>
                 <div class="lp-claude-head-right">
                   <span class="lp-ctx-pill">8.1k ctx</span>
-                  <span class="lp-effort-pill">深度思考 · high</span>
+                  <span class="lp-effort-pill">深度思考</span>
                   <button
                     type="button"
                     class="lp-replay-btn"
@@ -1034,20 +1034,20 @@ onUnmounted(() => {
                   :class="{ running: claudePhase === 'inspecting' }"
                 >
                   <span class="lp-trace-dot" :class="{ pulse: claudePhase === 'inspecting' }" />
-                  <code>ssh_readonly_inspect</code>
+                  <code>只读巡检</code>
                   <span class="lp-trace-meta">{{ claudeTraceLabel }}</span>
                 </div>
 
                 <!-- Conclusion + Approval Card -->
                 <template v-if="claudePhase === 'ready'">
                   <p class="lp-stage-in">
-                    已定位到 <code>billing-worker</code> 在 4 分钟前因 <strong>OOMKilled (Exit 137)</strong> 退出；当前内存余量 6.2 GB 充足，可安全重启。由于 <code>sg-app-01</code> 策略为 <code>confirm_write</code>，执行前需你确认：
+                    已定位到 <code>billing-worker</code> 在 4 分钟前因 <strong>OOMKilled (Exit 137)</strong> 退出；当前内存余量 6.2 GB 充足，可安全重启。由于 <code>sg-app-01</code> 权限为 <code>审批写入</code>，执行前需你确认：
                   </p>
 
                   <!-- Interactive Approval Card -->
                   <div class="lp-approval-card lp-stage-in" :class="approvalState">
                     <div class="lp-approval-head">
-                      <span>写操作审批 · sg-app-01</span>
+                      <span>写操作审批 / sg-app-01</span>
                       <code>docker restart billing-worker</code>
                     </div>
                     <div v-if="approvalState === 'pending'" class="lp-approval-actions">
@@ -1086,7 +1086,7 @@ onUnmounted(() => {
             <!-- Live Floating PiP Terminal -->
             <div class="lp-pip-terminal">
               <div class="lp-pip-bar">
-                <span class="lp-live-pill"><i /> LIVE PiP</span>
+                <span class="lp-live-pill"><i /> 实时终端</span>
                 <span class="lp-pip-meta">
                   <span>{{ claudePipTitle }}</span>
                   <span class="lp-pip-ms">{{ claudeElapsedMs }}ms</span>
@@ -1094,7 +1094,7 @@ onUnmounted(() => {
               </div>
               <pre ref="pipPreRef" class="lp-term-code lp-pip-pre"><template
                 v-if="pipLines.length === 0"
-              ><span class="t-dim">[pip] 等待只读探测会话建立…</span></template><template
+              ><span class="t-dim">[终端] 等待只读巡检会话建立…</span></template><template
                 v-for="line in pipLines"
                 :key="line.id"
               ><span v-if="line.blank" class="lp-term-blank">{{ '\n' }}</span><span
@@ -1112,9 +1112,9 @@ onUnmounted(() => {
           <div v-else-if="activePreview === 'ssh'" key="ssh" class="lp-mock-ssh">
             <div class="lp-ssh-topbar">
               <div class="lp-ssh-tags">
-                <span class="lp-badge-green">● 已连接 · root@hk-edge-01:22</span>
-                <span class="lp-badge-slate">Ed25519 密钥登录</span>
-                <span class="lp-badge-slate">@xterm/xterm</span>
+                <span class="lp-badge-green">● 已连接 root@hk-edge-01:22</span>
+                <span class="lp-badge-slate">专属 SSH 密钥</span>
+                <span class="lp-badge-slate">浏览器终端</span>
               </div>
               <div class="lp-ssh-right">
                 <button
@@ -1125,7 +1125,7 @@ onUnmounted(() => {
                 >
                   重演
                 </button>
-                <span class="lp-ssh-rtt">RTT {{ sshRtt }}ms</span>
+                <span class="lp-ssh-rtt">延迟 {{ sshRtt }}ms</span>
               </div>
             </div>
             <pre ref="sshPreRef" class="lp-term-code lp-term-lg lp-ssh-pre"><template
@@ -1173,7 +1173,7 @@ onUnmounted(() => {
                     <strong>api.demo-ops.dev</strong>
                     <span class="lp-badge-amber">Cloudflare 小黄云</span>
                   </div>
-                  <div class="lp-topo-sub">已开启 CDN 代理 · 源站 IP 未暴露 · SSL 剩余 78 天</div>
+                  <div class="lp-topo-sub">已开启 CDN 代理 / 源站 IP 未暴露 / SSL 剩余 78 天</div>
                 </div>
                 <div
                   class="lp-topo-box"
@@ -1193,7 +1193,7 @@ onUnmounted(() => {
                     <strong>app.cloud-site.cn</strong>
                     <span class="lp-badge-blue">阿里云 DNS</span>
                   </div>
-                  <div class="lp-topo-sub">多账号加密托管 · 在线编辑 A/CNAME/TXT · 一键切代理</div>
+                  <div class="lp-topo-sub">多账号加密托管 / 在线编辑 A、CNAME、TXT / 一键切代理</div>
                 </div>
               </div>
 
@@ -1323,10 +1323,10 @@ onUnmounted(() => {
                   @keydown.space.prevent="togglePinnedPath('app')"
                 >
                   <div class="lp-topo-row">
-                    <strong>宝塔 + Docker 混布</strong>
+                    <strong>宝塔 / 1Panel + Docker 混布</strong>
                     <span class="lp-badge-slate">按机桥接</span>
                   </div>
-                  <div class="lp-topo-sub">同机上的宝塔站点与 Docker 容器同屏查看与跳转</div>
+                  <div class="lp-topo-sub">同机上的宝塔 / 1Panel 站点与 Docker 容器同屏查看与跳转</div>
                 </div>
               </div>
 
@@ -1416,9 +1416,9 @@ onUnmounted(() => {
                 </svg>
               </div>
 
-              <!-- Column 3: Target Hosts & Nginx -->
+              <!-- Column 3: Target Hosts & Sites -->
               <div class="lp-topo-col">
-                <div class="lp-topo-label">目标主机与 Nginx</div>
+                <div class="lp-topo-label">目标主机与站点</div>
                 <div
                   class="lp-topo-box"
                   :class="topoBoxClass('api')"
@@ -1438,7 +1438,7 @@ onUnmounted(() => {
                     <span class="lp-badge-slate">hk-edge-01</span>
                   </div>
                   <div class="lp-topo-sub">
-                    从域名直跳主机 Nginx 站点，改完自动 <code>nginx -t</code> 重载
+                    从域名直跳主机 Nginx / 1Panel 站点，本机 Nginx 改完自动 <code>nginx -t</code> 重载
                   </div>
                 </div>
                 <div
@@ -1459,7 +1459,7 @@ onUnmounted(() => {
                     <strong>gateway-worker.service</strong>
                     <span class="lp-badge-slate">sg-app-01</span>
                   </div>
-                  <div class="lp-topo-sub">systemd 单元 · 日志查看与重启直达单机详情</div>
+                  <div class="lp-topo-sub">systemd 单元 / 日志查看与重启直达单机详情</div>
                 </div>
               </div>
             </div>
@@ -1469,9 +1469,9 @@ onUnmounted(() => {
 
       <!-- Window Bottom Strip -->
       <div class="lp-window-foot">
-        <span>点击上方页签或异常胶囊可直接交互预览</span>
+        <span>点击上方页签或告警按钮即可预览交互</span>
         <a class="lp-foot-cta" :href="withBase('/demo/')" target="_self">
-          打开完整可交互静态 Demo 面板 →
+          进入完整在线 Demo →
         </a>
       </div>
     </div>
@@ -1881,11 +1881,13 @@ onUnmounted(() => {
 }
 
 .lp-hc-tier {
-  font-family: var(--vp-font-family-mono);
+  font-family: var(--vp-font-family-base);
   font-size: 0.65rem;
+  font-weight: 550;
   padding: 2px 6px;
   border-radius: 4px;
   border: 1px solid transparent;
+  white-space: nowrap;
 }
 
 .tier-full {
