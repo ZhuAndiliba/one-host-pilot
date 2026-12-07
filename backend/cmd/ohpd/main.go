@@ -182,7 +182,9 @@ func runServe(args []string) error {
 		if probeServer != nil {
 			_ = probeServer.Shutdown(shutdownCtx)
 		}
-		return httpServer.Shutdown(shutdownCtx)
+		shutdownErr := httpServer.Shutdown(shutdownCtx)
+		srv.WaitCertificateCatchups()
+		return shutdownErr
 	}
 }
 

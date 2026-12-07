@@ -3577,7 +3577,7 @@ const ONE_PANEL_DEMO_DOMAINS: Record<number, OnePanelDomain[]> = {
 }
 
 // Demo edits survive a refresh within the same tab; a new tab/visit starts from the seed data.
-const DEMO_STATE_KEY = 'ohp-demo-state-v1'
+const DEMO_STATE_KEY = 'ohp-demo-state-v2'
 
 function loadDemoState(): DemoState {
   const initial = createInitialDemoState()

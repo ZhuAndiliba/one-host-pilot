@@ -138,6 +138,13 @@ type Provider interface {
 	DeleteRecord(ctx context.Context, zoneID, domain, recordID string) error
 }
 
+// ZoneLocator is an optional fast-path interface implemented by DNS providers
+// that can enumerate authoritative zones without expensive per-zone DNSSEC or
+// registrar enrichment (used by ACME DNS-01 issuance).
+type ZoneLocator interface {
+	ListZonesBasic(ctx context.Context) ([]ZoneInfo, error)
+}
+
 var allowedRecordTypes = map[string]struct{}{
 	"A":     {},
 	"AAAA":  {},

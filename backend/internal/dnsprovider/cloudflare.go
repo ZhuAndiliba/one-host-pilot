@@ -212,6 +212,45 @@ type cfRegistrarDomain struct {
 	AutoRenew *bool  `json:"auto_renew"`
 }
 
+// ListZonesBasic enumerates Cloudflare zones without per-zone DNSSEC or
+// Registrar enrichment, avoiding 2*N extra API calls during ACME DNS-01 issuance.
+func (c *CloudflareClient) ListZonesBasic(ctx context.Context) ([]ZoneInfo, error) {
+	zones := make([]ZoneInfo, 0)
+	const perPage = 50
+	const maxPages = 50
+	for page := 1; page <= maxPages; page++ {
+		path := fmt.Sprintf("/zones?per_page=%d&page=%d", perPage, page)
+		env, err := c.doJSON(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		var pageZones []cfZone
+		if len(env.Result) > 0 {
+			if err := json.Unmarshal(env.Result, &pageZones); err != nil {
+				return nil, fmt.Errorf("parse cloudflare zones page %d: %w", page, err)
+			}
+		}
+		for _, z := range pageZones {
+			domain := strings.ToLower(strings.TrimSpace(z.Name))
+			if domain == "" {
+				continue
+			}
+			zones = append(zones, ZoneInfo{
+				Provider:  ProviderCloudflare,
+				ZoneID:    strings.TrimSpace(z.ID),
+				Domain:    domain,
+				Registrar: "Cloudflare DNS",
+				Status:    normalizeCFZoneStatus(z.Status),
+				AccountID: strings.TrimSpace(z.Account.ID),
+			})
+		}
+		if env.ResultInfo == nil || env.ResultInfo.TotalPages <= page || len(pageZones) == 0 {
+			break
+		}
+	}
+	return zones, nil
+}
+
 // ListZones fetches all Cloudflare zones across pages, enriching each with
 // best-effort DNSSEC status and Cloudflare Registrar registration/expiry details.
 func (c *CloudflareClient) ListZones(ctx context.Context) (ListZonesResult, error) {

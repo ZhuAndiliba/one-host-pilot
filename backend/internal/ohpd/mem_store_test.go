@@ -1939,26 +1939,13 @@ func (m *MemStore) ReplaceCertificateDNSAccountRefs(_ context.Context, certifica
 	if certID == "" {
 		return fmt.Errorf("certificate id is required")
 	}
-	// Remove previous refs for this certificate across all accounts.
-	for accID, list := range m.dnsCertRefs {
-		kept := list[:0]
-		for _, item := range list {
-			if item.CertificateID != certID {
-				kept = append(kept, item)
-			}
-		}
-		if len(kept) == 0 {
-			delete(m.dnsCertRefs, accID)
-		} else {
-			m.dnsCertRefs[accID] = kept
-		}
-	}
-	// Insert deduplicated refs.
+	// Pre-validate all referenced DNS accounts BEFORE mutating state (atomic rollback parity with PGStore).
 	type key struct {
 		accID string
 		usage string
 	}
 	seen := make(map[key]struct{}, len(refs))
+	cleanBindings := make([]key, 0, len(refs))
 	for _, b := range refs {
 		accID := strings.TrimSpace(b.AccountID)
 		if accID == "" {
@@ -1976,10 +1963,28 @@ func (m *MemStore) ReplaceCertificateDNSAccountRefs(_ context.Context, certifica
 			continue
 		}
 		seen[k] = struct{}{}
-		m.dnsCertRefs[accID] = append(m.dnsCertRefs[accID], protocol.DNSAccountCertificateRef{
+		cleanBindings = append(cleanBindings, k)
+	}
+	// Remove previous refs for this certificate across all accounts.
+	for accID, list := range m.dnsCertRefs {
+		kept := list[:0]
+		for _, item := range list {
+			if item.CertificateID != certID {
+				kept = append(kept, item)
+			}
+		}
+		if len(kept) == 0 {
+			delete(m.dnsCertRefs, accID)
+		} else {
+			m.dnsCertRefs[accID] = kept
+		}
+	}
+	cleanName := strings.TrimSpace(certificateName)
+	for _, k := range cleanBindings {
+		m.dnsCertRefs[k.accID] = append(m.dnsCertRefs[k.accID], protocol.DNSAccountCertificateRef{
 			CertificateID:   certID,
-			CertificateName: strings.TrimSpace(certificateName),
-			Usage:           usage,
+			CertificateName: cleanName,
+			Usage:           k.usage,
 		})
 	}
 	return nil
@@ -2034,6 +2039,7 @@ func (m *MemStore) UpsertACMEAccount(_ context.Context, rec ACMEAccountRecord, n
 		for _, other := range m.acmeAccounts {
 			if other.ID != rec.ID && other.IsDefault {
 				other.IsDefault = false
+				other.UpdatedAt = ts
 			}
 		}
 	}
@@ -2045,6 +2051,9 @@ func (m *MemStore) UpsertACMEAccount(_ context.Context, rec ACMEAccountRecord, n
 		createdAt = rec.CreatedAt.UTC()
 	}
 	cp := rec
+	if exists {
+		cp.CAProvider = existing.CAProvider
+	}
 	cp.CreatedAt = createdAt
 	cp.UpdatedAt = ts
 	if strings.TrimSpace(cp.Status) == "" {
@@ -2511,12 +2520,34 @@ func (m *MemStore) CreateCertificateRun(_ context.Context, run CertificateRunRec
 func (m *MemStore) UpdateCertificateRun(_ context.Context, run CertificateRunRecord) (*CertificateRunRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	list := m.certRuns[run.CertificateID]
-	for i := range list {
-		if list[i].ID == run.ID {
-			cp := cloneCertificateRun(&run)
-			list[i] = cp
-			return cloneCertificateRun(cp), nil
+	applyMutable := func(dst *CertificateRunRecord) *CertificateRunRecord {
+		dst.Status = strings.TrimSpace(run.Status)
+		dst.Summary = strings.TrimSpace(run.Summary)
+		dst.Output = run.Output
+		dst.ErrorMessage = strings.TrimSpace(run.ErrorMessage)
+		dst.CertFingerprint = strings.TrimSpace(run.CertFingerprint)
+		if run.FinishedAt != nil {
+			ft := run.FinishedAt.UTC()
+			dst.FinishedAt = &ft
+		} else {
+			dst.FinishedAt = nil
+		}
+		return cloneCertificateRun(dst)
+	}
+	if certID := strings.TrimSpace(run.CertificateID); certID != "" {
+		list := m.certRuns[certID]
+		for i := range list {
+			if list[i].ID == run.ID {
+				return applyMutable(list[i]), nil
+			}
+		}
+		return nil, ErrNotFound
+	}
+	for _, list := range m.certRuns {
+		for i := range list {
+			if list[i].ID == run.ID {
+				return applyMutable(list[i]), nil
+			}
 		}
 	}
 	return nil, ErrNotFound

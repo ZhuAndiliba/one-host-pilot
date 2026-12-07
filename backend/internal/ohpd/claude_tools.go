@@ -187,11 +187,11 @@ var (
 	}
 )
 
-// claudeToolCatalog returns all 33 core tools across 6 capability domains, plus
-// ssh_debug_exec (34 total) when includeDebug is true.
+// claudeToolCatalog returns all 34 core tools across 6 capability domains, plus
+// ssh_debug_exec (35 total) when includeDebug is true.
 func claudeToolCatalog(includeDebug bool) []ClaudeToolSpec {
 	tools := []ClaudeToolSpec{
-		// Domain 1: host_read (14 tools, default auto)
+		// Domain 1: host_read (15 tools, default auto)
 		{
 			Name:          "list_hosts",
 			Domain:        "host_read",

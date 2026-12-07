@@ -10,7 +10,7 @@
 
 **轻量、自托管的 Linux 多机运维面板——一台主控管好你所有的 VPS 与服务器。**
 
-在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、多来源站点（本机 Nginx + 1Panel OpenResty）、systemd / UFW 与宝塔 / 1Panel 面板管理、多账号 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 解析，以及支持审批确认的多模型 AI 运维助手。
+在一个界面里完成多机监控、浏览器 Web SSH、Docker Compose 在线编辑与回滚、多来源站点（本机 Nginx + 1Panel OpenResty）、systemd / UFW 与宝塔 / 1Panel 面板管理、多账号 Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod 解析、多 CA 自动证书签发与多目标安全下发，以及支持审批确认的多模型 AI 运维助手。
 
 - **官方文档与官网**：[https://zhuandiliba.github.io/one-host-pilot/](https://zhuandiliba.github.io/one-host-pilot/)
 - **在线互动 Demo（免部署体验）**：[https://zhuandiliba.github.io/one-host-pilot/demo/](https://zhuandiliba.github.io/one-host-pilot/demo/)
@@ -29,14 +29,14 @@
   按 Compose 项目归组展示容器，支持在线修改 `docker-compose.yml`：保存前可查看逐行 Diff，系统自动备份原文件并运行 `docker compose config` 语法校验，配置异常可一键回滚。
 - **单机日常治理工具箱**
   覆盖进程与端口归属、`systemd` 服务启停与日志查看、多来源站点管理（本机 Nginx + 1Panel OpenResty，Nginx 重载前自动执行 `nginx -t` 校验）、UFW 防火墙规则、SSH 公钥基线，以及按主机独立配置的宝塔 / 1Panel 面板桥接。
-- **多账号 DNS 管理（Cloudflare / 阿里云 / 腾讯云 DNS / DNSPod）**
-  同时绑定多个 Cloudflare、阿里云、腾讯云（API 3.0）与旧版 DNSPod（Token）账号，在线增删改 A/AAAA/CNAME/TXT/MX 解析记录；自动识别 Cloudflare 小黄云 CDN 代理状态并提示源站 IP 暴露风险，支持一键切换代理、检查 SSL 证书到期时间，并从域名直接跳转到对应主机的站点（Nginx / 1Panel）。
+- **多账号 DNS 与自动 TLS 证书（`domains` + `certificates`）**
+  同时绑定多个 Cloudflare、阿里云、腾讯云（API 3.0）与旧版 DNSPod（Token）共享 DNS 账号，在线增删改解析记录、识别 Cloudflare 小黄云与源站 IP 暴露风险；内置「自动证书」插件支持多 CA（Let's Encrypt / Staging / ZeroSSL / Google Trust Services / 自定义 HTTPS）ACME DNS-01 自动签发与续期、CNAME 验证委派，并按声明式目标安全下发至受管主机文件（原子替换+回滚）、1Panel 网站与宝塔经典/Docker 站点，与只读 TLS 观测并排对照漂移。
 - **多模型 AI 运维助手（原生内置核心）**
   - **多模型原生兼容**：同时支持 **Anthropic Claude、OpenAI、DeepSeek、Gemini、Qwen、各类 API 中转站与本地 Ollama**，既可运行独立的官方 `@anthropic-ai/claude-code` 容器（支持 `--resume` 续聊、`/compact` 压缩上下文及内置协议桥），也可直接走轻量 API 直连模式。
-  - **34 个内置运维与官方 API 工具（6 大能力域）**：涵盖主机与服务巡检（14）、服务与配置运维（3，含 Compose/systemd Diff 审批与自动回滚）、域名与 DNS（5，支持 Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析增删改查与探活）、宝塔面板联动（3，官方 API 建站/反代/SSL 配置，支持 `copyFromSite` 服务端零泄露复用证书、私钥永不进入 LLM 上下文）、1Panel 面板联动（7，复用 1Panel v1/v2 官方 API 写锁与绑定校验，覆盖应用/网站/计划任务/防火墙/数据库备份，插件未启用时自动从 MCP `tools/list` 隐藏不占 Token）以及 SSH 命令通道（2）。
+  - **35 个内置运维与官方 API 工具（6 大能力域）**：涵盖主机与服务巡检（15，含只读脱敏 `list_certificates`）、服务与配置运维（3，含 Compose/systemd Diff 审批与自动回滚）、域名与 DNS（5，支持 Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析增删改查与探活）、宝塔面板联动（3，官方 API 建站/反代/SSL 配置，支持 `copyFromSite` 服务端零泄露复用证书、私钥永不进入 LLM 上下文）、1Panel 面板联动（7，复用 1Panel v1/v2 官方 API 写锁与绑定校验，覆盖应用/网站/计划任务/防火墙/数据库备份，插件未启用时自动从 MCP `tools/list` 隐藏不占 Token）以及 SSH 命令通道（2）。
   - **可视化权限矩阵与动态 SSH 白名单**：在 **「插件与设置 → 系统设置 → Claude AI 与权限」** 可按主机设置 4 档权限（`disabled` / `read_only` / `confirm_write` / `full_access`），按能力域或单工具配置 3 态策略（`自动` / `审批` / `禁用`，禁用项自动从 MCP `tools/list` 隐藏，审批项在 `full_access` 下亦强制弹窗确认），并支持动态编辑 SSH 命令/目录白名单、自定义黑名单与实时规则测试器；AI 执行命令实时投屏到右下角悬浮终端（PiP），抽屉顶栏提供「权限速览胶囊」一键直达策略页。
-- **11 个可开关内置插件 + 双外观主题**
-  除不可停用的原生内置核心 **Claude AI** 外，提供 **11 个可开关内置插件**（`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`one-panel`、`domains`、`looseleaf-theme`），可在「插件与设置 → 插件中心」随时热开关；停用不用的模块仅隐藏入口，**不会删除历史数据，也不会影响服务器上的任何服务**。外观默认采用 **Vercel Geist** 风格（日间 + 柔炭灰夜间 `#111113`/`#18181b`），可按需开启 **Looseleaf** 纸墨手绘主题。
+- **12 个可开关内置插件 + 双外观主题**
+  除不可停用的原生内置核心 **Claude AI** 外，提供 **12 个可开关内置插件**（`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`、`bt-panel`、`one-panel`、`domains`、`certificates`、`looseleaf-theme`），可在「插件与设置 → 插件中心」随时热开关；停用不用的模块仅隐藏入口，**不会删除历史数据，也不会影响服务器上的任何服务**。外观默认采用 **Vercel Geist** 风格（日间 + 柔炭灰夜间 `#111113`/`#18181b`），可按需开启 **Looseleaf** 纸墨手绘主题。
 - **被管机免开端口，安全边界清晰**
   被管机只需运行非 root 的只读探针 `ohp-probe`，不开放任何入站监听端口，每 15 秒主动向主控 `:19114` 上报状态；所有主动变更统一经由主控 Ed25519 SSH 通道执行，并写入操作记录。
 

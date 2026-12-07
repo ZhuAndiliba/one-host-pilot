@@ -4536,6 +4536,9 @@ func (s *PGStore) ReplaceCertificateDNSAccountRefs(ctx context.Context, certific
 			INSERT INTO dns_account_certificate_refs (account_id, certificate_id, certificate_name, usage, created_at)
 			VALUES ($1, $2, $3, $4, $5)
 		`, accID, certID, cleanName, usage, ts); err != nil {
+			if isPGForeignKeyViolation(err) {
+				return fmt.Errorf("dns provider account %s: %w", accID, ErrNotFound)
+			}
 			return fmt.Errorf("insert dns account cert ref (%s, %s, %s): %w", accID, certID, usage, err)
 		}
 	}
@@ -4971,6 +4974,9 @@ func (s *PGStore) UpsertManagedCertificate(ctx context.Context, rec ManagedCerti
 		ts,
 	)
 	if err != nil {
+		if isPGForeignKeyViolation(err) {
+			return nil, fmt.Errorf("acme account %s: %w", rec.ACMEAccountID, ErrNotFound)
+		}
 		return nil, fmt.Errorf("upsert managed certificate %s: %w", certID, err)
 	}
 
@@ -5001,6 +5007,9 @@ func (s *PGStore) UpsertManagedCertificate(ctx context.Context, rec ManagedCerti
 			INSERT INTO dns_account_certificate_refs (account_id, certificate_id, certificate_name, usage, created_at)
 			VALUES ($1, $2, $3, $4, $5)
 		`, accID, certID, certName, usage, ts); err != nil {
+			if isPGForeignKeyViolation(err) {
+				return nil, fmt.Errorf("dns provider account %s: %w", accID, ErrNotFound)
+			}
 			return nil, fmt.Errorf("insert dns account cert ref (%s, %s, %s): %w", accID, certID, usage, err)
 		}
 	}
@@ -5111,6 +5120,9 @@ func (s *PGStore) CreateCertificateRun(ctx context.Context, run CertificateRunRe
 		run.FinishedAt,
 	)
 	if err != nil {
+		if isPGForeignKeyViolation(err) {
+			return nil, fmt.Errorf("managed certificate %s: %w", run.CertificateID, ErrNotFound)
+		}
 		return nil, fmt.Errorf("create certificate run %s: %w", run.ID, err)
 	}
 	cp := run
@@ -5118,7 +5130,8 @@ func (s *PGStore) CreateCertificateRun(ctx context.Context, run CertificateRunRe
 }
 
 func (s *PGStore) UpdateCertificateRun(ctx context.Context, run CertificateRunRecord) (*CertificateRunRecord, error) {
-	tag, err := s.pool.Exec(ctx, `
+	var out CertificateRunRecord
+	err := s.pool.QueryRow(ctx, `
 		UPDATE certificate_runs
 		SET status           = $2,
 		    summary          = $3,
@@ -5127,6 +5140,10 @@ func (s *PGStore) UpdateCertificateRun(ctx context.Context, run CertificateRunRe
 		    cert_fingerprint = $6,
 		    finished_at      = $7
 		WHERE id = $1
+		RETURNING id, certificate_id, target_id, target_name,
+		          action, trigger_source, actor, status,
+		          summary, output, error_message, cert_fingerprint,
+		          started_at, finished_at
 	`,
 		strings.TrimSpace(run.ID),
 		strings.TrimSpace(run.Status),
@@ -5135,15 +5152,19 @@ func (s *PGStore) UpdateCertificateRun(ctx context.Context, run CertificateRunRe
 		strings.TrimSpace(run.ErrorMessage),
 		strings.TrimSpace(run.CertFingerprint),
 		run.FinishedAt,
+	).Scan(
+		&out.ID, &out.CertificateID, &out.TargetID, &out.TargetName,
+		&out.Action, &out.TriggerSource, &out.Actor, &out.Status,
+		&out.Summary, &out.Output, &out.ErrorMessage, &out.CertFingerprint,
+		&out.StartedAt, &out.FinishedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
 		return nil, fmt.Errorf("update certificate run %s: %w", run.ID, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return nil, ErrNotFound
-	}
-	cp := run
-	return &cp, nil
+	return &out, nil
 }
 
 func (s *PGStore) ListCertificateRuns(ctx context.Context, certificateID string, limit int) ([]CertificateRunRecord, error) {
@@ -5341,6 +5362,7 @@ func (s *PGStore) UpsertCertificateDeployTarget(ctx context.Context, rec Certifi
 			host_id     = EXCLUDED.host_id,
 			config_json = EXCLUDED.config_json,
 			updated_at  = EXCLUDED.updated_at
+		WHERE certificate_deploy_targets.managed_certificate_id = EXCLUDED.managed_certificate_id
 	`,
 		targetID,
 		certID,
@@ -5356,6 +5378,9 @@ func (s *PGStore) UpsertCertificateDeployTarget(ctx context.Context, rec Certifi
 		ts,
 	)
 	if err != nil {
+		if isPGForeignKeyViolation(err) {
+			return nil, fmt.Errorf("managed certificate %s: %w", certID, ErrNotFound)
+		}
 		return nil, fmt.Errorf("upsert certificate deploy target %s: %w", targetID, err)
 	}
 	return s.GetCertificateDeployTarget(ctx, certID, targetID)

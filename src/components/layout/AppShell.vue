@@ -181,13 +181,24 @@ watch(activeNavKey, (nextKey) => {
 })
 
 watch(
-  () => pluginStore.isEnabled('certificates'),
-  (enabled) => {
-    if (enabled && !certStore.isLoadingCertificates.value) {
+  () => pluginStore.hasHydrated.value && pluginStore.isEnabled('certificates'),
+  (readyAndEnabled) => {
+    if (readyAndEnabled && !certStore.isLoadingCertificates.value) {
       void certStore.refreshCertificates()
     }
   },
   { immediate: true },
+)
+
+watch(
+  () =>
+    pluginStore.hasHydrated.value &&
+    (pluginStore.isEnabled('domains') || pluginStore.isEnabled('certificates')),
+  (dnsPoolEnabled) => {
+    if (dnsPoolEnabled) {
+      void opsStore.refreshDnsAccounts({ force: true })
+    }
+  },
 )
 
 watch(
@@ -196,6 +207,7 @@ watch(
     if (
       syncedAt &&
       syncedAt !== prevSyncedAt &&
+      pluginStore.hasHydrated.value &&
       pluginStore.isEnabled('certificates') &&
       !certStore.isLoadingCertificates.value
     ) {

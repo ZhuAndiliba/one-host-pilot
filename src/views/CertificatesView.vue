@@ -508,7 +508,17 @@ function consumeCrossPageRouteIntent() {
 
 async function handleQuickIssue(cert: ManagedCertificateDTO) {
   if (certStore.isIssuingCert(cert.id)) return
-  if (cert.hasCertificate && cert.status === 'issued' && cert.daysLeft !== null && cert.daysLeft > cert.renewBeforeDays) {
+  const sanSet = new Set(cert.certSans.map((s) => s.toLowerCase()))
+  const domainsCovered =
+    cert.hasCertificate &&
+    cert.certSans.length > 0 &&
+    cert.domains.every((d) => sanSet.has(d.toLowerCase()))
+  if (
+    domainsCovered &&
+    cert.status === 'issued' &&
+    cert.daysLeft !== null &&
+    cert.daysLeft > cert.renewBeforeDays
+  ) {
     certStore.requestForceReissueCertificate(cert)
     return
   }

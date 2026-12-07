@@ -26,7 +26,8 @@
 | **单机详情** | `/hosts/:hostId?tab=<tab>&focus=<id>` | 主机基础信息、探针鲜度与凭据状态、4 个常驻栏目（项目/进程/审计/主机设置）以及按已启用插件动态挂载的专题页签（监控/systemd/Docker/网络/多来源「站点」/SSH/Web SSH/宝塔面板/1Panel） | 内核 + 已启用插件 |
 | **服务总览** | `/services` | 按 `项目 → 服务 → 部署实例 → 服务器` 呈现业务视角状态、跨机异构部署拓扑、实例状态与入口检查对照及未归并同名进程清单 | 内核业务拓扑层 |
 | **域名资产** | `/domains` | 分区管理「注册域台账（续费/到期）」与「主机名入口观测（DNS/TLS/HTTP）」，支持 Cloudflare / 阿里云 DNS / 腾讯云 DNS API 3.0 / DNSPod Token 四云商多账号同步、记录增删改与向服务/主机站点双向跳转 | `domains` 插件 |
-| **插件与设置** | `/plugins`（`?tab=plugins\|settings\|audit`） | 三个标签页：**插件中心**（管理 11 个可开关内置插件及社区插件）、**系统设置**（4 组布局：`常规与外观` / `安全与凭据` / `Claude AI 与权限` / `版本与系统`）、**操作记录**（全局只追加审计日志检索，覆盖 6 种结果状态） | 内核 |
+| **自动证书** | `/certificates` | 多 CA ACME（Let's Encrypt / Staging / ZeroSSL / GTS / 自定义 HTTPS）DNS-01 签发与续期、CNAME 验证委派、跨插件共享 DNS 账号池、受管主机文件/1Panel/宝塔多目标自动下发与只读 TLS 观测漂移对照 | `certificates` 插件 |
+| **插件与设置** | `/plugins`（`?tab=plugins\|settings\|audit`） | 三个标签页：**插件中心**（管理 12 个可开关内置插件及社区插件）、**系统设置**（4 组布局：`常规与外观` / `安全与凭据` / `Claude AI 与权限` / `版本与系统`）、**操作记录**（全局只追加审计日志检索，覆盖 6 种结果状态） | 内核 |
 | **初始化引导** | `/onboarding`（完成后支持 `?revisit=1` 重访） | 4 步全屏首次初始化向导（基础与安全 / 接入主机 / 扩展能力 / 就绪总览）；新部署未完成前由路由守卫自动引导进入，存量已有主机部署升级时自动标记完成 | 内核 |
 | **复制主控 SSH 公钥** | `/plugins` 页面顶栏（及「系统设置 → 安全与凭据」/「添加主机」/「主机设置」） | 一键复制主控专用 Ed25519 SSH 公钥授权命令，方便快速授权被管机 | 内核 |
 | **Claude AI 运维助手** | 全局右侧抽屉（不独占主路由） | 绑定当前上下文（全局/主机/服务/域名）发起排查或受控变更，支持历史会话恢复、Diff 审批卡片与画中画实时终端 | 原生内置核心（`claude`） |
@@ -134,7 +135,7 @@ OH Pilot 将外观拆分为**内置默认主题（Vercel Geist）**与**可选�
    - **分阶段审计结果状态（PR #4）**：在既有 `success`（成功）/ `failed`（失败）/ `blocked`（拦截）之外，新增 `confirmed`（已确认：操作已确认待向上游提交）、`accepted`（已受理：外部面板/异步任务已接收请求但尚未最终确认完成）与 `unconfirmed`（结果未确认：请求已发出但网络/超时导致结果未知，提示核实而非盲目重试），客观区分「指令已受理」与「状态已生效」。
 4. **默认 Geist 主题基线、首次初始化引导与原生 Claude AI 核心**：作为底层常驻能力始终可用。
 
-### 4.2 11 个可开关内置插件 + 1 个原生内置核心（Claude AI）
+### 4.2 12 个可开关内置插件 + 1 个原生内置核心（Claude AI）
 
 所有插件状态持久化于 PostgreSQL `plugin_configs` 表（静态 Demo 模式下存 `localStorage('sc_plugins_v1')`），前端通过 `src/plugins/registry.ts` 自动发现：
 
@@ -146,12 +147,13 @@ OH Pilot 将外观拆分为**内置默认主题（Vercel Geist）**与**可选�
 | `network` | 网络与防火墙 | `edge` | 是 | 启用 | 公网暴露端口提示 + 单机「网络与防火墙」页签 + UFW 规则受控管理 |
 | `nginx` | Nginx 站点 | `edge` | 是 | 启用 | 5xx / 证书临期提示 + 单机多来源「站点」页签中的本机 Nginx 来源（PR #5） + 域名/服务双向关联 |
 | `domains` | 域名资产 | `edge` | 是 | 启用 | 一级导航 `/domains` + Cloudflare / 阿里云 DNS / 腾讯云 DNS API 3.0 / DNSPod Token 四云商多账号同步与记录管理 |
+| `certificates` | 自动证书 | `security` | 是 | 启用 | 一级导航 `/certificates` + 共享 DNS 账号池、多 CA ACME DNS-01 自动签发续期、受管主机文件 / 1Panel / 宝塔多目标下发与观测漂移对照（`RegisterPlugin` 自注册） |
 | `ssh` | SSH 与公钥 | `security` | 是 | 启用 | 单机「SSH 与公钥」页签 + 授权公钥查看与管理 |
 | `web-ssh` | SSH 网页终端 | `security` | 是 | 启用 | 单机「SSH 终端」页签（xterm.js + WebSocket 中继，`RegisterPlugin` 自注册） |
 | `bt-panel` | 宝塔面板 | `integration` | 是 | **关闭** | 单机「宝塔面板」页签 + 主机设置卡片 + `RuntimeProvider`（`RegisterPlugin` 自注册） |
 | `one-panel` | 1Panel | `integration` | 是 | **关闭** | 按主机接入 1Panel v1/v2 官方 API（PR #6）：应用、防火墙、计划任务与数据库备份；OpenResty 站点纳入单机「站点」页签，写操作受主机写锁、绑定修订校验与双阶段审计约束（`RegisterPlugin` 自注册） |
 | `looseleaf-theme` | 纸墨手绘主题 | `appearance` | 是 | **关闭** | 可选纸墨手绘外观层，在「系统设置 → 常规与外观」切换，停用回退默认 Geist |
-| `claude` | Claude 排查助手 | `assistant` | **否**（原生内置核心） | 启用 | 全局右侧抽屉 + 34 个内置与官方 API 工具（6 大能力域） + AI 权限与白名单中心 + MCP 端点 |
+| `claude` | Claude 排查助手 | `assistant` | **否**（原生内置核心） | 启用 | 全局右侧抽屉 + 35 个内置与官方 API 工具（6 大能力域） + AI 权限与白名单中心 + MCP 端点 |
 
 ### 4.3 停用插件时的降级行为
 
@@ -238,13 +240,13 @@ Claude AI 作为不可关闭的原生内置核心运行于控制面侧，由管�
 | **`claude-code`（默认）** | `ohp-api` → 内部请求 `ohp-claude` 容器（`:18095`，内存上限 `768m`）运行 Claude Code CLI → 通过短时 `X-OHP-Run-Token` 回连 `POST /api/v1/mcp` | 具备完整多步推理、工具编排与 CLI 会话持久化（`cli_session_id`）。选择 `openai` 格式时，容器内 `deploy/claude-runner/openai-bridge.mjs` 启动本地协议桥接，将 Anthropic Messages 请求透明转换为 OpenAI Chat Completions，兼容 OpenAI、DeepSeek、Ollama 及各类 OpenAI 兼容网关。 |
 | **`direct-api`** | `ohp-api` 直接与上游模型 API 完成多轮工具调用循环 | 不依赖 `ohp-claude` 容器即可运行，部署更轻量，同样支持 Anthropic 与 OpenAI 兼容接口。 |
 
-### 6.2 34 个内置与官方 API 工具清单（6 大能力域）
+### 6.2 35 个内置与官方 API 工具清单（6 大能力域）
 
-工具定义于 `backend/internal/ohpd/claude_tools.go` 与 `claude_onepanel_tools.go`，共覆盖 6 大能力域 34 个工具（含限时暴露的 `ssh_debug_exec`）：
+工具定义于 `backend/internal/ohpd/claude_tools.go` 与 `claude_onepanel_tools.go`，共覆盖 6 大能力域 35 个工具（含限时暴露的 `ssh_debug_exec`）：
 
 | 能力域 | 数量 | 工具名 | 默认策略与执行方式 |
 | :--- | :---: | :--- | :--- |
-| **主机与服务巡检**（`host_read`） | 14 | `list_hosts`、`get_host_detail`、`list_services`、`list_domains`、`read_docker_logs`、`inspect_docker`、`read_compose_file`、`read_systemd_unit`、`read_journalctl`、`list_host_processes`、`get_live_network`、`nginx_test`、`open_web_ssh`、`inspect_host_disk_usage` | 全部默认 `auto`；API 快照或只读 SSH 采集，`read_only` 及以上主机策略可用 |
+| **主机与服务巡检**（`host_read`） | 15 | `list_hosts`、`get_host_detail`、`list_services`、`list_domains`、`list_certificates`、`read_docker_logs`、`inspect_docker`、`read_compose_file`、`read_systemd_unit`、`read_journalctl`、`list_host_processes`、`get_live_network`、`nginx_test`、`open_web_ssh`、`inspect_host_disk_usage` | 全部默认 `auto`；API 快照或只读 SSH 采集，`read_only` 及以上主机策略可用 |
 | **服务与配置运维**（`host_ops`） | 3 | `run_host_action`、`write_compose_file`、`write_systemd_unit` | 全部默认 `confirm`；受主机策略与 `global_write_kill_switch` 约束，写配置前自动校验语法与备份，失败自动回滚 |
 | **域名与 DNS**（`dns`） | 5 | 只读（2）：`list_dns_records`、`probe_endpoint`；写入（3）：`create_dns_record`、`update_dns_record`、`delete_dns_record` | 只读默认 `auto`，写入默认 `confirm`；直接经控制面官方云商 API 操作 Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析并同步快照 |
 | **宝塔面板联动**（`bt_panel`） | 3 | 只读（1）：`bt_list_sites`；写入（2）：`bt_create_reverse_proxy_site`、`bt_set_site_ssl` | 只读默认 `auto`，写入默认 `confirm`；经宝塔官方 API 操作，绝不向模型暴露宝塔 API Key，`bt_set_site_ssl` 支持服务端 `copyFromSite` 直接复用同机证书（零私钥入上下文） |
@@ -288,5 +290,5 @@ Claude AI 作为不可关闭的原生内置核心运行于控制面侧，由管�
 1. **多机巡检效率**：默认进入 `/`（服务器总览）一屏扫过多台主机，点击异常胶囊直达 `/hosts/:hostId?tab=<tab>&focus=<id>` 并高亮具体对象；首次部署经 `/onboarding` 4 步引导完成初始化。
 2. **探针语义与存储治理**：缺测指标显示 `缺测` / `—` 而非 `0%`，重复旧样本标记 `stale` 并保留 `lastSampleChangedAt`，断联节点保留未解除异常并拦截写操作（`409`）；历史采样按保留策略低锁分批清理并始终保留每机最新快照。
 3. **跨机拓扑、统一站点与域名互跳**：支持同一服务跨机异构混布（实例异常与入口状态分离展示）、同名进程不自动归并、单机多来源「站点」页签（本机 Nginx + 1Panel OpenResty）、四云商 DNS 同步，以及域名入口 ↔ 服务 ↔ 主机站点双向跳转与单点观测提示。
-4. **插件热开关、事务审计与系统升级**：11 个可开关内置插件 + 1 个原生内置核心（Claude AI）职责清晰；停用插件后入口消失、旧链展示停用提示、后端返回 `403 plugin_disabled`、数据与宿主机服务不受影响；插件设置保存/清除与审计同事务提交，审计日志清晰区分 6 种状态；系统设置按 4 组组织，支持主控两阶段安全更新、探针一键升级与 Geist / `looseleaf-theme` 无刷新切换。
-5. **Claude AI 双引擎与权限控制**：支持 `claude-code`（含 Anthropic ↔ OpenAI 桥接）与 `direct-api` 双引擎、6 大能力域 34 个工具、4 级按主机授权、三态能力权限矩阵（`auto`/`confirm`/`deny`）、动态 SSH 命令白名单/黑名单与规则测试器、`one-panel` 停用时 MCP 自动隐藏 7 工具、交互式 Diff 审批、画中画实时终端与标准 `POST /api/v1/mcp` 端点，且绝不暴露在 `:19114` 探针端口。
+4. **插件热开关、事务审计与系统升级**：12 个可开关内置插件 + 1 个原生内置核心（Claude AI）职责清晰；停用插件后入口消失、旧链展示停用提示、后端返回 `403 plugin_disabled`、数据与宿主机服务不受影响；插件设置保存/清除与审计同事务提交，审计日志清晰区分 6 种状态；系统设置按 4 组组织，支持主控两阶段安全更新、探针一键升级与 Geist / `looseleaf-theme` 无刷新切换。
+5. **Claude AI 双引擎与权限控制**：支持 `claude-code`（含 Anthropic ↔ OpenAI 桥接）与 `direct-api` 双引擎、6 大能力域 35 个工具、4 级按主机授权、三态能力权限矩阵（`auto`/`confirm`/`deny`）、动态 SSH 命令白名单/黑名单与规则测试器、`one-panel` 停用时 MCP 自动隐藏 7 工具、交互式 Diff 审批、画中画实时终端与标准 `POST /api/v1/mcp` 端点，且绝不暴露在 `:19114` 探针端口。

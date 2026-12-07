@@ -340,7 +340,14 @@ func (s *Server) getCachedDNSProvider(
 	if err != nil {
 		return nil, fmt.Errorf("初始化 DNS 服务商「%s」客户端失败: %s", acct.Name, scrubCredsFromError(err, creds))
 	}
-	zonesRes, err := prov.ListZones(ctx)
+	var zones []dnsprovider.ZoneInfo
+	if locator, ok := prov.(dnsprovider.ZoneLocator); ok {
+		zones, err = locator.ListZonesBasic(ctx)
+	} else {
+		zonesRes, listErr := prov.ListZones(ctx)
+		err = listErr
+		zones = zonesRes.Zones
+	}
 	if err != nil {
 		return nil, fmt.Errorf("查询 DNS 账号「%s」权威域名列表失败: %s", acct.Name, scrubCredsFromError(err, creds))
 	}
@@ -348,7 +355,7 @@ func (s *Server) getCachedDNSProvider(
 		account:  acct,
 		creds:    creds,
 		provider: prov,
-		zones:    zonesRes.Zones,
+		zones:    zones,
 	}
 	cache[accountID] = entry
 	return entry, nil
@@ -926,15 +933,6 @@ func (s *Server) handleIssueManagedCertificate(w http.ResponseWriter, r *http.Re
 	}
 	extendCertWriteDeadline(w, certLongHandlerTimeout)
 	certID := strings.TrimSpace(r.PathValue("id"))
-	existing, err := s.store.GetManagedCertificate(r.Context(), certID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeError(w, http.StatusNotFound, "managed certificate not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load managed certificate failed: %v", err))
-		return
-	}
 
 	var req protocol.IssueManagedCertificateRequest
 	if r.Body != nil {
@@ -946,6 +944,28 @@ func (s *Server) handleIssueManagedCertificate(w http.ResponseWriter, r *http.Re
 	actor := strings.TrimSpace(req.Actor)
 	if actor == "" {
 		actor = "admin"
+	}
+
+	// Acquire per-certificate concurrency mutex BEFORE reading current state & evaluating
+	// renewal-window / SAN-coverage guards to eliminate TOCTOU races.
+	release, locked := s.tryAcquireCertLock(certID)
+	if !locked {
+		writeJSON(w, http.StatusConflict, protocol.ManagedCertificateMutationResponse{
+			OK:      false,
+			Message: "该托管证书正在签发或续期中，请勿并发重复操作。",
+		})
+		return
+	}
+	defer release()
+
+	existing, err := s.store.GetManagedCertificate(r.Context(), certID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, http.StatusNotFound, "managed certificate not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load managed certificate failed: %v", err))
+		return
 	}
 	now := s.now().UTC()
 
@@ -998,17 +1018,6 @@ func (s *Server) handleIssueManagedCertificate(w http.ResponseWriter, r *http.Re
 		})
 		return
 	}
-
-	// Per-certificate concurrency mutex: reject overlapping issuance with 409 Conflict.
-	release, locked := s.tryAcquireCertLock(existing.ID)
-	if !locked {
-		writeJSON(w, http.StatusConflict, protocol.ManagedCertificateMutationResponse{
-			OK:      false,
-			Message: fmt.Sprintf("托管证书「%s」正在签发或续期中，请勿并发重复操作。", existing.Name),
-		})
-		return
-	}
-	defer release()
 
 	action := protocol.CertRunActionIssue
 	if hasCert {

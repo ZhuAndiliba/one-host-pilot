@@ -310,3 +310,62 @@ func TestReconcileOrphanedCertificateRunsAndPGFKHelper(t *testing.T) {
 		t.Fatal("unique violation 23505 must not match foreign key violation")
 	}
 }
+
+func TestCertificatesP2_DedupDNSRefsSelfCNAMEAndAtomicMemRefs(t *testing.T) {
+	// 1. Standard direct-mode cert must produce ONE ref binding (default), not duplicate default+direct.
+	plans, cleanRules, dnsRefs, err := buildDomainValidationPlans(
+		[]string{"app.example.com", "*.app.example.com"},
+		protocol.CertValidationModeDirect,
+		"dns-1",
+		"",
+		[]protocol.CertificateDomainValidationRule{
+			{Domain: "app.example.com", Mode: protocol.CertValidationModeDirect, DNSAccountID: "dns-1"},
+			{Domain: "APP.EXAMPLE.COM.", Mode: protocol.CertValidationModeDirect, DNSAccountID: "dns-1"},
+		},
+	)
+	if err != nil {
+		t.Fatalf("buildDomainValidationPlans failed: %v", err)
+	}
+	if len(plans) != 2 {
+		t.Fatalf("expected 2 plans, got %d", len(plans))
+	}
+	if len(cleanRules) != 1 {
+		t.Fatalf("expected deduplicated cleanRules len=1, got %d: %+v", len(cleanRules), cleanRules)
+	}
+	if len(dnsRefs) != 1 || dnsRefs[0].AccountID != "dns-1" || dnsRefs[0].Usage != "default" {
+		t.Fatalf("expected single deduplicated default DNS ref, got %+v", dnsRefs)
+	}
+
+	// 2. Self-CNAME delegation must be rejected at config validation time.
+	if _, _, _, err := buildDomainValidationPlans(
+		[]string{"app.example.com"},
+		protocol.CertValidationModeCNAMEDelegation,
+		"dns-1",
+		"_acme-challenge.app.example.com",
+		nil,
+	); err == nil || !strings.Contains(err.Error(), "自环") {
+		t.Fatalf("expected self-CNAME delegation rejection, got %v", err)
+	}
+
+	// 3. MemStore.ReplaceCertificateDNSAccountRefs must remain atomic on missing account error.
+	store := NewMemStore()
+	now := time.Now().UTC()
+	_, _ = store.UpsertDNSProviderAccount(context.Background(), DNSProviderAccountRecord{
+		ID: "dns-ok", Provider: "cloudflare", Name: "OK", Enabled: true,
+	}, now)
+	if err := store.ReplaceCertificateDNSAccountRefs(context.Background(), "cert-a", "Cert A", []DNSAccountRefBinding{
+		{AccountID: "dns-ok", Usage: "default"},
+	}, now); err != nil {
+		t.Fatalf("seed ref failed: %v", err)
+	}
+	if err := store.ReplaceCertificateDNSAccountRefs(context.Background(), "cert-a", "Cert A", []DNSAccountRefBinding{
+		{AccountID: "dns-ok", Usage: "default"},
+		{AccountID: "dns-missing", Usage: "cname_delegation"},
+	}, now); err == nil {
+		t.Fatal("expected error referencing nonexistent DNS account")
+	}
+	refs, _ := store.ListDNSAccountCertificateRefs(context.Background(), "dns-ok")
+	if len(refs) != 1 || refs[0].CertificateID != "cert-a" {
+		t.Fatalf("expected atomic rollback preserving original dns-ok ref, got %+v", refs)
+	}
+}

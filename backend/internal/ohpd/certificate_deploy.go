@@ -616,7 +616,7 @@ func (s *Server) handleUpdateCertificateDeployTarget(w http.ResponseWriter, r *h
 	// If destination changed (different host, target type, or paths), clear deployed
 	// fingerprint so the new destination is explicitly flagged as needing sync.
 	if host.ID != existing.HostID || targetType != existing.TargetType || valRes.DestinationChanged {
-		if resetRec, rErr := s.store.UpdateCertificateDeployTargetState(
+		resetRec, rErr := s.store.UpdateCertificateDeployTargetState(
 			r.Context(),
 			saved.ID,
 			protocol.CertDeployTargetStatusIdle,
@@ -624,7 +624,12 @@ func (s *Server) handleUpdateCertificateDeployTarget(w http.ResponseWriter, r *h
 			"",
 			nil,
 			now,
-		); rErr == nil && resetRec != nil {
+		)
+		if rErr != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("reset certificate deploy target state failed: %v", rErr))
+			return
+		}
+		if resetRec != nil {
 			saved = resetRec
 		}
 	}
@@ -1094,6 +1099,51 @@ func (s *Server) DeployCertificateTargets(
 			failedCount++
 			continue
 		}
+		// Re-check certificates plugin gate before each target so mid-batch disablement
+		// immediately halts remaining targets.
+		stillEnabled, pErr := s.store.IsPluginEnabled(ctx, certificatesPluginID)
+		if pErr != nil || !stillEnabled {
+			blockAt := s.now().UTC()
+			msg := "自动证书插件已停用，剩余目标已中止下发。"
+			httpCode := http.StatusForbidden
+			errCode := "plugin_disabled"
+			pluginID := certificatesPluginID
+			if pErr != nil {
+				msg = fmt.Sprintf("复核自动证书插件状态失败：%v", pErr)
+				httpCode = http.StatusServiceUnavailable
+				errCode = ""
+				pluginID = ""
+			}
+			item := s.finalizeCertificateDeployOutcome(ctx, certDeployOutcome{
+				cert:            cert,
+				target:          target,
+				action:          action,
+				auditAction:     auditAction,
+				triggerSource:   triggerSource,
+				actor:           actor,
+				viaConfirmation: opts.ViaConfirmation,
+				certFingerprint: bundle.Fingerprint,
+				startedAt:       blockAt,
+				finishedAt:      blockAt,
+				targetStatus:    protocol.CertDeployTargetStatusPendingRetry,
+				deployedFP:      target.LastDeployedFingerprint,
+				targetErr:       msg,
+				lastDeployedAt:  target.LastDeployedAt,
+				runStatus:       protocol.CertRunStatusBlocked,
+				runSummary:      msg,
+				runError:        msg,
+				auditResult:     protocol.AuditResultBlocked,
+				auditDetail:     msg,
+				blocked:         true,
+				httpStatus:      httpCode,
+				errCode:         errCode,
+				pluginID:        pluginID,
+				message:         msg,
+			})
+			results = append(results, item)
+			blockedCount++
+			continue
+		}
 		item := s.deploySingleTarget(ctx, cert, target, bundle, action, auditAction, triggerSource, actor, opts.ViaConfirmation)
 		results = append(results, item)
 		if item.OK {
@@ -1337,6 +1387,30 @@ func (s *Server) finalizeCertificateDeployOutcome(_ context.Context, in certDepl
 	}
 }
 
+func (s *Server) acquireHostDeployLock(ctx context.Context, hostID string) (func(), error) {
+	key := strings.TrimSpace(hostID)
+	if key == "" {
+		return func() {}, nil
+	}
+	s.certHostDeployMu.Lock()
+	if s.certHostDeployLocks == nil {
+		s.certHostDeployLocks = make(map[string]chan struct{})
+	}
+	sem, ok := s.certHostDeployLocks[key]
+	if !ok {
+		sem = make(chan struct{}, 1)
+		s.certHostDeployLocks[key] = sem
+	}
+	s.certHostDeployMu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (s *Server) deploySingleTarget(
 	ctx context.Context,
 	cert *ManagedCertificateRecord,
@@ -1345,8 +1419,6 @@ func (s *Server) deploySingleTarget(
 	action, auditAction, triggerSource, actor string,
 	viaConfirmation bool,
 ) protocol.CertificateDeployItemResult {
-	// Always refresh host freshness before EVERY target write!
-	_, _ = s.SweepNow(ctx)
 	startedAt := s.now().UTC()
 
 	base := certDeployOutcome{
@@ -1361,6 +1433,24 @@ func (s *Server) deploySingleTarget(
 		startedAt:       startedAt,
 		deployedFP:      target.LastDeployedFingerprint,
 		lastDeployedAt:  target.LastDeployedAt,
+	}
+
+	// Always refresh host freshness before EVERY target write and fail closed if
+	// freshness sweep cannot verify disconnect state.
+	if _, sweepErr := s.SweepNow(ctx); sweepErr != nil {
+		msg := fmt.Sprintf("刷新受管主机在线新鲜度失败，已按安全策略中止下发：%v", sweepErr)
+		out := base
+		out.finishedAt = s.now().UTC()
+		out.targetStatus = protocol.CertDeployTargetStatusPendingRetry
+		out.targetErr = msg
+		out.runStatus = protocol.CertRunStatusFailed
+		out.runSummary = msg
+		out.runError = msg
+		out.auditResult = protocol.AuditResultFailed
+		out.auditDetail = msg
+		out.httpStatus = http.StatusServiceUnavailable
+		out.message = msg
+		return s.finalizeCertificateDeployOutcome(ctx, out)
 	}
 
 	host, hostErr := s.store.GetHost(ctx, target.HostID, startedAt)
@@ -1433,6 +1523,29 @@ func (s *Server) deploySingleTarget(
 		StartedAt:       startedAt,
 	}
 	_, _ = s.store.CreateCertificateRun(ctx, run)
+
+	// Serialize host-level file/panel reloads across different managed certificates
+	// (1Panel already serializes via onePanelDispatch).
+	if target.TargetType != protocol.CertDeployTargetTypeOnePanelSite {
+		releaseHostLock, lockErr := s.acquireHostDeployLock(ctx, host.ID)
+		if lockErr != nil {
+			msg := fmt.Sprintf("等待受管主机「%s」下发互斥锁时上下文已取消：%v", host.Name, lockErr)
+			out := base
+			out.finishedAt = s.now().UTC()
+			out.existingRun = &run
+			out.targetStatus = protocol.CertDeployTargetStatusPendingRetry
+			out.targetErr = msg
+			out.runStatus = protocol.CertRunStatusFailed
+			out.runSummary = msg
+			out.runError = msg
+			out.auditResult = protocol.AuditResultFailed
+			out.auditDetail = msg
+			out.httpStatus = http.StatusGatewayTimeout
+			out.message = msg
+			return s.finalizeCertificateDeployOutcome(ctx, out)
+		}
+		defer releaseHostLock()
+	}
 
 	res, deployErr := deployer.Deploy(ctx, s, host, target, bundle)
 	finishedAt := s.now().UTC()

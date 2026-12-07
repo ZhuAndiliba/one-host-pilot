@@ -42,6 +42,8 @@ type Server struct {
 	certDNSMaxAttempts    int
 	certLockMu            sync.Mutex
 	certInFlight          map[string]struct{}
+	certHostDeployMu      sync.Mutex
+	certHostDeployLocks   map[string]chan struct{}
 	certCatchupMu         sync.Mutex
 	certCatchupInFlight   map[string]struct{}
 	certCatchupAsync      bool
@@ -160,6 +162,7 @@ func NewServer(cfg Config, store Store) *Server {
 		certDNSPollInterval:   defaultCertDNSPollInterval,
 		certDNSMaxAttempts:    defaultCertDNSMaxAttempts,
 		certInFlight:          make(map[string]struct{}),
+		certHostDeployLocks:   make(map[string]chan struct{}),
 		certCatchupInFlight:   make(map[string]struct{}),
 		dnsProviderFactory:    defaultDNSProviderFactory,
 		claudeApprovalWaiters: make(map[string]chan string),

@@ -18,7 +18,7 @@ OH Pilot 的插件体系采用 **In-tree Self-Registering（仓库内自注册�
 
 ## 2. 总体架构与注册生命周期
 
-当前前端 14 个内置清单（**13 个可开关内置插件 + 1 个原生内置核心 Claude AI**）全部采用目录自发现；后端控制面中，`bt-panel`、`one-panel`、`web-ssh` 和 `certificates` 使用 `RegisterPlugin` 自注册链路，其余内置模块与原生 Claude AI 核心仍直接挂载于 `server.go`：
+当前前端 13 个内置清单（**12 个可开关内置插件 + 1 个原生内置核心 Claude AI**）全部采用目录自发现；后端控制面中，`bt-panel`、`one-panel`、`web-ssh` 和 `certificates` 使用 `RegisterPlugin` 自注册链路，其余内置模块与原生 Claude AI 核心仍直接挂载于 `server.go`：
 
 ```mermaid
 flowchart TD
@@ -347,9 +347,9 @@ sequenceDiagram
 
 ## 5. 内置插件清单与试点拆解
 
-### 5.1 13 个可开关内置插件 + 1 个原生内置核心（Claude AI）
+### 5.1 12 个可开关内置插件 + 1 个原生内置核心（Claude AI）
 
-共 14 个前端自注册清单（按 `order` 排序）。宝塔与 1Panel 都是默认关闭的内置集成，在插件中心的「可选集成与扩展」分组按需启用：
+共 13 个前端自注册清单（按 `order` 排序）。宝塔与 1Panel 都是默认关闭的内置集成，在插件中心的「可选集成与扩展」分组按需启用：
 
 | `order` | 插件 ID | 名称 | 分类 | 前端 `scope` / 说明 | 可开关 | 默认启用 | 后端挂载方式 |
 | :---: | :--- | :--- | :--- | :--- | :---: | :---: | :--- |

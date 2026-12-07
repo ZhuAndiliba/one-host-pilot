@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
 CREATE INDEX IF NOT EXISTS idx_acme_accounts_provider_created
     ON acme_accounts (ca_provider, created_at ASC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_acme_accounts_single_default
+    ON acme_accounts (is_default)
+    WHERE is_default = TRUE;
+
 CREATE TABLE IF NOT EXISTS dns_account_certificate_refs (
     account_id          TEXT NOT NULL REFERENCES dns_provider_accounts(id) ON DELETE RESTRICT,
     certificate_id      TEXT NOT NULL,

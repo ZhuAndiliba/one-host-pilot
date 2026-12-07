@@ -238,12 +238,21 @@ async function refreshServices(): Promise<boolean> {
   }
 }
 
-async function refreshDnsAccounts(): Promise<boolean> {
+let dnsAccountsPoolDisabled = false
+
+async function refreshDnsAccounts(options?: { force?: boolean }): Promise<boolean> {
+  if (!options?.force && dnsAccountsPoolDisabled) {
+    return false
+  }
   isLoadingDnsAccounts.value = true
   try {
     dnsAccounts.value = await ohpApi.listDnsAccounts()
+    dnsAccountsPoolDisabled = false
     return true
-  } catch {
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 403) {
+      dnsAccountsPoolDisabled = true
+    }
     return false
   } finally {
     isLoadingDnsAccounts.value = false
@@ -1922,7 +1931,7 @@ async function createDnsAccount(
   if (resp.auditLog) {
     upsertAuditLogLocal(resp.auditLog)
   }
-  await refreshDnsAccounts()
+  await refreshDnsAccounts({ force: true })
   void refreshAuditLogs()
   setFeedback('success', resp.message || `已添加账号「${payload.name}」`)
   return resp

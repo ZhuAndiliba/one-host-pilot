@@ -14,7 +14,7 @@
 
 - **监控与终端**：首页一屏汇总真实磁盘占用、CPU / 内存 / 负载与异常胶囊，点击直达对应容器、挂载点或服务；内置 `@xterm/xterm` 浏览器 Web SSH。
 - **日常运维与多面板桥接**：支持 Docker Compose 按栈分组管理与 Diff 校验回滚、systemd 服务管理、统一 **站点（本机 Nginx + 1Panel OpenResty）** 管理、UFW 防火墙、SSH 公钥，以及可选的 **宝塔** / **1Panel** 桥接。
-- **域名资产与 AI 排障**：统一管理多账号 Cloudflare / 阿里云 / 腾讯云 / DNSPod 解析与证书到期检测；内置原生 **多模型 AI 运维助手**（Anthropic、OpenAI、DeepSeek、Gemini、Qwen、中转站与 Ollama）及 **34 项内置与官方 API 工具（6 大能力域）**。
+- **域名资产、自动证书与 AI 排障**：统一管理多账号 Cloudflare / 阿里云 / 腾讯云 / DNSPod 共享 DNS 账号、多 CA ACME DNS-01 自动证书签发续期与多目标下发；内置原生 **多模型 AI 运维助手**（Anthropic、OpenAI、DeepSeek、Gemini、Qwen、中转站与 Ollama）及 **35 项内置与官方 API 工具（6 大能力域）**。
 
 ### 1 分钟真实排障闭环
 
@@ -88,19 +88,19 @@ OH Pilot 默认以 **4 个独立容器**运行在专属 Docker 网桥 `ohp-net` 
 - **CLI 与外部 MCP 鉴权**：管理 API 与 `/api/v1/mcp` 支持 `X-OHP-Admin-Key` 或 `Authorization: Bearer` 认证，并与 `:19114` 纯探针端口物理隔离。
 - **AES-256-GCM 静态加密**：DNS、AI、宝塔与 1Panel 凭据均由 `OHP_SECRET_KEY` 经 **AES-256-GCM** 加密存入 PostgreSQL；各机探针令牌仅存 `SHA-256` 摘要，支持单机随时轮换或吊销。
 - **探针零写权与只读 Docker 代理**：被管机 `ohp-probe` 以非 root 用户运行、不监听任何端口且不接收下行指令；Docker 容器元数据经只读代理 `ohp-docker-ro-proxy` 采集，避免把 `docker.sock` 写权限暴露给采集进程或主控容器。
-- **全量审计、AI 权限控制与 L0 红线**：所有远程变更与 AI 写操作均写入只追加审计日志，34 项 AI 工具受四档主机权限、3 态能力矩阵与不可绕过的 L0 底层红线约束（详见 [配置 AI 运维助手](./claude-ai.md)）。DNS、宝塔与 1Panel 工具均由 `ohp-api` 服务端持钥代理调用，私钥与密钥绝不进入模型上下文（详见 [接入宝塔 / 1Panel 面板](./panel-bridges.md)）。
+- **全量审计、AI 权限控制与 L0 红线**：所有远程变更与 AI 写操作均写入只追加审计日志，35 项 AI 工具受四档主机权限、3 态能力矩阵与不可绕过的 L0 底层红线约束（详见 [配置 AI 运维助手](./claude-ai.md)）。DNS、宝塔与 1Panel 工具均由 `ohp-api` 服务端持钥代理调用，私钥与密钥绝不进入模型上下文（详见 [接入宝塔 / 1Panel 面板](./panel-bridges.md)）。
 
 ---
 
 ## 模块化插件体系与技术栈一览
 
-### 11 个可开关内置插件 + 1 个原生内置核心
+### 12 个可开关内置插件 + 1 个原生内置核心
 
 所有模块随主控统一打包发布，不依赖外部第三方插件源：
 - **原生内置核心（不可停用）**：主机注册与独立凭据、探针状态追踪、SSH 运维通道、操作审计，以及原生 **Claude AI** 多模型运维助手。
-- **11 个可开关内置插件**：
+- **12 个可开关内置插件**：
   - 基础运维：`monitoring`、`docker`、`systemd`、`nginx`、`network`、`ssh`、`web-ssh`
-  - 面板桥接与资产：`bt-panel`、`one-panel`、`domains`
+  - 面板桥接、资产与证书：`bt-panel`、`one-panel`、`domains`、`certificates`
   - 主题外观：`looseleaf-theme`（默认关闭，使用 Vercel Geist 外观）
 
 在 **插件与设置 → 插件中心** 关闭插件仅隐藏入口，不会删除历史数据库记录，也不会停止被管机上的任何业务服务。

@@ -509,6 +509,9 @@ func (c *Client) ListSites(ctx context.Context) ([]protocol.BtSite, error) {
 		return nil, legacyErr
 	}
 	dockerSites, dockerErr := c.listDockerSites(ctx)
+	if dockerErr != nil && (isFatalBaotaError(dockerErr) || ctx.Err() != nil) {
+		return nil, dockerErr
+	}
 
 	if legacyErr != nil && dockerErr != nil {
 		return nil, legacyErr

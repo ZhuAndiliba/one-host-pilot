@@ -221,9 +221,9 @@ func buildDomainValidationPlans(
 		domainSet[d] = struct{}{}
 	}
 
-	// Normalize explicit per-domain rules and index by canonical domain.
+	// Normalize explicit per-domain rules and deduplicate by canonical domain (last wins).
 	ruleByDomain := make(map[string]protocol.CertificateDomainValidationRule, len(rules))
-	cleanRules := make([]protocol.CertificateDomainValidationRule, 0, len(rules))
+	ruleOrder := make([]string, 0, len(rules))
 	for _, r := range rules {
 		normDom, err := normalizeCertificateDomain(r.Domain)
 		if err != nil {
@@ -246,6 +246,9 @@ func buildDomainValidationPlans(
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("域名 %q 启用 CNAME 验证委派时必须填写有效的委派目标域名", normDom)
 			}
+			if strings.EqualFold(normTarget, acmeChallengeFQDN(normDom)) {
+				return nil, nil, nil, fmt.Errorf("域名 %q 的 CNAME 委派目标不能指向自身的 %s（自环委派无效）", normDom, acmeChallengeFQDN(normDom))
+			}
 			target = normTarget
 		}
 		clean := protocol.CertificateDomainValidationRule{
@@ -254,26 +257,34 @@ func buildDomainValidationPlans(
 			DNSAccountID:         strings.TrimSpace(r.DNSAccountID),
 			DelegationTargetFQDN: target,
 		}
+		if _, existed := ruleByDomain[normDom]; !existed {
+			ruleOrder = append(ruleOrder, normDom)
+		}
 		ruleByDomain[normDom] = clean
-		cleanRules = append(cleanRules, clean)
+	}
+	cleanRules := make([]protocol.CertificateDomainValidationRule, 0, len(ruleOrder))
+	for _, dom := range ruleOrder {
+		cleanRules = append(cleanRules, ruleByDomain[dom])
 	}
 
 	plans := make([]resolvedDomainValidationPlan, 0, len(domains))
 	dnsRefs := make([]DNSAccountRefBinding, 0, len(domains)+1)
-	if strings.TrimSpace(defaultDNSAccountID) != "" {
-		usage := "default"
+	cleanDefaultAccID := strings.TrimSpace(defaultDNSAccountID)
+	defaultUsage := ""
+	if cleanDefaultAccID != "" {
+		defaultUsage = "default"
 		if defaultMode == protocol.CertValidationModeCNAMEDelegation {
-			usage = protocol.CertValidationModeCNAMEDelegation
+			defaultUsage = protocol.CertValidationModeCNAMEDelegation
 		}
 		dnsRefs = append(dnsRefs, DNSAccountRefBinding{
-			AccountID: strings.TrimSpace(defaultDNSAccountID),
-			Usage:     usage,
+			AccountID: cleanDefaultAccID,
+			Usage:     defaultUsage,
 		})
 	}
 
 	for _, dom := range domains {
 		mode := defaultMode
-		accID := strings.TrimSpace(defaultDNSAccountID)
+		accID := cleanDefaultAccID
 		target := strings.TrimSpace(defaultDelegationTarget)
 		if override, ok := ruleByDomain[dom]; ok {
 			mode = override.Mode
@@ -303,15 +314,22 @@ func buildDomainValidationPlans(
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("域名 %q 的 CNAME 委派目标无效：%w", dom, err)
 			}
+			if strings.EqualFold(normTarget, challengeFQDN) {
+				return nil, nil, nil, fmt.Errorf("域名 %q 的 CNAME 委派目标不能指向自身的 %s（自环委派无效）", dom, challengeFQDN)
+			}
 			target = normTarget
 			writeFQDN = normTarget
 			usage = protocol.CertValidationModeCNAMEDelegation
 		}
 
-		dnsRefs = append(dnsRefs, DNSAccountRefBinding{
-			AccountID: accID,
-			Usage:     usage,
-		})
+		// Avoid inserting a redundant (account, cert, "direct") row when the same
+		// account is already referenced as this certificate's "default" direct account.
+		if !(usage == "direct" && defaultUsage == "default" && accID == cleanDefaultAccID) {
+			dnsRefs = append(dnsRefs, DNSAccountRefBinding{
+				AccountID: accID,
+				Usage:     usage,
+			})
+		}
 		plans = append(plans, resolvedDomainValidationPlan{
 			Domain:               dom,
 			Mode:                 mode,
@@ -790,6 +808,16 @@ func (s *Server) handleUpdateManagedCertificate(w http.ResponseWriter, r *http.R
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("update managed certificate failed: %v", err))
 		return
+	}
+
+	// If an admin edits a failed certificate (e.g. fixing DNS/CNAME/ACME config),
+	// clear any pending exponential backoff window so the next sweep retries promptly.
+	if saved != nil && saved.Status == protocol.ManagedCertStatusFailed && saved.NextRetryAt != nil {
+		cleared := *saved
+		cleared.NextRetryAt = nil
+		if refreshed, cErr := s.store.UpdateManagedCertificateIssuanceState(r.Context(), cleared, now); cErr == nil && refreshed != nil {
+			saved = refreshed
+		}
 	}
 
 	actor := strings.TrimSpace(req.Actor)

@@ -74,6 +74,7 @@ const opsStore = useOpsStore()
 const pluginStore = usePluginStore()
 const hasPendingConfirm = computed(() => opsStore.pendingAction.value !== null)
 const isDomainsEnabled = computed(() => pluginStore.isEnabled('domains'))
+const isNginxEnabled = computed(() => pluginStore.isEnabled('nginx'))
 
 function handleSheetOpenChange(next: boolean) {
   if (!next && hasPendingConfirm.value) return
@@ -695,6 +696,7 @@ async function handleDownload(part: CertDownloadPart) {
                 </Badge>
               </div>
               <Button
+                v-if="isNginxEnabled"
                 size="xs"
                 variant="ghost"
                 class="h-5.5 px-1.5 text-[11px] text-marker hover:text-ink"
