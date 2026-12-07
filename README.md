@@ -15,7 +15,7 @@
 - **官方文档与官网**：[https://zhuandiliba.github.io/one-host-pilot/](https://zhuandiliba.github.io/one-host-pilot/)
 - **在线互动 Demo（免部署体验）**：[https://zhuandiliba.github.io/one-host-pilot/demo/](https://zhuandiliba.github.io/one-host-pilot/demo/)
 - **快速开始指南**：[https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html](https://zhuandiliba.github.io/one-host-pilot/guide/quick-start.html)
-- **许可声明**：仅限个人学习、研究与非商业自用，**未经授权禁止任何形式的商业用途**（详见文末 [使用许可与声明](#使用许可与声明禁止商用) 与 [LICENSE](./LICENSE)）。
+- **开源协议**：采用 [GNU AGPL-3.0](./LICENSE) 开源协议，如需闭源商业集成可联系获取商业授权（详见文末 [开源协议与商业授权](#开源协议与商业授权)）。
 
 ---
 
@@ -215,15 +215,11 @@ cd site && bun install && bun run dev
 
 ---
 
-## 使用许可与声明（禁止商用）
+## 开源协议与商业授权
 
-本项目（**One-Host Pilot / OH Pilot**）采用**非商业个人使用许可**，详见 [LICENSE](./LICENSE)：
+本项目（**One-Host Pilot / OH Pilot**）采用 **[GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE)** 开源协议：
 
-- **允许**：个人学习、技术研究及个人非商业自用（包括部署于个人服务器及在保留原始出处前提下的个人二次修改）。
-- **禁止商用**：未经作者书面授权，**严禁将本项目（含源代码、预构建 Docker 镜像、文档及衍生作品）用于任何形式的商业用途**，包括但不限于：
-  - 直接或间接对外出售、转售、出租或收费分发；
-  - 面向第三方提供商业 SaaS / 托管运维服务或用于商业产品集成；
-  - 企业、公司或商业组织内部生产环境的商业化部署；
-  - 删除、隐藏或篡改项目版权归属与出处声明。
-- **商业授权**：如需企业或商业用途授权，请通过 GitHub 仓库联系作者获取书面许可。
-- **免责声明**：本软件按“现状（AS IS）”提供，不附带任何明示或暗示的担保；使用本软件执行服务器运维操作所产生的任何直接或间接风险与损失由使用者自行承担。
+- **自由使用与部署**：个人、团队及企业均可在遵守 GNU AGPL-3.0 条款的前提下免费下载、部署、运行、修改与分发本软件。
+- **网络服务与衍生作品开源义务**：如果你对本软件进行了修改，并通过网络对外提供服务（如 SaaS、托管面板或面向第三方客户的二开运维平台）或对外分发衍生作品，须依据相同的 **GNU AGPL-3.0** 协议完整公开修改后的源代码，并保留原始版权声明与项目出处（`https://github.com/ZhuAndiliba/one-host-pilot`）。
+- **商业授权（双授权）**：如果你需要在闭源商业产品中集成、白标定制分发，或在不公开二次开发源码的前提下对外提供商业化服务，请通过 GitHub 仓库联系版权所有者获取书面商业授权。
+- **免责声明**：本软件按 GNU AGPL-3.0 条款“按现状（AS IS）”提供，不附带任何明示或暗示的担保；使用本软件执行服务器运维操作所产生的任何直接或间接风险与损失由使用者自行承担。

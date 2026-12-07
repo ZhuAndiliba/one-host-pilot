@@ -340,7 +340,7 @@ onUnmounted(() => {
           data-reveal-delay="0"
         >
           <span class="lp-status-indicator" />
-          <span>支持 Claude / DeepSeek / OpenAI / Ollama · 个人非商业免费</span>
+          <span>支持 Claude / DeepSeek / OpenAI / Ollama · AGPL-3.0 开源自托管</span>
           <svg class="lp-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M5 12h14m-6-6 6 6-6 6" />
           </svg>
@@ -625,7 +625,7 @@ onUnmounted(() => {
           <h2>现在就可以在自己的服务器上跑起来</h2>
           <p>
             所有监控状态、加密凭据与操作记录全部留在你自己的 PostgreSQL 中，无外部遥测。<br />
-            仅限个人学习、研究与非商业自用，未经授权禁止任何形式的商业用途。
+            基于 GNU AGPL-3.0 开源，个人与团队可自由部署；如需闭源商业集成可联系获取商业授权。
           </p>
           <div class="lp-hero-actions">
             <a class="lp-btn lp-btn-primary" :href="withBase('/guide/quick-start.html')">

@@ -99,6 +99,12 @@ cd site && bun run build && cd .. && bun run build:demo
 
 ---
 
-## 5. 许可协议
+## 5. 许可协议与贡献授权
 
-本项目采用**非商业个人使用许可**（详见 [LICENSE](./LICENSE)）。提交 Pull Request 即表示你确认所贡献的代码为原创或已获合法授权，并同意按本仓库相同许可条款发布。
+本项目（**One-Host Pilot / OH Pilot**）基于 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源（完整协议文本见 [LICENSE](./LICENSE)）。
+
+提交 Pull Request 即表示你确认并同意以下条款：
+
+1. **原创与合法授权**：你所提交的代码、文档及其他内容为你本人原创，或你已拥有向本项目合法提交并授权的全部权利；如引入新的第三方依赖，其协议须与 AGPL-3.0 兼容（如 MIT、BSD、Apache-2.0、AGPL-3.0）。
+2. **AGPL-3.0 开源发布**：你同意将所贡献内容依据本仓库的 [GNU AGPL-3.0](./LICENSE) 协议公开发布。
+3. **项目维护者双授权许可**：为支持项目长期维护与企业商业授权需求，你同时授予本项目版权所有者（`ZhuAndiliba`）一项永久、不可撤销、全球范围、免版税的非独占许可，允许在 **One-Host Pilot (OH Pilot)** 项目中对你的贡献进行使用、修改、分发及以其他开源或商业协议进行再授权。

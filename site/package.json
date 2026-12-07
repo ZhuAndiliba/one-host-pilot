@@ -2,6 +2,7 @@
   "name": "oh-pilot-site",
   "private": true,
   "version": "0.3.0",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vitepress dev",

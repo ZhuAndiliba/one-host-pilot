@@ -135,7 +135,7 @@ export default defineConfig({
 
     footer: {
       message: 'One-Host Pilot (OH Pilot) · 轻量、自托管的 Linux 多机运维面板',
-      copyright: '仅限个人学习与非商业自用 · 禁止商用 · ZhuAndiliba/one-host-pilot',
+      copyright: '基于 GNU AGPL-3.0 开源 · Copyright © 2026 ZhuAndiliba/one-host-pilot',
     },
   },
 })
