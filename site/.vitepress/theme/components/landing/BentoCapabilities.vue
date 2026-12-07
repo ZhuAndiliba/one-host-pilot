@@ -29,6 +29,7 @@ const marqueeTools = [
   '实时容器日志',
   'Compose Diff 审批',
   '多云 DNS 解析管理',
+  '自动证书巡检与下发',
   '宝塔 / 1Panel 运维',
   '一键拉起 Web SSH',
   'systemd 日志排查',
@@ -151,6 +152,7 @@ const activeGovGroup = computed(
 const demoPlugins = ref([
   { id: 'web-ssh', name: 'Web SSH 网页终端', desc: '完整浏览器终端 / 专属 SSH 密钥', enabled: true },
   { id: 'domains', name: '多账号域名管理', desc: 'Cloudflare / 阿里云 / 腾讯云 / DNSPod', enabled: true },
+  { id: 'certificates', name: '自动证书签发与下发', desc: '多 CA DNS-01 / 主机·1Panel·宝塔下发', enabled: true },
   { id: 'bt-panel', name: '宝塔 / 1Panel 面板桥接', desc: '按主机独立凭据', enabled: true },
   { id: 'looseleaf', name: 'Looseleaf 纸墨主题', desc: '可选手绘风格外观', enabled: false },
 ])
@@ -247,7 +249,7 @@ onUnmounted(() => {
           </div>
           <h3>支持你常用的模型，AI 排障过程看得见、控得住</h3>
           <p>
-            自由接入 <strong>Claude、DeepSeek、OpenAI、Gemini、通义千问或本地 Ollama</strong>。内置 34 项运维工具，排障命令实时投屏到悬浮终端，任何修改操作先由你点头再执行。
+            自由接入 <strong>Claude、DeepSeek、OpenAI、Gemini、通义千问或本地 Ollama</strong>。内置 35 项运维工具，排障命令实时投屏到悬浮终端，任何修改操作先由你点头再执行。
           </p>
 
           <!-- 2-Row Opposite-Direction Infinite CSS Marquee -->
@@ -313,7 +315,7 @@ onUnmounted(() => {
             <div class="lp-widget-foot">
               <span>{{ currentThinking.desc }}</span>
               <div class="lp-sec-pills">
-                <span>34 项运维工具</span>
+                <span>35 项运维工具</span>
                 <span>悬浮终端直播</span>
                 <span>按机 4 档权限</span>
               </div>
@@ -575,7 +577,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- BENTO 6 (Span 6): 11 Toggleable Modules + Dual Themes (Live Looseleaf Preview!) -->
+        <!-- BENTO 6 (Span 6): 12 Toggleable Modules + Dual Themes (Live Looseleaf Preview!) -->
         <div class="lp-card span-6 lp-plugin-card" :class="{ 'is-looseleaf': isLooseleafPreview }">
           <div class="lp-card-tag-row">
             <div class="lp-card-tag">
@@ -585,7 +587,7 @@ onUnmounted(() => {
               </svg>
               <span>内置插件 + 多模型 AI 核心</span>
             </div>
-            <span class="lp-plugin-counter">示例模块 {{ enabledPluginCount }}/4 已开启</span>
+            <span class="lp-plugin-counter">示例模块 {{ enabledPluginCount }}/{{ demoPlugins.length }} 已开启</span>
           </div>
 
           <div class="lp-plugin-heading-row">

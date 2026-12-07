@@ -107,9 +107,9 @@ import {
 const DEMO_ACTOR = 'demo-admin'
 const DEMO_MASTER_PUBKEY =
   'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoMasterKeyExampleOnlyNotARealKey0001 ohp-demo-master'
-const DEMO_INITIAL_MASTER_VERSION = '0.1.1'
-const DEMO_LATEST_MASTER_VERSION = '0.2.0'
-const DEMO_EMBEDDED_PROBE_VERSION = '0.3.2'
+const DEMO_INITIAL_MASTER_VERSION = '0.4.0'
+const DEMO_LATEST_MASTER_VERSION = '0.5.0'
+const DEMO_EMBEDDED_PROBE_VERSION = '0.3.3'
 
 let demoMasterVersion = DEMO_INITIAL_MASTER_VERSION
 let demoUpgradeTimer: ReturnType<typeof setTimeout> | null = null
@@ -953,7 +953,7 @@ function createInitialDemoState(): DemoState {
       lastSampleChangedAt: nowIso(-4),
       isRepeatedSample: false,
       sampleAgeSec: 4,
-      probeVersion: 'ohp-probe 0.3.2',
+      probeVersion: 'ohp-probe 0.3.3',
       credentialId: 'cred-hk-edge-01-ed25519',
       hostedProjectIds: ['proj-ops-demo', 'proj-media-pipe'],
       metrics: {
@@ -983,7 +983,7 @@ function createInitialDemoState(): DemoState {
       lastSampleChangedAt: nowIso(-6),
       isRepeatedSample: false,
       sampleAgeSec: 6,
-      probeVersion: 'ohp-probe 0.3.1',
+      probeVersion: 'ohp-probe 0.3.2',
       credentialId: 'cred-sg-app-01-ed25519',
       hostedProjectIds: ['proj-ops-demo', 'proj-media-pipe'],
       metrics: {
@@ -1038,7 +1038,7 @@ function createInitialDemoState(): DemoState {
       lastSampleChangedAt: tsOld,
       isRepeatedSample: true,
       sampleAgeSec: 1640,
-      probeVersion: 'ohp-probe 0.3.2',
+      probeVersion: 'ohp-probe 0.3.3',
       credentialId: 'cred-tokyo-db-01-ed25519',
       hostedProjectIds: ['proj-ops-demo'],
       metrics: {
@@ -3997,7 +3997,7 @@ export async function handleDemoApiRequest<T>(
       releaseTitle: `One-Host Pilot v${DEMO_LATEST_MASTER_VERSION}`,
       releaseUrl: `https://github.com/zhuandiliba/one-host-pilot/releases/tag/v${DEMO_LATEST_MASTER_VERSION}`,
       releaseNotes:
-        '- 新增系统版本检测与更新中心：支持面板提醒、控制面一键更新（自动镜像快照 + 健康检查失败自动回滚）与手动命令双选\n- 新增受管主机探针一键升级（`--upgrade-only`，不轮换凭据、不改动 `/etc/ohp/probe.env`）\n- 修复部分 Docker Compose 服务重建时的状态刷新延迟',
+        '- 新增「自动证书（certificates）」插件：支持共享 DNS 凭据池、多 CA ACME DNS-01 自动签发续期、CNAME 验证委派与受管主机文件 / 1Panel / 宝塔多目标安全下发\n- 新增只读脱敏 AI 工具 `list_certificates`（共 35 项工具）与控制面/只读 TLS 观测漂移对照\n- 探针升级至 v0.3.3（只读采集 Nginx 证书/私钥路径字符串，绝不读私钥），安装脚本支持 `--ssh-pubkey` 一键写入主控公钥并增强 SSH 连通诊断',
       publishedAt: nowIso(-7200),
       checkedAt: nowIso(),
       canSelfUpgrade: true,
@@ -4226,7 +4226,7 @@ export async function handleDemoApiRequest<T>(
       lastSampleChangedAt: nowIso(),
       isRepeatedSample: false,
       sampleAgeSec: 2,
-      probeVersion: 'ohp-probe 0.3.2',
+      probeVersion: `ohp-probe ${DEMO_EMBEDDED_PROBE_VERSION}`,
       credentialId: `cred-${id}-ed25519`,
       hostedProjectIds: [],
       metrics: {
