@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -525,7 +526,7 @@ func (e *LocalExecutor) DeployCertificateFiles(
 		return CertificateDeployResult{}, fmt.Errorf("stat existing key %s: %w", keyPath, statErr)
 	}
 
-	rollbackFiles := func() string {
+	rollbackFiles := func(keyWritten bool) (string, bool) {
 		var errs []string
 		if hadCert {
 			if rbErr := atomicWriteFileSecure(certPath, origCertBytes, origCertMode, ".ohpd-cert-rb-*"); rbErr != nil {
@@ -536,35 +537,37 @@ func (e *LocalExecutor) DeployCertificateFiles(
 				errs = append(errs, fmt.Sprintf("remove new cert failed: %v", rbErr))
 			}
 		}
-		if hadKey {
-			if rbErr := atomicWriteFileSecure(keyPath, origKeyBytes, origKeyMode, ".ohpd-key-rb-*"); rbErr != nil {
-				errs = append(errs, fmt.Sprintf("restore key failed: %v", rbErr))
-			}
-		} else {
-			if rbErr := os.Remove(keyPath); rbErr != nil && !errors.Is(rbErr, os.ErrNotExist) {
-				errs = append(errs, fmt.Sprintf("remove new key failed: %v", rbErr))
+		if keyWritten {
+			if hadKey {
+				if rbErr := atomicWriteFileSecure(keyPath, origKeyBytes, origKeyMode, ".ohpd-key-rb-*"); rbErr != nil {
+					errs = append(errs, fmt.Sprintf("restore key failed: %v", rbErr))
+				}
+			} else {
+				if rbErr := os.Remove(keyPath); rbErr != nil && !errors.Is(rbErr, os.ErrNotExist) {
+					errs = append(errs, fmt.Sprintf("remove new key failed: %v", rbErr))
+				}
 			}
 		}
 		if len(errs) > 0 {
-			return "回滚备份时发生错误: " + strings.Join(errs, "; ")
+			return "回滚备份时发生错误: " + strings.Join(errs, "; "), false
 		}
-		return "已自动回滚备份证书与私钥"
+		return "已自动回滚备份证书与私钥", true
 	}
 
 	// 2. Atomically write fullchain.pem (0644) and privkey.pem (0600).
 	if err := atomicWriteFileSecure(certPath, []byte(req.FullchainPEM), 0o644, ".ohpd-cert-*"); err != nil {
-		rbNote := rollbackFiles()
+		rbNote, rbOK := rollbackFiles(false)
 		return CertificateDeployResult{
 			BackupPath: backupDir,
-			RolledBack: true,
+			RolledBack: rbOK,
 			Output:     rbNote,
 		}, fmt.Errorf("%w: atomic write fullchain %s failed (%s): %v", ErrCommandFailed, certPath, rbNote, err)
 	}
 	if err := atomicWriteFileSecure(keyPath, []byte(req.PrivkeyPEM), 0o600, ".ohpd-key-*"); err != nil {
-		rbNote := rollbackFiles()
+		rbNote, rbOK := rollbackFiles(true)
 		return CertificateDeployResult{
 			BackupPath: backupDir,
-			RolledBack: true,
+			RolledBack: rbOK,
 			Output:     rbNote,
 		}, fmt.Errorf("%w: atomic write privkey %s failed (%s): %v", ErrCommandFailed, keyPath, rbNote, err)
 	}
@@ -583,13 +586,13 @@ func (e *LocalExecutor) DeployCertificateFiles(
 	if reloadErr != nil {
 		shouldRollback := alwaysRollback || req.RollbackOnFailure
 		if shouldRollback {
-			rbNote := rollbackFiles()
+			rbNote, rbOK := rollbackFiles(true)
 			outputs = append(outputs, "[rollback] "+rbNote)
 			return CertificateDeployResult{
 				Summary:    fmt.Sprintf("重载失败，%s", rbNote),
 				Output:     truncateString(strings.Join(outputs, "\n"), MaxCommandOutputBytes),
 				BackupPath: backupDir,
-				RolledBack: true,
+				RolledBack: rbOK,
 			}, fmt.Errorf("%w: %v（%s）", ErrCommandFailed, reloadErr, rbNote)
 		}
 		outputs = append(outputs, "[rollback] 未回滚（目标已关闭失败自动回滚，新证书与私钥文件已保留）")
@@ -672,11 +675,20 @@ func (e *LocalExecutor) runLocalCertReload(ctx context.Context, req CertificateF
 
 	case protocol.CertHostReloadCustomShell:
 		// Security invariant: run via `sh -c <cmd>` with NO implicit sudo,
-		// strict 60s timeout, and 8KB output truncation!
+		// sanitized environment (zero OHP_* secrets), process-group kill on timeout,
+		// strict timeout, and 8KB output truncation!
 		timeout := e.customShellTimeout()
 		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		out, runErr := e.runner()(cmdCtx, "", "sh", "-c", req.CustomShellCommand)
+		var (
+			out    []byte
+			runErr error
+		)
+		if e.Runner != nil {
+			out, runErr = e.Runner(cmdCtx, "", "sh", "-c", req.CustomShellCommand)
+		} else {
+			out, runErr = runLocalCustomShell(cmdCtx, req.CustomShellCommand)
+		}
 		snippet := truncateOutput(out)
 		if runErr != nil {
 			if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
@@ -710,22 +722,26 @@ func (e *SSHExecutor) customShellTimeout() time.Duration {
 }
 
 func buildRemoteSafePathCheckFn(sudo string) string {
+	// Walk up to the deepest existing ancestor, canonicalize strictly via realpath / readlink -f
+	// (fail-closed if neither succeeds — NEVER fall back to raw unresolved $1), then verify both
+	// reconstructed path and any existing target symlink against forbidden system prefixes.
 	return fmt.Sprintf(
-		`_check_safe() { _r=$(%srealpath -m -- "$1" 2>/dev/null || %sreadlink -f -- "$1" 2>/dev/null || printf '%%s' "$1"); case "$_r" in /|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/boot|/boot/*|/etc/systemd|/etc/systemd/*|/lib/systemd|/lib/systemd/*|/usr/lib/systemd|/usr/lib/systemd/*|/etc/pam.d|/etc/pam.d/*|/etc/sudoers|/etc/sudoers/*|/etc/sudoers.d|/etc/sudoers.d/*|/etc/shadow|/etc/shadow/*|/etc/passwd|/etc/passwd/*|/etc/gshadow|/etc/gshadow/*|/etc/group|/etc/group/*|/etc/ssh|/etc/ssh/*|/run/systemd|/run/systemd/*|/bin|/bin/*|/sbin|/sbin/*|/usr/bin|/usr/bin/*|/usr/sbin|/usr/sbin/*) echo "symlink escape to forbidden path rejected: $_r" >&2; return 1;; esac; }`,
-		sudo, sudo,
+		`_check_safe() { _p="$1"; _cur="$_p"; _sfx=""; while [ -n "$_cur" ] && [ "$_cur" != "/" ] && ! %stest -e "$_cur" && ! %stest -L "$_cur"; do _b="${_cur##*/}"; _sfx="/$_b$_sfx"; _next="${_cur%%/*}"; [ -z "$_next" ] && _next="/"; _cur="$_next"; done; _base=$(%srealpath -- "$_cur" 2>/dev/null || %sreadlink -f -- "$_cur" 2>/dev/null) || { echo "path canonicalization failed (fail-closed): $_p" >&2; return 1; }; [ -n "$_base" ] || { echo "empty canonical path rejected: $_p" >&2; return 1; }; if [ "$_base" = "/" ]; then _r="$_sfx"; else _r="$_base$_sfx"; fi; [ -z "$_r" ] && _r="/"; if %stest -L "$_p"; then _lt=$(%srealpath -- "$_p" 2>/dev/null || %sreadlink -f -- "$_p" 2>/dev/null) || { echo "broken or unreadable symlink rejected (fail-closed): $_p" >&2; return 1; }; _r="$_lt"; fi; case "$_r" in /|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/boot|/boot/*|/etc/systemd|/etc/systemd/*|/lib/systemd|/lib/systemd/*|/usr/lib/systemd|/usr/lib/systemd/*|/etc/pam.d|/etc/pam.d/*|/etc/sudoers|/etc/sudoers/*|/etc/sudoers.d|/etc/sudoers.d/*|/etc/shadow|/etc/shadow/*|/etc/passwd|/etc/passwd/*|/etc/gshadow|/etc/gshadow/*|/etc/group|/etc/group/*|/etc/ssh|/etc/ssh/*|/run/systemd|/run/systemd/*|/bin|/bin/*|/sbin|/sbin/*|/usr/bin|/usr/bin/*|/usr/sbin|/usr/sbin/*) echo "symlink escape to forbidden path rejected: $_r" >&2; return 1;; esac; }`,
+		sudo, sudo, sudo, sudo, sudo, sudo, sudo,
 	)
 }
 
 func buildRemoteAtomicCertWriteCmd(sudo, backupDir, targetPath, backupPath, tmpPath, mode, umaskVal string) string {
 	parentDir := filepath.Dir(targetPath)
 	return fmt.Sprintf(
-		`%s; _check_safe %s && _check_safe %s && %smkdir -p %s && %schmod 0700 %s && %smkdir -p %s && (if %stest -f %s; then %scp -p %s %s && %schmod %s %s; fi) && (umask %s && %sinstall -m %s /dev/null %s && ((%stee %s >/dev/null && %schmod %s %s && %smv -f %s %s) || { %srm -f %s; exit 1; }))`,
+		`%s; _check_safe %s && _check_safe %s && (if %stest -d %s; then echo "target path is a directory: %s" >&2; exit 1; fi) && %smkdir -p %s && %schmod 0700 %s && %smkdir -p %s && (if %stest -f %s; then %scp -p %s %s; fi) && (umask %s && %sinstall -m %s /dev/null %s && ((%stee %s >/dev/null && %schmod %s %s && %smv -f %s %s) || { %srm -f %s; exit 1; }))`,
 		buildRemoteSafePathCheckFn(sudo),
 		ShellQuote(parentDir), ShellQuote(targetPath),
+		sudo, ShellQuote(targetPath), targetPath,
 		sudo, ShellQuote(backupDir),
 		sudo, ShellQuote(backupDir),
 		sudo, ShellQuote(parentDir),
-		sudo, ShellQuote(targetPath), sudo, ShellQuote(targetPath), ShellQuote(backupPath), sudo, mode, ShellQuote(backupPath),
+		sudo, ShellQuote(targetPath), sudo, ShellQuote(targetPath), ShellQuote(backupPath),
 		umaskVal, sudo, mode, ShellQuote(tmpPath),
 		sudo, ShellQuote(tmpPath),
 		sudo, mode, ShellQuote(tmpPath),
@@ -736,25 +752,30 @@ func buildRemoteAtomicCertWriteCmd(sudo, backupDir, targetPath, backupPath, tmpP
 
 func buildRemoteRollbackCmd(sudo, certPath, certBackupPath, certTmpPath, keyPath, keyBackupPath, keyTmpPath string, keyWritten bool) string {
 	cleanupTmp := fmt.Sprintf(`%srm -f %s %s`, sudo, ShellQuote(certTmpPath), ShellQuote(keyTmpPath))
+	certRbTmp := certTmpPath + ".rb"
+	keyRbTmp := keyTmpPath + ".rb"
+	// Atomic restore preserving original backup mode via cp -p + mv -f.
 	certRestore := fmt.Sprintf(
-		`(if %stest -f %s; then %scp -p %s %s && %schmod 0644 %s; else %srm -f %s; fi)`,
-		sudo, ShellQuote(certBackupPath), sudo, ShellQuote(certBackupPath), ShellQuote(certPath), sudo, ShellQuote(certPath), sudo, ShellQuote(certPath),
+		`(if %stest -f %s; then %scp -p %s %s && %smv -f %s %s; else %srm -f %s; fi)`,
+		sudo, ShellQuote(certBackupPath), sudo, ShellQuote(certBackupPath), ShellQuote(certRbTmp), sudo, ShellQuote(certRbTmp), ShellQuote(certPath), sudo, ShellQuote(certPath),
 	)
 	var keyRestore string
 	if keyWritten {
 		keyRestore = fmt.Sprintf(
-			`(if %stest -f %s; then %scp -p %s %s && %schmod 0600 %s; else %srm -f %s; fi)`,
-			sudo, ShellQuote(keyBackupPath), sudo, ShellQuote(keyBackupPath), ShellQuote(keyPath), sudo, ShellQuote(keyPath), sudo, ShellQuote(keyPath),
+			`(if %stest -f %s; then %scp -p %s %s && %smv -f %s %s; else %srm -f %s; fi)`,
+			sudo, ShellQuote(keyBackupPath), sudo, ShellQuote(keyBackupPath), ShellQuote(keyRbTmp), sudo, ShellQuote(keyRbTmp), ShellQuote(keyPath), sudo, ShellQuote(keyPath),
 		)
 	} else {
 		// keyWriteCmd did not complete: restore ONLY if keyBackupPath was created,
 		// and NEVER remove an untouched pre-existing keyPath on the managed host!
 		keyRestore = fmt.Sprintf(
-			`(if %stest -f %s; then %scp -p %s %s && %schmod 0600 %s; fi)`,
-			sudo, ShellQuote(keyBackupPath), sudo, ShellQuote(keyBackupPath), ShellQuote(keyPath), sudo, ShellQuote(keyPath),
+			`(if %stest -f %s; then %scp -p %s %s && %smv -f %s %s; fi)`,
+			sudo, ShellQuote(keyBackupPath), sudo, ShellQuote(keyBackupPath), ShellQuote(keyRbTmp), sudo, ShellQuote(keyRbTmp), ShellQuote(keyPath),
 		)
 	}
-	return fmt.Sprintf(`%s; %s && %s`, cleanupTmp, certRestore, keyRestore)
+	// Run certRestore and keyRestore independently so cert restore failure never skips key restore.
+	return fmt.Sprintf(`%s; _rb_rc=0; %s || _rb_rc=1; %s || _rb_rc=1; %srm -f %s %s; exit "$_rb_rc"`,
+		cleanupTmp, certRestore, keyRestore, sudo, ShellQuote(certRbTmp), ShellQuote(keyRbTmp))
 }
 
 func (e *SSHExecutor) DeployCertificateFiles(
@@ -787,14 +808,14 @@ func (e *SSHExecutor) DeployCertificateFiles(
 	certTmpPath := certPath + ".ohpd-tmp-" + stamp
 	keyTmpPath := keyPath + ".ohpd-tmp-" + stamp
 
-	rollbackRemote := func(keyWritten bool) string {
+	rollbackRemote := func(keyWritten bool) (string, bool) {
 		rbCtx, cancelRB := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancelRB()
 		rbCmd := buildRemoteRollbackCmd(sudo, certPath, certBackupPath, certTmpPath, keyPath, keyBackupPath, keyTmpPath, keyWritten)
 		if _, rbErr := e.runSSH(rbCtx, sshTarget, nil, rbCmd); rbErr != nil {
-			return fmt.Sprintf("远程回滚失败: %v", rbErr)
+			return fmt.Sprintf("远程回滚失败: %v", rbErr), false
 		}
-		return "已自动回滚备份证书与私钥"
+		return "已自动回滚备份证书与私钥", true
 	}
 
 	// 1. Atomically write fullchain.pem (0644) via stdin (never pass PEM in argv).
@@ -815,10 +836,10 @@ func (e *SSHExecutor) DeployCertificateFiles(
 	keyOut, keyErr := e.runSSH(wKeyCtx, sshTarget, []byte(req.PrivkeyPEM), keyWriteCmd)
 	cancelKey()
 	if keyErr != nil {
-		rbNote := rollbackRemote(false)
+		rbNote, rbOK := rollbackRemote(false)
 		return CertificateDeployResult{
 			BackupPath: backupDir,
-			RolledBack: true,
+			RolledBack: rbOK,
 			Output:     truncateString(strings.TrimSpace(string(keyOut))+"\n"+rbNote, MaxCommandOutputBytes),
 		}, fmt.Errorf("%w: remote write privkey %s failed (%s): %v", ErrCommandFailed, keyPath, rbNote, keyErr)
 	}
@@ -835,13 +856,13 @@ func (e *SSHExecutor) DeployCertificateFiles(
 	if reloadErr != nil {
 		shouldRollback := alwaysRollback || req.RollbackOnFailure
 		if shouldRollback {
-			rbNote := rollbackRemote(true)
+			rbNote, rbOK := rollbackRemote(true)
 			outputs = append(outputs, "[rollback] "+rbNote)
 			return CertificateDeployResult{
 				Summary:    fmt.Sprintf("远程重载失败，%s", rbNote),
 				Output:     truncateString(strings.Join(outputs, "\n"), MaxCommandOutputBytes),
 				BackupPath: backupDir,
-				RolledBack: true,
+				RolledBack: rbOK,
 			}, fmt.Errorf("%w: %v（%s）", ErrCommandFailed, reloadErr, rbNote)
 		}
 		outputs = append(outputs, "[rollback] 未回滚（目标已关闭失败自动回滚，新证书与私钥文件已保留）")
@@ -925,11 +946,17 @@ func (e *SSHExecutor) runRemoteCertReload(
 
 	case protocol.CertHostReloadCustomShell:
 		// Security invariant: run strictly as host sshUser via `sh -c <cmd>`
-		// with ZERO implicit `sudo -n`, 60s timeout, and 8KB output truncation!
+		// with ZERO implicit `sudo -n`, remote timeout guard when available,
+		// local 60s timeout, and 8KB output truncation!
 		timeout := e.customShellTimeout()
 		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		remoteCmd := "sh -c " + ShellQuote(req.CustomShellCommand)
+		secs := int(math.Ceil(timeout.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		quoted := ShellQuote(req.CustomShellCommand)
+		remoteCmd := fmt.Sprintf("if command -v timeout >/dev/null 2>&1; then timeout %d sh -c %s; else sh -c %s; fi", secs, quoted, quoted)
 		out, runErr := e.runSSH(cmdCtx, sshTarget, nil, remoteCmd)
 		snippet := truncateOutput(out)
 		if runErr != nil {

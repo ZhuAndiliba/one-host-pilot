@@ -312,3 +312,48 @@ func TestDeploySiteSSL_ValidationAndSecretScrubbing(t *testing.T) {
 		}
 	}
 }
+
+func TestParseBaotaSSLResponse_NestedAndStringErrors(t *testing.T) {
+	failCases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "baota 13.x top status 0 with nested data.status=false",
+			body: `{"status":0,"data":{"status":false,"msg":"证书与私钥不匹配"}}`,
+			want: "证书与私钥不匹配",
+		},
+		{
+			name: "nested message.status=false",
+			body: `{"message":{"status":false,"msg":"站点不存在"}}`,
+			want: "站点不存在",
+		},
+		{
+			name: "top string false",
+			body: `{"status":"false","msg":"配置失败"}`,
+			want: "配置失败",
+		},
+		{
+			name: "nested numeric negative status",
+			body: `{"status":0,"data":{"status":-1,"result":"nginx reload error"}}`,
+			want: "nginx reload error",
+		},
+	}
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := parseBaotaSSLResponse([]byte(tc.body))
+			if !errors.Is(err, ErrPanelAPI) {
+				t.Fatalf("expected ErrPanelAPI for %s, got msg=%q err=%v", tc.body, msg, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+
+	// Valid Baota 13.x top-level status=0 success must still pass.
+	if msg, err := parseBaotaSSLResponse([]byte(`{"status":0,"msg":"ok"}`)); err != nil || msg != "ok" {
+		t.Fatalf("expected status=0 ok to succeed, got msg=%q err=%v", msg, err)
+	}
+}

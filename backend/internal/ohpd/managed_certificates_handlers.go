@@ -1011,6 +1011,7 @@ func (s *Server) handleVerifyCNAMEDelegation(w http.ResponseWriter, r *http.Requ
 	if !s.RequirePluginEnabled(w, r, certificatesPluginID) {
 		return
 	}
+	extendCertWriteDeadline(w, 2*time.Minute)
 	var req protocol.VerifyCNAMEDelegationRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1109,6 +1110,7 @@ func (s *Server) handleDownloadManagedCertificate(w http.ResponseWriter, r *http
 
 	part := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("part")))
 	actor := strings.TrimSpace(r.URL.Query().Get("actor"))
+	viaConfirmation := false
 	if r.Method == http.MethodPost && r.Body != nil {
 		var req protocol.DownloadCertificateRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -1121,6 +1123,7 @@ func (s *Server) handleDownloadManagedCertificate(w http.ResponseWriter, r *http
 		if a := strings.TrimSpace(req.Actor); a != "" {
 			actor = a
 		}
+		viaConfirmation = req.ViaConfirmation
 	}
 	if part == "" {
 		part = "fullchain"
@@ -1139,8 +1142,38 @@ func (s *Server) handleDownloadManagedCertificate(w http.ResponseWriter, r *http
 		return
 	}
 
+	isSecretExport := part == "privkey" || part == "bundle"
+	if isSecretExport && r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeError(w, http.StatusMethodNotAllowed, "导出私钥或打包 ZIP 必须使用 POST 请求并完成二次确认")
+		return
+	}
+
 	if strings.TrimSpace(rec.FullchainPEMEnc) == "" || strings.TrimSpace(rec.PrivkeyPEMEnc) == "" {
 		writeError(w, http.StatusConflict, "该托管证书尚未签发，暂无可导出的 PEM 文件")
+		return
+	}
+
+	now := s.now().UTC()
+	if isSecretExport && !viaConfirmation {
+		blockedAction := "certificate_export_privkey"
+		if part == "bundle" {
+			blockedAction = "certificate_export_bundle"
+		}
+		msg := "导出证书私钥或打包文件前需要完成二次确认，本次操作已取消。"
+		_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
+			ID:              NewID("aud"),
+			CreatedAt:       now,
+			Actor:           actor,
+			HostID:          "global",
+			TargetType:      "certificate",
+			TargetLabel:     rec.Name,
+			Action:          blockedAction,
+			Result:          protocol.AuditResultBlocked,
+			Detail:          fmt.Sprintf("管理员尝试导出托管证书「%s」（ID=%s，part=%s）但未完成二次确认，操作已拦截。", rec.Name, rec.ID, part),
+			ViaConfirmation: false,
+		})
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -1169,7 +1202,6 @@ func (s *Server) handleDownloadManagedCertificate(w http.ResponseWriter, r *http
 		}
 	}
 
-	now := s.now().UTC()
 	fpShort := rec.CertFingerprint
 	if len(fpShort) > 16 {
 		fpShort = fpShort[:16]
@@ -1238,8 +1270,8 @@ func (s *Server) handleDownloadManagedCertificate(w http.ResponseWriter, r *http
 		Action:          auditAction,
 		Result:          protocol.AuditResultSuccess,
 		Detail:          auditDetail,
-		ViaConfirmation: false,
-	}); auditErr != nil && (part == "privkey" || part == "bundle") {
+		ViaConfirmation: isSecretExport,
+	}); auditErr != nil && isSecretExport {
 		writeError(w, http.StatusInternalServerError, "记录私钥导出审计失败，已中止导出")
 		return
 	}

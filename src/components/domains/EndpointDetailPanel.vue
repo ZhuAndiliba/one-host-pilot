@@ -542,7 +542,11 @@ function goToHostNginx() {
               </div>
               <div class="font-mono-num mt-1.5 text-[13px] font-semibold text-ink">
                 <template v-if="primaryManagedCert.hasCertificate && primaryManagedCert.daysLeft !== null">
-                  剩余 {{ primaryManagedCert.daysLeft }} 天
+                  {{
+                    primaryManagedCert.daysLeft < 0
+                      ? `已过期 ${Math.abs(primaryManagedCert.daysLeft)} 天`
+                      : `剩余 ${primaryManagedCert.daysLeft} 天`
+                  }}
                 </template>
                 <template v-else>尚未签发</template>
               </div>
@@ -582,7 +586,13 @@ function goToHostNginx() {
                     class="font-semibold"
                     :class="endpointDrift?.drifted ? 'text-status-danger' : 'text-ink'"
                   >
-                    {{ endpoint.tlsDaysLeft !== null ? `剩余 ${formatTlsDaysLeft(endpoint.tlsDaysLeft)}` : '缺测' }}
+                    {{
+                      endpoint.tlsDaysLeft !== null
+                        ? endpoint.tlsDaysLeft < 0
+                          ? formatTlsDaysLeft(endpoint.tlsDaysLeft)
+                          : `剩余 ${formatTlsDaysLeft(endpoint.tlsDaysLeft)}`
+                        : '缺测'
+                    }}
                   </span>
                 </div>
                 <div v-if="nginxRef" class="font-mono-num flex items-center justify-between gap-2">
@@ -593,7 +603,9 @@ function goToHostNginx() {
                   >
                     {{
                       nginxRef.site.tlsDaysLeft !== null && nginxRef.site.tlsDaysLeft !== undefined
-                        ? `剩余 ${formatTlsDaysLeft(nginxRef.site.tlsDaysLeft)}`
+                        ? nginxRef.site.tlsDaysLeft < 0
+                          ? formatTlsDaysLeft(nginxRef.site.tlsDaysLeft)
+                          : `剩余 ${formatTlsDaysLeft(nginxRef.site.tlsDaysLeft)}`
                         : '缺测'
                     }}
                   </span>

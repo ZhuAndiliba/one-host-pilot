@@ -2926,6 +2926,49 @@ func (m *MemStore) ReconcileOrphanedClaudeRuns(_ context.Context, now time.Time)
 	return msgsFixed, apprsExpired, nil
 }
 
+func (m *MemStore) ReconcileOrphanedCertificateRuns(_ context.Context, now time.Time) (int, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ts := now.UTC()
+	certsFixed := 0
+	for id, rec := range m.managedCerts {
+		if rec != nil && rec.Status == protocol.ManagedCertStatusIssuing {
+			rec.Status = protocol.ManagedCertStatusFailed
+			if strings.TrimSpace(rec.LastError) == "" {
+				rec.LastError = "控制面重启，证书签发任务已中断"
+			}
+			if rec.ConsecutiveFailures < 1 {
+				rec.ConsecutiveFailures = 1
+			}
+			rec.UpdatedAt = ts
+			m.managedCerts[id] = rec
+			certsFixed++
+		}
+	}
+	runsFixed := 0
+	for certID, list := range m.certRuns {
+		changed := false
+		for i := range list {
+			if list[i].Status == protocol.CertRunStatusRunning {
+				list[i].Status = protocol.CertRunStatusFailed
+				if strings.TrimSpace(list[i].ErrorMessage) == "" {
+					list[i].ErrorMessage = "控制面重启，证书执行任务已中断"
+				}
+				if list[i].FinishedAt == nil {
+					ft := ts
+					list[i].FinishedAt = &ft
+				}
+				runsFixed++
+				changed = true
+			}
+		}
+		if changed {
+			m.certRuns[certID] = list
+		}
+	}
+	return certsFixed, runsFixed, nil
+}
+
 func (m *MemStore) GetSystemOnboarding(_ context.Context) (*SystemOnboardingRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

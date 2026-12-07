@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -236,11 +237,42 @@ func (s *Server) buildManagedCertificateDTOWithTargets(
 	return dto, targetDTOs
 }
 
-func scrubPrivateKeyMaterial(text string, privkeyPEM string) string {
+func (s *Server) controlPlaneSecrets() []string {
+	candidates := []string{
+		s.cfg.SecretKeyHex,
+		s.cfg.AdminKey,
+		s.cfg.DatabaseURL,
+		s.cfg.ClaudeRunnerSecret,
+		os.Getenv("OHP_SECRET_KEY"),
+		os.Getenv("OHP_ADMIN_KEY"),
+		os.Getenv("OHP_DATABASE_URL"),
+		os.Getenv("OHP_CLAUDE_RUNNER_SECRET"),
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		v := strings.TrimSpace(c)
+		// Only scrub substantial secret strings (>=8 chars) to avoid mangling short test tokens.
+		if len(v) < 8 {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+func scrubPrivateKeyMaterial(text string, privkeyPEM string, extraSecrets ...string) string {
 	if text == "" {
 		return ""
 	}
-	cleaned := scrubCertSecretText(text, privkeyPEM)
+	secrets := make([]string, 0, 1+len(extraSecrets))
+	secrets = append(secrets, privkeyPEM)
+	secrets = append(secrets, extraSecrets...)
+	cleaned := scrubCertSecretText(text, secrets...)
 	// Also strip individual non-header body lines of privkeyPEM in case a command
 	// echoed a partial fragment of the key.
 	for _, line := range strings.Split(privkeyPEM, "\n") {
@@ -751,6 +783,7 @@ func (s *Server) handleDeployManagedCertificate(w http.ResponseWriter, r *http.R
 	if !s.RequirePluginEnabled(w, r, certificatesPluginID) {
 		return
 	}
+	extendCertWriteDeadline(w, certLongHandlerTimeout)
 	certID := strings.TrimSpace(r.PathValue("id"))
 	cert, err := s.store.GetManagedCertificate(r.Context(), certID)
 	if err != nil {
@@ -815,6 +848,7 @@ func (s *Server) handleDeployCertificateTarget(w http.ResponseWriter, r *http.Re
 	if !s.RequirePluginEnabled(w, r, certificatesPluginID) {
 		return
 	}
+	extendCertWriteDeadline(w, certLongHandlerTimeout)
 	certID := strings.TrimSpace(r.PathValue("id"))
 	targetID := strings.TrimSpace(r.PathValue("targetId"))
 
@@ -1030,6 +1064,36 @@ func (s *Server) DeployCertificateTargets(
 	var succeededCount, blockedCount, failedCount int
 
 	for _, target := range selected {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			cancelAt := s.now().UTC()
+			cancelMsg := fmt.Sprintf("证书下发已取消（%v）", ctxErr)
+			item := s.finalizeCertificateDeployOutcome(ctx, certDeployOutcome{
+				cert:            cert,
+				target:          target,
+				action:          action,
+				auditAction:     auditAction,
+				triggerSource:   triggerSource,
+				actor:           actor,
+				viaConfirmation: opts.ViaConfirmation,
+				certFingerprint: bundle.Fingerprint,
+				startedAt:       cancelAt,
+				finishedAt:      cancelAt,
+				targetStatus:    protocol.CertDeployTargetStatusPendingRetry,
+				deployedFP:      target.LastDeployedFingerprint,
+				targetErr:       cancelMsg,
+				lastDeployedAt:  target.LastDeployedAt,
+				runStatus:       protocol.CertRunStatusFailed,
+				runSummary:      cancelMsg,
+				runError:        cancelMsg,
+				auditResult:     protocol.AuditResultFailed,
+				auditDetail:     fmt.Sprintf("托管证书「%s」向目标「%s」下发因上下文取消中止：%v", cert.Name, target.Name, ctxErr),
+				httpStatus:      http.StatusGatewayTimeout,
+				message:         cancelMsg,
+			})
+			results = append(results, item)
+			failedCount++
+			continue
+		}
 		item := s.deploySingleTarget(ctx, cert, target, bundle, action, auditAction, triggerSource, actor, opts.ViaConfirmation)
 		results = append(results, item)
 		if item.OK {
@@ -1042,7 +1106,13 @@ func (s *Server) DeployCertificateTargets(
 	}
 
 	now := s.now().UTC()
-	certDTO, _ := s.buildManagedCertificateDTOWithTargets(ctx, cert, now)
+	dtoCtx := ctx
+	var cancelDTO context.CancelFunc
+	if dtoCtx.Err() != nil {
+		dtoCtx, cancelDTO = certPersistContext()
+		defer cancelDTO()
+	}
+	certDTO, _ := s.buildManagedCertificateDTOWithTargets(dtoCtx, cert, now)
 
 	resp := protocol.DeployCertificateResponse{
 		OK:             failedCount == 0 && blockedCount == 0 && succeededCount == len(selected),
@@ -1171,7 +1241,10 @@ type certDeployOutcome struct {
 	message        string
 }
 
-func (s *Server) finalizeCertificateDeployOutcome(ctx context.Context, in certDeployOutcome) protocol.CertificateDeployItemResult {
+func (s *Server) finalizeCertificateDeployOutcome(_ context.Context, in certDeployOutcome) protocol.CertificateDeployItemResult {
+	persistCtx, cancelPersist := certPersistContext()
+	defer cancelPersist()
+
 	hostID := in.target.HostID
 	hostName := ""
 	auditTargetLabel := fmt.Sprintf("%s → %s", in.cert.Name, in.target.Name)
@@ -1181,9 +1254,12 @@ func (s *Server) finalizeCertificateDeployOutcome(ctx context.Context, in certDe
 		auditTargetLabel = fmt.Sprintf("%s → %s (%s)", in.cert.Name, in.target.Name, in.host.Name)
 	}
 
-	updatedTarget, _ := s.store.UpdateCertificateDeployTargetState(
-		ctx, in.target.ID, in.targetStatus, in.deployedFP, in.targetErr, in.lastDeployedAt, in.finishedAt,
+	updatedTarget, tErr := s.store.UpdateCertificateDeployTargetState(
+		persistCtx, in.target.ID, in.targetStatus, in.deployedFP, in.targetErr, in.lastDeployedAt, in.finishedAt,
 	)
+	if tErr != nil && s.logger != nil {
+		s.logger.Printf("ohpd warn: persist deploy target state %s: %v", in.target.ID, tErr)
+	}
 
 	var run CertificateRunRecord
 	if in.existingRun != nil {
@@ -1194,7 +1270,9 @@ func (s *Server) finalizeCertificateDeployOutcome(ctx context.Context, in certDe
 		run.ErrorMessage = in.runError
 		run.CertFingerprint = in.certFingerprint
 		run.FinishedAt = &in.finishedAt
-		_, _ = s.store.UpdateCertificateRun(ctx, run)
+		if _, rErr := s.store.UpdateCertificateRun(persistCtx, run); rErr != nil && s.logger != nil {
+			s.logger.Printf("ohpd warn: persist certificate deploy run %s: %v", run.ID, rErr)
+		}
 	} else {
 		run = CertificateRunRecord{
 			ID:              NewID("crun"),
@@ -1212,10 +1290,12 @@ func (s *Server) finalizeCertificateDeployOutcome(ctx context.Context, in certDe
 			StartedAt:       in.startedAt,
 			FinishedAt:      &in.finishedAt,
 		}
-		_, _ = s.store.CreateCertificateRun(ctx, run)
+		if _, rErr := s.store.CreateCertificateRun(persistCtx, run); rErr != nil && s.logger != nil {
+			s.logger.Printf("ohpd warn: create certificate deploy run %s: %v", run.ID, rErr)
+		}
 	}
 
-	auditEntry, _ := s.store.AppendAuditLog(ctx, AuditLogInput{
+	auditEntry, aErr := s.store.AppendAuditLog(persistCtx, AuditLogInput{
 		ID:              NewID("aud"),
 		CreatedAt:       in.finishedAt,
 		Actor:           in.actor,
@@ -1227,6 +1307,9 @@ func (s *Server) finalizeCertificateDeployOutcome(ctx context.Context, in certDe
 		Detail:          in.auditDetail,
 		ViaConfirmation: in.viaConfirmation,
 	})
+	if aErr != nil && s.logger != nil {
+		s.logger.Printf("ohpd warn: append certificate deploy audit log %s: %v", in.target.ID, aErr)
+	}
 
 	runDTO := run.ToDTO()
 	var tDTO *protocol.CertificateDeployTargetDTO
@@ -1353,8 +1436,9 @@ func (s *Server) deploySingleTarget(
 
 	res, deployErr := deployer.Deploy(ctx, s, host, target, bundle)
 	finishedAt := s.now().UTC()
-	cleanOutput := truncateString(scrubPrivateKeyMaterial(res.Output, bundle.PrivkeyPEM), MaxCommandOutputBytes)
-	cleanSummary := scrubPrivateKeyMaterial(res.Summary, bundle.PrivkeyPEM)
+	cpSecrets := s.controlPlaneSecrets()
+	cleanOutput := truncateString(scrubPrivateKeyMaterial(res.Output, bundle.PrivkeyPEM, cpSecrets...), MaxCommandOutputBytes)
+	cleanSummary := scrubPrivateKeyMaterial(res.Summary, bundle.PrivkeyPEM, cpSecrets...)
 
 	out := base
 	out.finishedAt = finishedAt
@@ -1362,7 +1446,7 @@ func (s *Server) deploySingleTarget(
 	out.runOutput = cleanOutput
 
 	if deployErr != nil {
-		cleanErr := scrubPrivateKeyMaterial(deployErr.Error(), bundle.PrivkeyPEM)
+		cleanErr := scrubPrivateKeyMaterial(deployErr.Error(), bundle.PrivkeyPEM, cpSecrets...)
 
 		var blockedErr *CertDeployBlockedError
 		if errors.As(deployErr, &blockedErr) {

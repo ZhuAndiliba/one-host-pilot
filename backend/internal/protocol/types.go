@@ -2174,8 +2174,9 @@ type VerifyCNAMEDelegationResponse struct {
 }
 
 type DownloadCertificateRequest struct {
-	Part  string `json:"part,omitempty"` // "fullchain" | "privkey" | "bundle"
-	Actor string `json:"actor,omitempty"`
+	Part            string `json:"part,omitempty"` // "fullchain" | "privkey" | "bundle"
+	Actor           string `json:"actor,omitempty"`
+	ViaConfirmation bool   `json:"viaConfirmation,omitempty"`
 }
 
 // ============================================================================

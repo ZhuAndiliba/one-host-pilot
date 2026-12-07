@@ -572,10 +572,16 @@ async function verifyCnameDelegation(
 async function downloadCertificatePem(
   cert: ManagedCertificateDTO,
   part: CertDownloadPart,
+  viaConfirmation = false,
 ): Promise<void> {
   const opsStore = useOpsStore()
   try {
-    const { blob, filename } = await ohpApi.downloadCertificateFile(cert.id, part, DEFAULT_ACTOR)
+    const { blob, filename } = await ohpApi.downloadCertificateFile(
+      cert.id,
+      part,
+      DEFAULT_ACTOR,
+      viaConfirmation,
+    )
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -599,6 +605,41 @@ async function downloadCertificatePem(
     opsStore.setFeedback('error', `导出失败：${msg}`)
     throw err
   }
+}
+
+function requestDownloadCertificatePemWithConfirm(
+  cert: ManagedCertificateDTO,
+  part: 'privkey' | 'bundle',
+  callbacks?: { onStart?: () => void; onFinish?: () => void },
+) {
+  const opsStore = useOpsStore()
+  const isBundle = part === 'bundle'
+  opsStore.requestConfirm({
+    title: isBundle ? `下载证书与私钥打包 ZIP · ${cert.name}` : `导出证书私钥 privkey.pem · ${cert.name}`,
+    description: isBundle
+      ? `将导出托管证书「${cert.name}」的明文 fullchain.pem 与 privkey.pem 打包文件。`
+      : `将导出托管证书「${cert.name}」的明文私钥文件 privkey.pem。`,
+    riskLevel: 'high',
+    hostId: 'global',
+    targetType: 'certificate',
+    targetObjectId: cert.id,
+    targetLabel: cert.name,
+    actionCode: isBundle ? 'certificate_export_bundle' : 'certificate_export_privkey',
+    confirmButtonText: isBundle ? '确认导出打包 ZIP' : '确认导出私钥 PEM',
+    commandPreview: `POST /api/v1/certificates/${cert.id}/download (part=${part}, viaConfirmation=true, Cache-Control: no-store)`,
+    impactSummary:
+      '导出内容包含明文 TLS 私钥材料，请妥善保管下载文件并在使用后及时清理；本次导出将强制写入操作审计日志（Cache-Control: no-store）。',
+    execute: async () => {
+      callbacks?.onStart?.()
+      try {
+        await downloadCertificatePem(cert, part, true)
+      } catch {
+        // feedback already set
+      } finally {
+        callbacks?.onFinish?.()
+      }
+    },
+  })
 }
 
 async function createDeployTarget(
@@ -891,5 +932,6 @@ export function useCertificatesStore() {
     requestDeployTarget,
     verifyCnameDelegation,
     downloadCertificatePem,
+    requestDownloadCertificatePemWithConfirm,
   }
 }

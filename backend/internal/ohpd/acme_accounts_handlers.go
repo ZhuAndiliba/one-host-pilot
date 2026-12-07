@@ -256,8 +256,13 @@ func (s *Server) handleCreateACMEAccount(w http.ResponseWriter, r *http.Request)
 	}
 
 	rawDir := strings.TrimSpace(req.DirectoryURL)
-	if rawDir == "" {
-		rawDir = defaultACMEDirectoryURL(caProvider)
+	if caProvider != protocol.ACMECAProviderCustom {
+		pinned := defaultACMEDirectoryURL(caProvider)
+		if rawDir != "" && rawDir != pinned {
+			writeError(w, http.StatusBadRequest, "内置 CA 账户不允许自定义 Directory URL，如需指定目录地址请选择 custom 类型")
+			return
+		}
+		rawDir = pinned
 	}
 	directoryURL, err := validateACMEHTTPSURL(rawDir)
 	if err != nil {
@@ -420,17 +425,25 @@ func (s *Server) handleUpdateACMEAccount(w http.ResponseWriter, r *http.Request)
 	status := existing.Status
 	lastError := existing.LastError
 	if rawDir := strings.TrimSpace(req.DirectoryURL); rawDir != "" {
-		validatedDir, err := validateACMEHTTPSURL(rawDir)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if validatedDir != existing.DirectoryURL {
-			directoryURL = validatedDir
-			// Directory changed -> clear previous registration URI so next issuance registers cleanly.
-			accountURI = ""
-			status = protocol.ACMEAccountStatusReady
-			lastError = ""
+		if existing.CAProvider != protocol.ACMECAProviderCustom {
+			pinned := defaultACMEDirectoryURL(existing.CAProvider)
+			if rawDir != pinned && rawDir != existing.DirectoryURL {
+				writeError(w, http.StatusBadRequest, "内置 CA 账户不允许修改 Directory URL")
+				return
+			}
+		} else {
+			validatedDir, err := validateACMEHTTPSURL(rawDir)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if validatedDir != existing.DirectoryURL {
+				directoryURL = validatedDir
+				// Directory changed -> clear previous registration URI so next issuance registers cleanly.
+				accountURI = ""
+				status = protocol.ACMEAccountStatusReady
+				lastError = ""
+			}
 		}
 	}
 

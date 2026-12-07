@@ -928,7 +928,7 @@ func TestManagedHostFile_CustomShellHardGuardrails(t *testing.T) {
 	srv.sshExec.CustomShellTimeout = 40 * time.Millisecond
 	srv.SetSSHRunner(func(ctx context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
 		remoteCmd := args[len(args)-1]
-		if strings.HasPrefix(remoteCmd, "sh -c ") {
+		if strings.Contains(remoteCmd, "sh -c "+ShellQuote(customCmd)) {
 			customSSHArgs = append([]string{}, args...)
 			customRemoteCmd = remoteCmd
 			if hangTimeoutMode {
@@ -953,8 +953,8 @@ func TestManagedHostFile_CustomShellHardGuardrails(t *testing.T) {
 	if strings.Contains(customRemoteCmd, "sudo") {
 		t.Fatalf("security invariant violation: custom_shell for non-root sshUser MUST NOT contain sudo, got %q", customRemoteCmd)
 	}
-	if customRemoteCmd != "sh -c "+ShellQuote(customCmd) {
-		t.Fatalf("expected exact sh -c <quoted cmd>, got %q", customRemoteCmd)
+	if !strings.Contains(customRemoteCmd, "sh -c "+ShellQuote(customCmd)) || !strings.Contains(customRemoteCmd, "timeout ") {
+		t.Fatalf("expected remote timeout + sh -c <quoted cmd>, got %q", customRemoteCmd)
 	}
 	foundDeployUser := false
 	for _, a := range customSSHArgs {

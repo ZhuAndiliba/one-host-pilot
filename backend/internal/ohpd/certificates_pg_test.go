@@ -513,8 +513,16 @@ func TestPGStore_ManagedCertificatesLifecycle_Integration(t *testing.T) {
 		t.Fatalf("expected 1 success run in PG, got %+v", runsPayload.Runs)
 	}
 
-	// 4. Audited PEM export in PG (Cache-Control: no-store).
-	pkRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/certificates/"+certID+"/download?part=privkey&actor="+testActor, nil, headers)
+	// 4. Audited PEM export in PG (POST + ViaConfirmation + Cache-Control: no-store).
+	getPrivBlocked := doJSONReq(t, srv, http.MethodGet, "/api/v1/certificates/"+certID+"/download?part=privkey&actor="+testActor, nil, headers)
+	if getPrivBlocked.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET privkey export in PG, got %d", getPrivBlocked.Code)
+	}
+	pkRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+certID+"/download", protocol.DownloadCertificateRequest{
+		Part:            "privkey",
+		Actor:           testActor,
+		ViaConfirmation: true,
+	}, headers)
 	if pkRec.Code != http.StatusOK || !strings.Contains(pkRec.Header().Get("Cache-Control"), "no-store") || !strings.Contains(pkRec.Body.String(), "PRIVATE KEY") {
 		t.Fatalf("PG privkey export failed: code=%d cc=%q", pkRec.Code, pkRec.Header().Get("Cache-Control"))
 	}

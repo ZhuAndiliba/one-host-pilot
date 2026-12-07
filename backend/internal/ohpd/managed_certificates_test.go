@@ -517,8 +517,15 @@ func TestManagedCertificates_AuditedPEMExportAndNoPlaintextLeak(t *testing.T) {
 	_ = json.Unmarshal(certRec.Body.Bytes(), &certResp)
 	certID := certResp.Certificate.ID
 
-	// Before issuance: download must return 409 Conflict.
-	preExp := doJSONReq(t, srv, http.MethodGet, "/api/v1/certificates/"+certID+"/download?part=privkey", nil, headers)
+	// Before issuance: GET privkey is 405, POST fullchain/privkey returns 409 Conflict.
+	preGetPriv := doJSONReq(t, srv, http.MethodGet, "/api/v1/certificates/"+certID+"/download?part=privkey", nil, headers)
+	if preGetPriv.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET privkey export, got %d: %s", preGetPriv.Code, preGetPriv.Body.String())
+	}
+	preExp := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+certID+"/download", protocol.DownloadCertificateRequest{
+		Part:            "privkey",
+		ViaConfirmation: true,
+	}, headers)
 	if preExp.Code != http.StatusConflict {
 		t.Fatalf("expected 409 exporting unissued certificate, got %d: %s", preExp.Code, preExp.Body.String())
 	}
@@ -558,8 +565,24 @@ func TestManagedCertificates_AuditedPEMExportAndNoPlaintextLeak(t *testing.T) {
 		t.Fatalf("unexpected fullchain export content")
 	}
 
-	// 2. Download privkey.pem (audited!)
-	pkRec := doJSONReq(t, srv, http.MethodGet, "/api/v1/certificates/"+certID+"/download?part=privkey&actor=sec-auditor", nil, headers)
+	// 2. Download privkey.pem: GET rejected (405), unconfirmed POST rejected (400 + blocked audit), confirmed POST succeeds!
+	getPrivBlocked := doJSONReq(t, srv, http.MethodGet, "/api/v1/certificates/"+certID+"/download?part=privkey&actor=sec-auditor", nil, headers)
+	if getPrivBlocked.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET privkey export, got %d: %s", getPrivBlocked.Code, getPrivBlocked.Body.String())
+	}
+	unconfPriv := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+certID+"/download", protocol.DownloadCertificateRequest{
+		Part:            "privkey",
+		Actor:           "sec-auditor",
+		ViaConfirmation: false,
+	}, headers)
+	if unconfPriv.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on unconfirmed privkey export, got %d: %s", unconfPriv.Code, unconfPriv.Body.String())
+	}
+	pkRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+certID+"/download", protocol.DownloadCertificateRequest{
+		Part:            "privkey",
+		Actor:           "sec-auditor",
+		ViaConfirmation: true,
+	}, headers)
 	if pkRec.Code != http.StatusOK {
 		t.Fatalf("download privkey failed: %d %s", pkRec.Code, pkRec.Body.String())
 	}
@@ -575,10 +598,19 @@ func TestManagedCertificates_AuditedPEMExportAndNoPlaintextLeak(t *testing.T) {
 		t.Fatalf("exported privkey failed PKCS8 parse: %v", err)
 	}
 
-	// 3. POST download bundle.zip (audited!)
+	// 3. POST download bundle.zip (requires confirmation & audited!)
+	unconfZip := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+certID+"/download", protocol.DownloadCertificateRequest{
+		Part:            "bundle",
+		Actor:           "bundle-auditor",
+		ViaConfirmation: false,
+	}, headers)
+	if unconfZip.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on unconfirmed bundle export, got %d: %s", unconfZip.Code, unconfZip.Body.String())
+	}
 	zipRec := doJSONReq(t, srv, http.MethodPost, "/api/v1/certificates/"+certID+"/download", protocol.DownloadCertificateRequest{
-		Part:  "bundle",
-		Actor: "bundle-auditor",
+		Part:            "bundle",
+		Actor:           "bundle-auditor",
+		ViaConfirmation: true,
 	}, headers)
 	if zipRec.Code != http.StatusOK {
 		t.Fatalf("download bundle failed: %d %s", zipRec.Code, zipRec.Body.String())

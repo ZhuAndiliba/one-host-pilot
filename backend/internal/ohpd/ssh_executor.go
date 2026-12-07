@@ -42,9 +42,9 @@ func defaultSSHRunner(ctx context.Context, stdin []byte, name string, args ...st
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := newCappedBuffer(maxCapturedCommandBytes)
+	cmd.Stdout = out
+	cmd.Stderr = out
 	err := cmd.Run()
 	return out.Bytes(), err
 }

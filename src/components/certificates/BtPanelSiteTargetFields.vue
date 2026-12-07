@@ -223,7 +223,7 @@ function handleSiteTypeChange(next: string) {
             <Badge v-if="classicSiteCount > 0" variant="secondary" size="xs" mono>
               经典 {{ classicSiteCount }}
             </Badge>
-            <Badge v-if="dockerSiteCount > 0" variant="accent" size="xs" mono>
+            <Badge v-if="dockerSiteCount > 0" variant="default" size="xs" mono>
               Docker {{ dockerSiteCount }}
             </Badge>
           </template>

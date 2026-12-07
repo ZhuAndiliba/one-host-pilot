@@ -260,6 +260,25 @@ func (c *Client) DeploySiteSSL(ctx context.Context, req DeploySiteSSLRequest) (D
 	}, nil
 }
 
+func isBaotaSSLStatusFailure(st any) (bool, string) {
+	switch v := st.(type) {
+	case bool:
+		if !v {
+			return true, "baota panel returned status=false"
+		}
+	case float64:
+		if v < 0 {
+			return true, fmt.Sprintf("baota panel returned status=%g", v)
+		}
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(v))
+		if lower == "false" || lower == "-1" {
+			return true, fmt.Sprintf("baota panel returned status=%q", v)
+		}
+	}
+	return false, ""
+}
+
 func parseBaotaSSLResponse(raw []byte) (string, error) {
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
@@ -283,31 +302,48 @@ func parseBaotaSSLResponse(raw []byte) (string, error) {
 				return m
 			}
 		}
-		if d := asString(obj["data"]); d != "" {
-			return d
+		switch dv := obj["data"].(type) {
+		case string:
+			if s := strings.TrimSpace(dv); s != "" {
+				return s
+			}
+		case map[string]any:
+			if m := asString(dv["msg"]); m != "" {
+				return m
+			}
+			if r := asString(dv["result"]); r != "" {
+				return r
+			}
 		}
 		return ""
 	}
 
 	if st, ok := obj["status"]; ok {
-		switch v := st.(type) {
-		case bool:
-			if !v {
-				msg := extractMsg()
-				if msg == "" {
-					msg = "baota panel returned status=false"
-				}
-				return msg, fmt.Errorf("%w: %s", ErrPanelAPI, msg)
+		if failed, fallback := isBaotaSSLStatusFailure(st); failed {
+			msg := extractMsg()
+			if msg == "" {
+				msg = fallback
 			}
-		case float64:
-			if v < 0 {
-				msg := extractMsg()
-				if msg == "" {
-					msg = fmt.Sprintf("baota panel returned status=%g", v)
+			return msg, fmt.Errorf("%w: %s", ErrPanelAPI, msg)
+		}
+	}
+
+	// Baota 13.x endpoints frequently return top-level status=0 (or omit it) and
+	// nest the actual failure inside {"data":{"status":false,"msg":"..."}} or
+	// {"message":{"status":false,"msg":"..."}}.
+	for _, key := range []string{"data", "message"} {
+		if inner, ok := obj[key].(map[string]any); ok {
+			if st, exists := inner["status"]; exists {
+				if failed, fallback := isBaotaSSLStatusFailure(st); failed {
+					msg := firstNonEmptyString(inner["msg"], inner["result"], inner["data"], extractMsg())
+					if msg == "" {
+						msg = fallback
+					}
+					return msg, fmt.Errorf("%w: %s", ErrPanelAPI, msg)
 				}
-				return msg, fmt.Errorf("%w: %s", ErrPanelAPI, msg)
 			}
 		}
 	}
+
 	return extractMsg(), nil
 }

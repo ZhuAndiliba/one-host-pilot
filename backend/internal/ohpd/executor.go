@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"one-host-pilot/backend/internal/protocol"
@@ -23,7 +25,112 @@ const (
 	MaxComposeFileBytes     = 256 * 1024 // 256 KiB
 	MaxDockerLogsBytes      = 256 * 1024 // 256 KiB
 	MaxCommandOutputBytes   = 8 * 1024   // 8 KiB
+	maxCapturedCommandBytes = 256 * 1024 // hard cap preventing child output OOM
 )
+
+type cappedBuffer struct {
+	mu        sync.Mutex
+	limit     int
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func newCappedBuffer(limit int) *cappedBuffer {
+	if limit <= 0 {
+		limit = maxCapturedCommandBytes
+	}
+	return &cappedBuffer{limit: limit}
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	// Always report full write so child processes never block or get SIGPIPE from buffer capping.
+	return len(p), nil
+}
+
+func (b *cappedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := append([]byte(nil), b.buf.Bytes()...)
+	if b.truncated {
+		out = append(out, []byte("\n... [output truncated]")...)
+	}
+	return out
+}
+
+// sanitizeLocalShellEnv constructs a minimal safe environment for local custom
+// shell hooks, strictly excluding all OHP_* control-plane secrets and database
+// credentials from os.Environ().
+func sanitizeLocalShellEnv(base []string) []string {
+	allowed := map[string]bool{
+		"PATH":    true,
+		"HOME":    true,
+		"USER":    true,
+		"LOGNAME": true,
+		"SHELL":   true,
+		"LANG":    true,
+		"LC_ALL":  true,
+		"LC_CTYPE": true,
+		"TERM":    true,
+		"TZ":      true,
+		"TMPDIR":  true,
+	}
+	out := make([]string, 0, len(allowed))
+	hasPath := false
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(strings.TrimSpace(k))
+		if strings.HasPrefix(upper, "OHP_") || !allowed[upper] {
+			continue
+		}
+		if upper == "PATH" {
+			hasPath = true
+		}
+		out = append(out, entry)
+	}
+	if !hasPath {
+		out = append(out, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	return out
+}
+
+// runLocalCustomShell runs a local post-reload custom shell command with:
+//   - sanitized environment (ZERO OHP_* / DB secrets inherited from ohpd),
+//   - dedicated process group (Setpgid) + negative-PGID kill on cancel/timeout + WaitDelay,
+//   - bounded stdout/stderr capture (cappedBuffer) to prevent OOM.
+func runLocalCustomShell(ctx context.Context, command string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Env = sanitizeLocalShellEnv(os.Environ())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 3 * time.Second
+	cmd.Cancel = func() error {
+		if cmd.Process != nil && cmd.Process.Pid > 0 {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	out := newCappedBuffer(maxCapturedCommandBytes)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	err := cmd.Run()
+	return out.Bytes(), err
+}
 
 var (
 	ErrInvalidTarget          = errors.New("invalid target or parameter")
@@ -120,9 +227,9 @@ func defaultCommandRunner(ctx context.Context, dir string, name string, args ...
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := newCappedBuffer(maxCapturedCommandBytes)
+	cmd.Stdout = out
+	cmd.Stderr = out
 	err := cmd.Run()
 	return out.Bytes(), err
 }

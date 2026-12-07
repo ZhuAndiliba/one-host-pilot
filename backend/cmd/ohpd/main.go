@@ -117,6 +117,11 @@ func runServe(args []string) error {
 	} else if fixedMsgs > 0 || expiredApprs > 0 {
 		log.Printf("ohpd reconciled orphaned claude runs on startup (messages=%d, approvals=%d)", fixedMsgs, expiredApprs)
 	}
+	if fixedCerts, fixedRuns, recErr := store.ReconcileOrphanedCertificateRuns(ctx, time.Now().UTC()); recErr != nil {
+		log.Printf("ohpd warn: reconcile orphaned certificate runs failed: %v", recErr)
+	} else if fixedCerts > 0 || fixedRuns > 0 {
+		log.Printf("ohpd reconciled orphaned certificate runs on startup (certs=%d, runs=%d)", fixedCerts, fixedRuns)
+	}
 	srv := ohpd.NewServer(cfg, store)
 	if syncErr := srv.SyncRegisteredPlugins(ctx); syncErr != nil {
 		log.Printf("ohpd warn: sync registered plugins failed: %v", syncErr)

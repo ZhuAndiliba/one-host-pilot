@@ -142,8 +142,8 @@ watch(
   },
 )
 
-function handleTabChange(next: string) {
-  const tab = parseTabQuery(next)
+function handleTabChange(next: string | number) {
+  const tab = parseTabQuery(String(next))
   activeTab.value = tab
   if (route.query.tab !== tab) {
     void router.replace({ query: { ...route.query, tab } })
@@ -940,7 +940,7 @@ watch(managedCertificates, (certs) => {
                   <div class="flex flex-wrap items-center gap-1.5">
                     <Sparkles class="h-3.5 w-3.5 shrink-0 text-marker" />
                     <span class="font-semibold text-ink">快捷绑定证书部署目标</span>
-                    <Badge variant="accent" size="xs">
+                    <Badge variant="default" size="xs">
                       {{ getDeployTargetTypeShortLabel(pendingBindTarget.targetType) }}
                     </Badge>
                     <Badge variant="outline" size="xs" mono>
@@ -1243,7 +1243,7 @@ watch(managedCertificates, (certs) => {
                       >
                         {{ getAcmeCaLabel(cert.acmeCaProvider) }}
                       </span>
-                      <Badge v-if="hasCnameDelegation(cert)" variant="accent" size="xs">
+                      <Badge v-if="hasCnameDelegation(cert)" variant="default" size="xs">
                         <Link2 class="mr-0.5 h-2.5 w-2.5" />
                         CNAME 委派
                       </Badge>
@@ -1282,12 +1282,20 @@ watch(managedCertificates, (certs) => {
                       :class="
                         cert.daysLeft === null
                           ? 'text-ink-muted'
-                          : cert.daysLeft <= cert.renewBeforeDays
-                            ? 'text-status-warn'
-                            : 'text-ink'
+                          : cert.daysLeft < 0
+                            ? 'text-status-danger'
+                            : cert.daysLeft <= cert.renewBeforeDays
+                              ? 'text-status-warn'
+                              : 'text-ink'
                       "
                     >
-                      <span>{{ cert.daysLeft !== null ? `剩余 ${cert.daysLeft} 天` : '尚未签发' }}</span>
+                      <span>{{
+                        cert.daysLeft === null
+                          ? '尚未签发'
+                          : cert.daysLeft < 0
+                            ? `已过期 ${Math.abs(cert.daysLeft)} 天`
+                            : `剩余 ${cert.daysLeft} 天`
+                      }}</span>
                       <Badge :variant="cert.autoRenew ? 'outline' : 'secondary'" size="xs">
                         {{ cert.autoRenew ? `自动续期 · 提前 ${cert.renewBeforeDays} 天` : '手动续期' }}
                       </Badge>

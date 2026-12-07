@@ -7430,6 +7430,34 @@ export async function handleDemoApiRequest<T>(
       return makeResponse(409, { error: '该托管证书尚未签发，暂无可导出的 PEM 文件' }, rawUrl, accept)
     }
     const part = String(body.part || qs.get('part') || 'fullchain').toLowerCase()
+    const actor = String(body.actor || qs.get('actor') || DEMO_ACTOR)
+    const isSecretPart = part === 'privkey' || part === 'bundle'
+    if (isSecretPart && method !== 'POST') {
+      return makeResponse(405, { error: '导出私钥或打包 ZIP 必须使用 POST 请求并完成二次确认' }, rawUrl, accept)
+    }
+    const action =
+      part === 'privkey'
+        ? 'certificate_export_privkey'
+        : part === 'bundle'
+          ? 'certificate_export_bundle'
+          : 'certificate_export_fullchain'
+    if (isSecretPart && !Boolean(body.viaConfirmation)) {
+      recordAudit({
+        actor,
+        targetType: 'certificate',
+        targetLabel: cert.name,
+        action,
+        result: 'blocked',
+        detail: `导出托管证书「${cert.name}」的敏感私钥文件（${part}）前需要完成二次确认，本次操作已取消。`,
+        viaConfirmation: false,
+      })
+      return makeResponse(
+        400,
+        { error: '导出证书私钥或打包文件前需要完成二次确认，本次操作已取消。' },
+        rawUrl,
+        accept,
+      )
+    }
     const slug = (cert.domains[0] || cert.name).replace(/^\*\./, 'wildcard-').replace(/[^a-z0-9.-]/gi, '-')
     const demoCertPem = [
       '-----BEGIN CERTIFICATE-----',
@@ -7443,20 +7471,14 @@ export async function handleDemoApiRequest<T>(
       `# Demo synthetic placeholder for ${cert.name} (NOT a real private key)`,
       '-----END PRIVATE KEY-----',
     ].join('\n')
-    const action =
-      part === 'privkey'
-        ? 'certificate_export_privkey'
-        : part === 'bundle'
-          ? 'certificate_export_bundle'
-          : 'certificate_export_fullchain'
     recordAudit({
-      actor: String(body.actor || qs.get('actor') || DEMO_ACTOR),
+      actor,
       targetType: 'certificate',
       targetLabel: cert.name,
       action,
       result: 'success',
       detail: `演示模式导出了托管证书「${cert.name}」(${part})，已附带 Cache-Control: no-store 语义并写入审计。`,
-      viaConfirmation: false,
+      viaConfirmation: isSecretPart,
     })
     if (part === 'privkey') {
       return makeResponse(

@@ -605,6 +605,7 @@ type Store interface {
 	GetClaudeApproval(ctx context.Context, id string) (*protocol.ClaudeApprovalDTO, error)
 	DecideClaudeApproval(ctx context.Context, id, status string, now time.Time) (*protocol.ClaudeApprovalDTO, error)
 	ReconcileOrphanedClaudeRuns(ctx context.Context, now time.Time) (int, int, error)
+	ReconcileOrphanedCertificateRuns(ctx context.Context, now time.Time) (int, int, error)
 
 	// System Onboarding & Runtime Auth/Probe Overrides
 	GetSystemOnboarding(ctx context.Context) (*SystemOnboardingRecord, error)

@@ -30,22 +30,108 @@ import (
 	"one-host-pilot/backend/internal/protocol"
 )
 
-var defaultACMEHTTPClient = &http.Client{
-	Timeout: 45 * time.Second,
-	Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+const (
+	certPersistTimeout     = 15 * time.Second
+	certLongHandlerTimeout = 10 * time.Minute
+)
+
+func certPersistContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), certPersistTimeout)
+}
+
+func extendCertWriteDeadline(w http.ResponseWriter, d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
+}
+
+func isBlockedACMEIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	return ip.IsUnspecified() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast()
+}
+
+type httpsOnlyRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (rt httpsOnlyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+		return nil, errors.New("ACME 请求必须严格使用 https:// 协议，已拦截非 HTTPS 降级请求")
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func safeACMEDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isBlockedACMEIP(ip) {
+			return nil, fmt.Errorf("ACME 目标地址 %s 命中受限链路本地/元数据网段，已拦截", ip.String())
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}
+	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(resolved) == 0 {
+		return nil, fmt.Errorf("无法解析 ACME 目标主机名 %q", host)
+	}
+	for _, r := range resolved {
+		if isBlockedACMEIP(r.IP) {
+			return nil, fmt.Errorf("ACME 目标主机 %q 解析到受限链路本地/元数据地址 %s，已拦截", host, r.IP.String())
+		}
+	}
+	var lastErr error
+	for _, r := range resolved {
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(r.IP.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
+}
+
+func newDefaultACMEHTTPClient() *http.Client {
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           safeACMEDialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   4,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
-	},
+	}
+	return &http.Client{
+		Timeout:   45 * time.Second,
+		Transport: httpsOnlyRoundTripper{base: transport},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("ACME 请求重定向次数过多，已中止")
+			}
+			if req == nil || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("ACME 请求禁止重定向至非 https:// 地址")
+			}
+			return nil
+		},
+	}
 }
+
+var defaultACMEHTTPClient = newDefaultACMEHTTPClient()
 
 func (s *Server) effectiveACMEHTTPClient() *http.Client {
 	if s.acmeHTTPClient != nil {
@@ -352,102 +438,170 @@ func computeCertRetryBackoff(consecutiveFailures int) time.Duration {
 	return d
 }
 
-func (s *Server) fulfillDNS01Authorization(
+type preparedDNS01Authz struct {
+	authz     *acme.Authorization
+	lookupKey string
+	challenge *acme.Challenge
+	plan      resolvedDomainValidationPlan
+	txtValue  string
+}
+
+type createdDNS01Record struct {
+	dnsClient *cachedDNSAccountClient
+	zone      dnsprovider.ZoneInfo
+	writeFQDN string
+	recordID  string
+}
+
+// fulfillOrderDNS01Authorizations presents all pending DNS-01 TXT records for an
+// order BEFORE starting TXT propagation polling and CA verification, then cleans
+// up every created TXT record in a single detached-context defer. Batching avoids
+// recursive DNS cache poisoning when multiple authorizations share the same TXT
+// FQDN (e.g. `*.example.com` + `example.com` or a shared CNAME delegation target).
+func (s *Server) fulfillOrderDNS01Authorizations(
 	ctx context.Context,
 	client *acme.Client,
-	authzURL string,
+	authzURLs []string,
 	planByDomain map[string]resolvedDomainValidationPlan,
 	dnsCache map[string]*cachedDNSAccountClient,
 	logBuf *strings.Builder,
 ) error {
-	authz, err := client.GetAuthorization(ctx, authzURL)
-	if err != nil {
-		return fmt.Errorf("获取 ACME 授权状态失败: %w", err)
-	}
-	identDomain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(authz.Identifier.Value), "."))
-	lookupKey := identDomain
-	if authz.Wildcard {
-		lookupKey = "*." + identDomain
-	}
-	if authz.Status == acme.StatusValid {
-		fmt.Fprintf(logBuf, "[acme] authorization already valid for %s\n", lookupKey)
-		return nil
-	}
-
-	var dnsChal *acme.Challenge
-	for _, ch := range authz.Challenges {
-		if ch != nil && ch.Type == "dns-01" {
-			dnsChal = ch
-			break
-		}
-	}
-	if dnsChal == nil {
-		return fmt.Errorf("ACME CA 未为域名 %q 提供 dns-01 挑战", lookupKey)
-	}
-
-	plan, ok := planByDomain[lookupKey]
-	if !ok {
-		plan, ok = planByDomain[identDomain]
-	}
-	if !ok {
-		return fmt.Errorf("未找到域名 %q 对应的 DNS-01 验证配置", lookupKey)
-	}
-
-	txtValue, err := client.DNS01ChallengeRecord(dnsChal.Token)
-	if err != nil {
-		return fmt.Errorf("计算域名 %q 的 DNS-01 摘要失败: %w", lookupKey, err)
-	}
-
-	dnsClient, err := s.getCachedDNSProvider(ctx, plan.DNSAccountID, dnsCache)
-	if err != nil {
-		return err
-	}
-	zone, found := findBestMatchingZone(plan.WriteFQDN, dnsClient.zones)
-	if !found {
-		return fmt.Errorf("在共享 DNS 账号「%s」中未找到匹配 %s 的权威域名 Zone", dnsClient.account.Name, plan.WriteFQDN)
-	}
-
-	rr := dnsprovider.ComputeRR(plan.WriteFQDN, zone.Domain)
-	created, err := dnsClient.provider.CreateRecord(ctx, dnsprovider.UpsertRecordInput{
-		ZoneID:  zone.ZoneID,
-		Domain:  zone.Domain,
-		RR:      rr,
-		Type:    "TXT",
-		Content: txtValue,
-		TTL:     0,
-	})
-	if err != nil {
-		return fmt.Errorf("通过 DNS 账号「%s」写入 TXT 记录 (%s) 失败: %s",
-			dnsClient.account.Name, plan.WriteFQDN, scrubCredsFromError(err, dnsClient.creds))
-	}
-	fmt.Fprintf(logBuf, "[dns-01] created TXT %s (zone=%s, rr=%s, provider=%s)\n",
-		plan.WriteFQDN, zone.Domain, rr, dnsClient.account.Provider)
-
-	// Always attempt cleanup of temporary TXT record on success, failure, or cancellation
-	// using a detached bounded context so cancellation never skips DNS cleanup.
+	var createdRecords []createdDNS01Record
 	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if delErr := dnsClient.provider.DeleteRecord(cleanupCtx, zone.ZoneID, zone.Domain, created.ProviderRecordID); delErr != nil {
-			fmt.Fprintf(logBuf, "[dns-01] cleanup TXT %s warning: %s\n",
-				plan.WriteFQDN, scrubCredsFromError(delErr, dnsClient.creds))
-		} else {
-			fmt.Fprintf(logBuf, "[dns-01] cleaned up TXT %s\n", plan.WriteFQDN)
+		// Always attempt cleanup of EVERY created temporary TXT record on success,
+		// failure, or cancellation using a detached bounded context.
+		for i := len(createdRecords) - 1; i >= 0; i-- {
+			rec := createdRecords[i]
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			delErr := rec.dnsClient.provider.DeleteRecord(cleanupCtx, rec.zone.ZoneID, rec.zone.Domain, rec.recordID)
+			cancel()
+			if delErr != nil {
+				fmt.Fprintf(logBuf, "[dns-01] cleanup TXT %s warning: %s\n",
+					rec.writeFQDN, scrubCredsFromError(delErr, rec.dnsClient.creds))
+			} else {
+				fmt.Fprintf(logBuf, "[dns-01] cleaned up TXT %s\n", rec.writeFQDN)
+			}
 		}
 	}()
 
-	if err := s.waitForTXTPropagation(ctx, plan.WriteFQDN, txtValue); err != nil {
-		return err
-	}
-	fmt.Fprintf(logBuf, "[dns-01] TXT propagation verified for %s\n", plan.WriteFQDN)
+	pending := make([]preparedDNS01Authz, 0, len(authzURLs))
+	for _, authzURL := range authzURLs {
+		authz, err := client.GetAuthorization(ctx, authzURL)
+		if err != nil {
+			return fmt.Errorf("获取 ACME 授权状态失败: %w", err)
+		}
+		identDomain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(authz.Identifier.Value), "."))
+		lookupKey := identDomain
+		if authz.Wildcard {
+			lookupKey = "*." + identDomain
+		}
+		if authz.Status == acme.StatusValid {
+			fmt.Fprintf(logBuf, "[acme] authorization already valid for %s\n", lookupKey)
+			continue
+		}
 
-	if _, err := client.Accept(ctx, dnsChal); err != nil {
-		return fmt.Errorf("提交 ACME dns-01 挑战校验失败 (%s): %w", lookupKey, err)
+		var dnsChal *acme.Challenge
+		for _, ch := range authz.Challenges {
+			if ch != nil && ch.Type == "dns-01" {
+				dnsChal = ch
+				break
+			}
+		}
+		if dnsChal == nil {
+			return fmt.Errorf("ACME CA 未为域名 %q 提供 dns-01 挑战", lookupKey)
+		}
+
+		plan, ok := planByDomain[lookupKey]
+		if !ok {
+			plan, ok = planByDomain[identDomain]
+		}
+		if !ok {
+			return fmt.Errorf("未找到域名 %q 对应的 DNS-01 验证配置", lookupKey)
+		}
+
+		txtValue, err := client.DNS01ChallengeRecord(dnsChal.Token)
+		if err != nil {
+			return fmt.Errorf("计算域名 %q 的 DNS-01 摘要失败: %w", lookupKey, err)
+		}
+
+		dnsClient, err := s.getCachedDNSProvider(ctx, plan.DNSAccountID, dnsCache)
+		if err != nil {
+			return err
+		}
+		zone, found := findBestMatchingZone(plan.WriteFQDN, dnsClient.zones)
+		if !found {
+			return fmt.Errorf("在共享 DNS 账号「%s」中未找到匹配 %s 的权威域名 Zone", dnsClient.account.Name, plan.WriteFQDN)
+		}
+
+		rr := dnsprovider.ComputeRR(plan.WriteFQDN, zone.Domain)
+		ttl := 0
+		if dnsClient.account.Provider == string(dnsprovider.ProviderCloudflare) {
+			ttl = 60
+		}
+		created, err := dnsClient.provider.CreateRecord(ctx, dnsprovider.UpsertRecordInput{
+			ZoneID:  zone.ZoneID,
+			Domain:  zone.Domain,
+			RR:      rr,
+			Type:    "TXT",
+			Content: txtValue,
+			TTL:     ttl,
+		})
+		if err != nil {
+			return fmt.Errorf("通过 DNS 账号「%s」写入 TXT 记录 (%s) 失败: %s",
+				dnsClient.account.Name, plan.WriteFQDN, scrubCredsFromError(err, dnsClient.creds))
+		}
+		createdRecords = append(createdRecords, createdDNS01Record{
+			dnsClient: dnsClient,
+			zone:      zone,
+			writeFQDN: plan.WriteFQDN,
+			recordID:  created.ProviderRecordID,
+		})
+		fmt.Fprintf(logBuf, "[dns-01] created TXT %s (zone=%s, rr=%s, provider=%s)\n",
+			plan.WriteFQDN, zone.Domain, rr, dnsClient.account.Provider)
+
+		pending = append(pending, preparedDNS01Authz{
+			authz:     authz,
+			lookupKey: lookupKey,
+			challenge: dnsChal,
+			plan:      plan,
+			txtValue:  txtValue,
+		})
 	}
-	if _, err := client.WaitAuthorization(ctx, authz.URI); err != nil {
-		return fmt.Errorf("ACME CA dns-01 授权校验失败 (%s): %w", lookupKey, err)
+
+	if len(pending) == 0 {
+		return nil
 	}
-	fmt.Fprintf(logBuf, "[acme] authorization valid for %s\n", lookupKey)
+
+	// Give authoritative DNS servers a short initial grace window in production
+	// before the first recursive LookupTXT to avoid immediate NXDOMAIN negative caching.
+	if s.certDNSPollInterval >= 500*time.Millisecond {
+		grace := s.certDNSPollInterval
+		if grace > 2*time.Second {
+			grace = 2 * time.Second
+		}
+		timer := time.NewTimer(grace)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+
+	for _, item := range pending {
+		if err := s.waitForTXTPropagation(ctx, item.plan.WriteFQDN, item.txtValue); err != nil {
+			return err
+		}
+		fmt.Fprintf(logBuf, "[dns-01] TXT propagation verified for %s\n", item.plan.WriteFQDN)
+
+		if _, err := client.Accept(ctx, item.challenge); err != nil {
+			return fmt.Errorf("提交 ACME dns-01 挑战校验失败 (%s): %w", item.lookupKey, err)
+		}
+		if _, err := client.WaitAuthorization(ctx, item.authz.URI); err != nil {
+			return fmt.Errorf("ACME CA dns-01 授权校验失败 (%s): %w", item.lookupKey, err)
+		}
+		fmt.Fprintf(logBuf, "[acme] authorization valid for %s\n", item.lookupKey)
+	}
 	return nil
 }
 
@@ -492,12 +646,17 @@ func (s *Server) issueManagedCertificate(
 		fmt.Fprintf(&logBuf, "[error] %s\n", errMsg)
 		outStr := truncateOutput([]byte(logBuf.String()))
 
+		persistCtx, cancelPersist := certPersistContext()
+		defer cancelPersist()
+
 		run.Status = protocol.CertRunStatusFailed
 		run.Summary = fmt.Sprintf("证书 %s 失败", action)
 		run.Output = outStr
 		run.ErrorMessage = errMsg
 		run.FinishedAt = &endTime
-		_, _ = s.store.UpdateCertificateRun(ctx, run)
+		if _, uErr := s.store.UpdateCertificateRun(persistCtx, run); uErr != nil && s.logger != nil {
+			s.logger.Printf("ohpd warn: persist failed certificate run %s: %v", run.ID, uErr)
+		}
 
 		// Preserve existing issued certificate PEM/metadata on failed renewal; only update failure tracking.
 		failedState := *cert
@@ -506,12 +665,15 @@ func (s *Server) issueManagedCertificate(
 		failedState.ConsecutiveFailures = cert.ConsecutiveFailures + 1
 		nextRetry := endTime.Add(computeCertRetryBackoff(failedState.ConsecutiveFailures))
 		failedState.NextRetryAt = &nextRetry
-		updatedCert, _ := s.store.UpdateManagedCertificateIssuanceState(ctx, failedState, endTime)
+		updatedCert, uErr := s.store.UpdateManagedCertificateIssuanceState(persistCtx, failedState, endTime)
+		if uErr != nil && s.logger != nil {
+			s.logger.Printf("ohpd warn: persist failed certificate state %s: %v", cert.ID, uErr)
+		}
 		if updatedCert == nil {
 			updatedCert = &failedState
 		}
 
-		auditEntry, _ := s.store.AppendAuditLog(ctx, AuditLogInput{
+		auditEntry, aErr := s.store.AppendAuditLog(persistCtx, AuditLogInput{
 			ID:              NewID("aud"),
 			CreatedAt:       endTime,
 			Actor:           actor,
@@ -523,6 +685,9 @@ func (s *Server) issueManagedCertificate(
 			Detail:          fmt.Sprintf("托管证书「%s」（%s）签发失败：%s", cert.Name, strings.Join(cert.Domains, ", "), errMsg),
 			ViaConfirmation: viaConfirmation,
 		})
+		if aErr != nil && s.logger != nil {
+			s.logger.Printf("ohpd warn: append failed certificate audit log %s: %v", cert.ID, aErr)
+		}
 		return updatedCert, &run, &auditEntry, httpStatus, errors.New(errMsg)
 	}
 
@@ -620,7 +785,9 @@ func (s *Server) issueManagedCertificate(
 				}
 			} else {
 				cleanRegErr := scrubCertSecretText(regErr.Error(), secretsToScrub...)
-				_ = s.store.UpdateACMEAccountRegistration(ctx, acmeAcct.ID, acmeAcct.AccountURI, protocol.ACMEAccountStatusError, cleanRegErr, s.now().UTC())
+				regPersistCtx, cancelRegPersist := certPersistContext()
+				_ = s.store.UpdateACMEAccountRegistration(regPersistCtx, acmeAcct.ID, acmeAcct.AccountURI, protocol.ACMEAccountStatusError, cleanRegErr, s.now().UTC())
+				cancelRegPersist()
 				return failIssuance(http.StatusBadGateway, fmt.Errorf("ACME 账户注册失败: %s", cleanRegErr))
 			}
 		} else if registered != nil {
@@ -628,7 +795,9 @@ func (s *Server) issueManagedCertificate(
 		}
 		if acctURI != "" {
 			client.KID = acme.KeyID(acctURI)
-			_ = s.store.UpdateACMEAccountRegistration(ctx, acmeAcct.ID, acctURI, protocol.ACMEAccountStatusRegistered, "", s.now().UTC())
+			regPersistCtx, cancelRegPersist := certPersistContext()
+			_ = s.store.UpdateACMEAccountRegistration(regPersistCtx, acmeAcct.ID, acctURI, protocol.ACMEAccountStatusRegistered, "", s.now().UTC())
+			cancelRegPersist()
 			fmt.Fprintf(&logBuf, "[acme] account registered (%s)\n", acctURI)
 		}
 	}
@@ -641,21 +810,19 @@ func (s *Server) issueManagedCertificate(
 	fmt.Fprintf(&logBuf, "[acme] order created (%d authorization(s))\n", len(order.AuthzURLs))
 
 	dnsCache := make(map[string]*cachedDNSAccountClient)
-	for _, authzURL := range order.AuthzURLs {
-		if err := s.fulfillDNS01Authorization(ctx, client, authzURL, planByDomain, dnsCache, &logBuf); err != nil {
-			for _, c := range dnsCache {
-				secretsToScrub = append(secretsToScrub,
-					c.creds.CloudflareAPIToken,
-					c.creds.AliyunAccessKeyID,
-					c.creds.AliyunAccessKeySecret,
-					c.creds.TencentCloudSecretID,
-					c.creds.TencentCloudSecretKey,
-					c.creds.DNSPodTokenID,
-					c.creds.DNSPodToken,
-				)
-			}
-			return failIssuance(http.StatusBadGateway, err)
+	if err := s.fulfillOrderDNS01Authorizations(ctx, client, order.AuthzURLs, planByDomain, dnsCache, &logBuf); err != nil {
+		for _, c := range dnsCache {
+			secretsToScrub = append(secretsToScrub,
+				c.creds.CloudflareAPIToken,
+				c.creds.AliyunAccessKeyID,
+				c.creds.AliyunAccessKeySecret,
+				c.creds.TencentCloudSecretID,
+				c.creds.TencentCloudSecretKey,
+				c.creds.DNSPodTokenID,
+				c.creds.DNSPodToken,
+			)
 		}
+		return failIssuance(http.StatusBadGateway, err)
 	}
 
 	// 5. Generate local keypair & CSR, finalize order, and run local x509 validation.
@@ -711,7 +878,10 @@ func (s *Server) issueManagedCertificate(
 	nextState.ConsecutiveFailures = 0
 	nextState.NextRetryAt = nil
 
-	updatedCert, err := s.store.UpdateManagedCertificateIssuanceState(ctx, nextState, finishedAt)
+	persistCtx, cancelPersist := certPersistContext()
+	defer cancelPersist()
+
+	updatedCert, err := s.store.UpdateManagedCertificateIssuanceState(persistCtx, nextState, finishedAt)
 	if err != nil {
 		return failIssuance(http.StatusInternalServerError, fmt.Errorf("持久化签发证书失败: %w", err))
 	}
@@ -723,9 +893,11 @@ func (s *Server) issueManagedCertificate(
 	run.ErrorMessage = ""
 	run.CertFingerprint = bundle.Fingerprint
 	run.FinishedAt = &finishedAt
-	_, _ = s.store.UpdateCertificateRun(ctx, run)
+	if _, uErr := s.store.UpdateCertificateRun(persistCtx, run); uErr != nil && s.logger != nil {
+		s.logger.Printf("ohpd warn: persist succeeded certificate run %s: %v", run.ID, uErr)
+	}
 
-	auditEntry, _ := s.store.AppendAuditLog(ctx, AuditLogInput{
+	auditEntry, aErr := s.store.AppendAuditLog(persistCtx, AuditLogInput{
 		ID:              NewID("aud"),
 		CreatedAt:       finishedAt,
 		Actor:           actor,
@@ -737,6 +909,9 @@ func (s *Server) issueManagedCertificate(
 		Detail:          fmt.Sprintf("已为托管证书「%s」（%s）完成 %s，颁发者=%s，指纹=%s，到期=%s。", cert.Name, strings.Join(cert.Domains, ", "), action, bundle.Issuer, bundle.Fingerprint[:16], bundle.NotAfter.Format(time.RFC3339)),
 		ViaConfirmation: viaConfirmation,
 	})
+	if aErr != nil && s.logger != nil {
+		s.logger.Printf("ohpd warn: append succeeded certificate audit log %s: %v", cert.ID, aErr)
+	}
 
 	return updatedCert, &run, &auditEntry, http.StatusOK, nil
 }
@@ -749,6 +924,7 @@ func (s *Server) handleIssueManagedCertificate(w http.ResponseWriter, r *http.Re
 	if !s.RequirePluginEnabled(w, r, certificatesPluginID) {
 		return
 	}
+	extendCertWriteDeadline(w, certLongHandlerTimeout)
 	certID := strings.TrimSpace(r.PathValue("id"))
 	existing, err := s.store.GetManagedCertificate(r.Context(), certID)
 	if err != nil {
@@ -855,7 +1031,13 @@ func (s *Server) handleIssueManagedCertificate(w http.ResponseWriter, r *http.Re
 
 	var certDTO *protocol.ManagedCertificateDTO
 	if updatedCert != nil {
-		d, _ := s.buildManagedCertificateDTOWithTargets(r.Context(), updatedCert, s.now().UTC())
+		dtoCtx := r.Context()
+		var cancelDTO context.CancelFunc
+		if dtoCtx.Err() != nil {
+			dtoCtx, cancelDTO = certPersistContext()
+			defer cancelDTO()
+		}
+		d, _ := s.buildManagedCertificateDTOWithTargets(dtoCtx, updatedCert, s.now().UTC())
 		certDTO = &d
 	}
 	var runDTO *protocol.CertificateRunDTO

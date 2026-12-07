@@ -140,10 +140,13 @@ const importDomainOptions = computed<SelectOption[]>(() => [
 
 const importEndpointOptions = computed<SelectOption[]>(() => [
   { value: '', label: '选择已有主机名入口…' },
-  ...hostnameEndpoints.value.map((ep) => ({
-    value: ep.id,
-    label: `${ep.fqdn}${ep.linkedServiceName ? ` · ${ep.linkedServiceName}` : ''}`,
-  })),
+  ...hostnameEndpoints.value.map((ep) => {
+    const linkedServiceName = ep.linkedServiceId ? opsStore.serviceById(ep.linkedServiceId)?.name : undefined
+    return {
+      value: ep.id,
+      label: `${ep.fqdn}${linkedServiceName ? ` · ${linkedServiceName}` : ''}`,
+    }
+  }),
 ])
 
 const effectiveCnameItems = computed<VerifyCNAMEDelegationItemInput[]>(() => {
@@ -558,7 +561,7 @@ async function handleSubmit() {
           <Badge
             v-for="dom in parsedDomains"
             :key="dom"
-            :variant="dom.startsWith('*.') ? 'accent' : 'secondary'"
+            :variant="dom.startsWith('*.') ? 'default' : 'secondary'"
             size="xs"
             mono
           >
@@ -686,7 +689,7 @@ async function handleSubmit() {
                 <div class="flex min-w-0 items-center gap-1.5">
                   <span class="font-mono-num truncate font-medium text-ink">{{ dom }}</span>
                   <Badge
-                    :variant="getDomainOverride(dom).enabled ? 'accent' : 'secondary'"
+                    :variant="getDomainOverride(dom).enabled ? 'default' : 'secondary'"
                     size="xs"
                   >
                     {{

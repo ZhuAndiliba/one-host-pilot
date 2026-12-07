@@ -1605,7 +1605,7 @@ export const ohpApi = {
         method: 'POST',
         body: JSON.stringify(payload ?? {}),
         timeoutMs: 180_000,
-        acceptStatuses: [400, 409, 502],
+        acceptStatuses: [400, 409, 500, 502],
       },
     )
     if (!data || typeof data !== 'object' || !('ok' in data)) {
@@ -1817,6 +1817,7 @@ export const ohpApi = {
     certId: string,
     part: CertDownloadPart,
     actor = 'admin',
+    viaConfirmation = false,
   ): Promise<{ blob: Blob; filename: string }> {
     const encoded = encodeURIComponent(certId)
     const url = `${API_BASE}/certificates/${encoded}/download`
@@ -1828,7 +1829,7 @@ export const ohpApi = {
         content: string
       }>(url, {
         method: 'POST',
-        body: JSON.stringify({ part, actor }),
+        body: JSON.stringify({ part, actor, viaConfirmation }),
       })
       const blob = new Blob([data.content], {
         type: data.contentType || 'application/x-pem-file; charset=utf-8',
@@ -1843,7 +1844,7 @@ export const ohpApi = {
         'Content-Type': 'application/json',
         Accept: part === 'bundle' ? 'application/zip, application/json' : 'application/x-pem-file, application/json',
       },
-      body: JSON.stringify({ part, actor }),
+      body: JSON.stringify({ part, actor, viaConfirmation }),
     })
 
     if (!res.ok) {

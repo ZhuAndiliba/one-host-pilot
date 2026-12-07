@@ -360,7 +360,7 @@ function hostStatusBadge(status: string | undefined): { label: string; variant: 
             <span class="text-ink-muted">宝塔站点：</span>
             <span class="font-mono-num font-medium text-ink">{{ target.config.siteName || '—' }}</span>
             <Badge
-              :variant="target.config.siteType === 'docker' ? 'accent' : 'secondary'"
+              :variant="target.config.siteType === 'docker' ? 'default' : 'secondary'"
               size="xs"
             >
               {{ getBtSiteTypeLabel(target.config.siteType) }}

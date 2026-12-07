@@ -921,7 +921,11 @@ function formatNsCompact(nameservers: string[]): string {
                             size="xs"
                           >
                             <template v-if="domainCertSummaryMap[dom.id]!.primaryCert!.daysLeft !== null">
-                              剩 {{ domainCertSummaryMap[dom.id]!.primaryCert!.daysLeft }} 天
+                              {{
+                                domainCertSummaryMap[dom.id]!.primaryCert!.daysLeft! < 0
+                                  ? '已过期'
+                                  : `剩 ${domainCertSummaryMap[dom.id]!.primaryCert!.daysLeft} 天`
+                              }}
                             </template>
                             <template v-else>
                               {{ getCertStatusMeta(domainCertSummaryMap[dom.id]!.primaryCert!.status).label }}
@@ -1157,7 +1161,22 @@ function formatNsCompact(nameservers: string[]): string {
                     >
                       <ShieldCheck class="h-3.5 w-3.5 shrink-0" />
                       <span class="font-mono-num min-w-0 flex-1 truncate font-medium">
-                        TLS 观测漂移 · 控制面 {{ card.managedCert.daysLeft }} 天 / 观测 {{ card.ep.tlsDaysLeft ?? '缺测' }} 天
+                        TLS 观测漂移 · 控制面
+                        {{
+                          card.managedCert.daysLeft === null
+                            ? '未签发'
+                            : card.managedCert.daysLeft < 0
+                              ? `已过期 ${Math.abs(card.managedCert.daysLeft)} 天`
+                              : `${card.managedCert.daysLeft} 天`
+                        }}
+                        / 观测
+                        {{
+                          card.ep.tlsDaysLeft === null
+                            ? '缺测'
+                            : card.ep.tlsDaysLeft < 0
+                              ? `已过期 ${Math.abs(card.ep.tlsDaysLeft)} 天`
+                              : `${card.ep.tlsDaysLeft} 天`
+                        }}
                       </span>
                     </div>
                   </div>

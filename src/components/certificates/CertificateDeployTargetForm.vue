@@ -384,7 +384,7 @@ async function handleSubmit() {
         <span class="text-[12.5px] font-semibold text-ink">
           {{ isEditMode ? `编辑部署目标 · ${editingTarget?.name}` : '添加证书部署目标' }}
         </span>
-        <Badge v-if="!isEditMode && prefill" variant="accent" size="xs">已自动带入主机站点上下文</Badge>
+        <Badge v-if="!isEditMode && prefill" variant="default" size="xs">已自动带入主机站点上下文</Badge>
         <Badge v-if="isCustomShell" variant="warn" size="xs">保存需二次确认</Badge>
       </div>
       <button

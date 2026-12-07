@@ -560,7 +560,21 @@ function openClaudeForDomain() {
                   {{ item.ep.fqdn }}
                 </button>
                 <span class="font-mono-num">
-                  控制面剩 {{ item.cert.daysLeft ?? '—' }} 天 / 线上观测剩 {{ item.ep.tlsDaysLeft ?? '缺测' }} 天
+                  {{
+                    item.cert.daysLeft === null
+                      ? '控制面未签发'
+                      : item.cert.daysLeft < 0
+                        ? `控制面已过期 ${Math.abs(item.cert.daysLeft)} 天`
+                        : `控制面剩 ${item.cert.daysLeft} 天`
+                  }}
+                  /
+                  {{
+                    item.ep.tlsDaysLeft === null
+                      ? '线上观测缺测'
+                      : item.ep.tlsDaysLeft < 0
+                        ? `线上观测已过期 ${Math.abs(item.ep.tlsDaysLeft)} 天`
+                        : `线上观测剩 ${item.ep.tlsDaysLeft} 天`
+                  }}
                 </span>
               </div>
             </div>
@@ -598,7 +612,13 @@ function openClaudeForDomain() {
                 </div>
                 <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-ink-muted">
                   <span class="font-mono-num text-ink-2">
-                    {{ cert.daysLeft !== null ? `控制面剩余 ${cert.daysLeft} 天` : '尚未签发' }}
+                    {{
+                      cert.daysLeft === null
+                        ? '尚未签发'
+                        : cert.daysLeft < 0
+                          ? `控制面已过期 ${Math.abs(cert.daysLeft)} 天`
+                          : `控制面剩余 ${cert.daysLeft} 天`
+                    }}
                   </span>
                   <span class="font-mono-num">
                     {{ cert.targetSummary.total > 0 ? `${cert.targetSummary.synced}/${cert.targetSummary.total} 目标已同步` : '仅托管模式' }}

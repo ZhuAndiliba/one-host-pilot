@@ -4,6 +4,7 @@ import { AlertTriangle, FileKey2, RefreshCw, Sparkles, Terminal } from 'lucide-v
 import { Badge, Input, Select, Switch } from '@/components/ui'
 import { ohpApi } from '@/lib/api'
 import { CERT_HOST_RELOAD_META } from '@/stores/certificates'
+import { useOpsStore } from '@/stores/ops'
 import type {
   CertHostReloadAction,
   HostDetailBundle,
@@ -21,6 +22,7 @@ const emit = defineEmits<{
   suggestName: [name: string]
 }>()
 
+const opsStore = useOpsStore()
 const hostDetailCache = new Map<string, HostDetailBundle>()
 const hostDetail = shallowRef<HostDetailBundle | null>(null)
 const loadingHostDetail = ref(false)
@@ -46,7 +48,12 @@ const nginxSiteOptions = computed(() => {
   for (const site of nginxSites.value) {
     const domains = site.serverNames.length > 0 ? site.serverNames.slice(0, 2).join(', ') : site.name
     const hasPaths = Boolean(site.sslCertificatePath || site.sslCertificateKeyPath)
-    const tlsHint = typeof site.tlsDaysLeft === 'number' ? ` · 观测剩余 ${site.tlsDaysLeft} 天` : ''
+    const tlsHint =
+      typeof site.tlsDaysLeft === 'number'
+        ? site.tlsDaysLeft < 0
+          ? ` · 观测已过期 ${Math.abs(site.tlsDaysLeft)} 天`
+          : ` · 观测剩余 ${site.tlsDaysLeft} 天`
+        : ''
     const pathHint = hasPaths ? '' : '（未配置 SSL 路径）'
     opts.push({
       value: site.id,
@@ -154,7 +161,7 @@ function handleSelectNginxSite(siteId: string) {
     nextPatch.reloadAction = 'nginx_reload'
   }
   patchConfig(nextPatch)
-  const hostLabel = hostDetail.value?.node?.name || props.hostId
+  const hostLabel = opsStore.serverById(props.hostId)?.name || props.hostId
   emit('suggestName', `${hostLabel} · ${site.name}`)
 }
 

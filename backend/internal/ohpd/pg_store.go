@@ -3372,6 +3372,14 @@ func (s *PGStore) UpdateDNSProviderAccountTestResult(ctx context.Context, id str
 	return nil
 }
 
+func isPGForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23503" || pgErr.Code == "23001"
+	}
+	return false
+}
+
 func (s *PGStore) DeleteDNSProviderAccount(ctx context.Context, id string, now time.Time) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -3380,7 +3388,7 @@ func (s *PGStore) DeleteDNSProviderAccount(ctx context.Context, id string, now t
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var provider string
-	if err := tx.QueryRow(ctx, `SELECT provider FROM dns_provider_accounts WHERE id = $1`, id).Scan(&provider); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT provider FROM dns_provider_accounts WHERE id = $1 FOR UPDATE`, id).Scan(&provider); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -3418,6 +3426,9 @@ func (s *PGStore) DeleteDNSProviderAccount(ctx context.Context, id string, now t
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM dns_provider_accounts WHERE id = $1`, id); err != nil {
+		if isPGForeignKeyViolation(err) {
+			return ErrResourceInUse
+		}
 		return fmt.Errorf("delete dns account %s: %w", id, err)
 	}
 
@@ -4088,6 +4099,32 @@ func (s *PGStore) ReconcileOrphanedClaudeRuns(ctx context.Context, now time.Time
 	return int(msgTag.RowsAffected()), int(apprTag.RowsAffected()), nil
 }
 
+func (s *PGStore) ReconcileOrphanedCertificateRuns(ctx context.Context, now time.Time) (int, int, error) {
+	ts := now.UTC()
+	certTag, err := s.pool.Exec(ctx, `
+		UPDATE managed_certificates
+		SET status = 'failed',
+		    last_error = CASE WHEN last_error = '' THEN '控制面重启，证书签发任务已中断' ELSE last_error END,
+		    consecutive_failures = GREATEST(consecutive_failures, 1),
+		    updated_at = $1
+		WHERE status = 'issuing'
+	`, ts)
+	if err != nil {
+		return 0, 0, fmt.Errorf("reconcile orphaned issuing managed certificates: %w", err)
+	}
+	runTag, err := s.pool.Exec(ctx, `
+		UPDATE certificate_runs
+		SET status = 'failed',
+		    error_message = CASE WHEN error_message = '' THEN '控制面重启，证书执行任务已中断' ELSE error_message END,
+		    finished_at = COALESCE(finished_at, $1)
+		WHERE status = 'running'
+	`, ts)
+	if err != nil {
+		return int(certTag.RowsAffected()), 0, fmt.Errorf("reconcile orphaned running certificate runs: %w", err)
+	}
+	return int(certTag.RowsAffected()), int(runTag.RowsAffected()), nil
+}
+
 // ============================================================================
 // System Onboarding & Runtime Auth/Probe Overrides
 // ============================================================================
@@ -4671,12 +4708,12 @@ func (s *PGStore) DeleteACMEAccount(ctx context.Context, id string) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM acme_accounts WHERE id = $1)`, cleanID).Scan(&exists); err != nil {
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM acme_accounts WHERE id = $1 FOR UPDATE`, cleanID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		return fmt.Errorf("check acme account %s: %w", cleanID, err)
-	}
-	if !exists {
-		return ErrNotFound
 	}
 
 	var refCount int
@@ -4689,6 +4726,9 @@ func (s *PGStore) DeleteACMEAccount(ctx context.Context, id string) error {
 
 	tag, err := tx.Exec(ctx, `DELETE FROM acme_accounts WHERE id = $1`, cleanID)
 	if err != nil {
+		if isPGForeignKeyViolation(err) {
+			return ErrResourceInUse
+		}
 		return fmt.Errorf("delete acme account %s: %w", cleanID, err)
 	}
 	if tag.RowsAffected() == 0 {

@@ -132,6 +132,12 @@ const driftCount = computed(
     observedNginxSites.value.filter((item) => item.drift.drifted).length,
 )
 
+const alignedCount = computed(
+  () =>
+    observedEndpoints.value.filter((item) => item.drift.kind === 'aligned').length +
+    observedNginxSites.value.filter((item) => item.drift.kind === 'aligned').length,
+)
+
 const hasSevereDrift = computed(
   () =>
     observedEndpoints.value.some((item) => item.drift.severity === 'danger') ||
@@ -337,6 +343,17 @@ async function handleVerifyCname() {
 
 async function handleDownload(part: CertDownloadPart) {
   if (!props.cert || downloadingPart.value) return
+  if (part === 'privkey' || part === 'bundle') {
+    certStore.requestDownloadCertificatePemWithConfirm(props.cert, part, {
+      onStart: () => {
+        downloadingPart.value = part
+      },
+      onFinish: () => {
+        downloadingPart.value = null
+      },
+    })
+    return
+  }
   downloadingPart.value = part
   try {
     await certStore.downloadCertificatePem(props.cert, part)
@@ -467,7 +484,7 @@ async function handleDownload(part: CertDownloadPart) {
             <div class="text-[10.5px] text-ink-muted">有效期与续期策略</div>
             <div class="font-mono-num mt-0.5 font-medium text-ink">
               <template v-if="cert.daysLeft !== null">
-                剩余 {{ cert.daysLeft }} 天（至 {{ formatTimeShort(cert.certNotAfter) }}）
+                {{ formatObservedDays(cert.daysLeft) }}（至 {{ formatTimeShort(cert.certNotAfter) }}）
               </template>
               <template v-else>尚未签发</template>
               <span class="ml-1.5 text-[11px] font-normal text-ink-muted">
@@ -497,7 +514,7 @@ async function handleDownload(part: CertDownloadPart) {
           <Badge
             v-for="d in cert.domains"
             :key="d"
-            :variant="d.startsWith('*.') ? 'accent' : 'secondary'"
+            :variant="d.startsWith('*.') ? 'default' : 'secondary'"
             size="xs"
             mono
           >
@@ -533,11 +550,18 @@ async function handleDownload(part: CertDownloadPart) {
               发现 {{ driftCount }} 处观测漂移
             </Badge>
             <Badge
-              v-else-if="observedEndpoints.length > 0 || observedNginxSites.length > 0"
+              v-else-if="alignedCount > 0"
               variant="ok"
               size="xs"
             >
               观测一致
+            </Badge>
+            <Badge
+              v-else-if="observedEndpoints.length > 0 || observedNginxSites.length > 0"
+              variant="secondary"
+              size="xs"
+            >
+              {{ cert.hasCertificate ? '观测缺测' : '待签发比对' }}
             </Badge>
             <Badge variant="outline" size="xs">独立只读 · 绝不覆写</Badge>
           </div>
@@ -549,7 +573,7 @@ async function handleDownload(part: CertDownloadPart) {
             <div class="text-[10.5px] text-ink-muted">控制面已签发证书（意图状态）</div>
             <div class="font-mono-num mt-0.5 text-xs font-semibold text-ink">
               <template v-if="cert.hasCertificate && cert.daysLeft !== null">
-                剩余 {{ cert.daysLeft }} 天
+                {{ formatObservedDays(cert.daysLeft) }}
                 <span class="font-normal text-ink-muted">（至 {{ formatTimeShort(cert.certNotAfter) }}）</span>
               </template>
               <template v-else>尚未签发</template>
@@ -731,7 +755,7 @@ async function handleDownload(part: CertDownloadPart) {
             @click="handleDownload('privkey')"
           >
             <FileKey2 class="h-3 w-3" />
-            <span>{{ downloadingPart === 'privkey' ? '导出中…' : '导出 privkey.pem（记审计）' }}</span>
+            <span>{{ downloadingPart === 'privkey' ? '导出中…' : '导出 privkey.pem（需确认）' }}</span>
           </Button>
 
           <Button
@@ -741,7 +765,7 @@ async function handleDownload(part: CertDownloadPart) {
             @click="handleDownload('bundle')"
           >
             <Archive class="h-3 w-3" />
-            <span>{{ downloadingPart === 'bundle' ? '打包中…' : '下载打包 ZIP（记审计）' }}</span>
+            <span>{{ downloadingPart === 'bundle' ? '打包中…' : '下载打包 ZIP（需确认）' }}</span>
           </Button>
         </div>
       </section>
@@ -841,7 +865,7 @@ async function handleDownload(part: CertDownloadPart) {
                 <span class="font-medium text-ink">{{ runActionLabel(run.action, run.triggerSource) }}</span>
                 <Badge
                   v-if="run.actor === 'system:cert-renewer' || run.triggerSource === 'system:cert-renewer'"
-                  variant="accent"
+                  variant="default"
                   size="xs"
                 >
                   自动巡检
