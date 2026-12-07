@@ -45,6 +45,8 @@ import type {
   HostnameEndpoint,
   HostSSHConfig,
   KernelInfoResponse,
+  UpdateMetricRetentionResponse,
+  PruneMetricSnapshotsResponse,
   ListeningPort,
   NetworkLiveResponse,
   NginxSite,
@@ -996,7 +998,36 @@ export const ohpApi = {
       availableArtifacts: Array.isArray(data?.availableArtifacts)
         ? data.availableArtifacts
         : [],
+      metricRetentionDays: typeof data?.metricRetentionDays === 'number' ? data.metricRetentionDays : 30,
+      metricRetentionSource: data?.metricRetentionSource || 'env',
+      envMetricRetentionDays: typeof data?.envMetricRetentionDays === 'number' ? data.envMetricRetentionDays : 30,
+      databaseSizeBytes: typeof data?.databaseSizeBytes === 'number' ? data.databaseSizeBytes : 0,
+      metricTableSizeBytes: typeof data?.metricTableSizeBytes === 'number' ? data.metricTableSizeBytes : 0,
+      metricSnapshotRows: typeof data?.metricSnapshotRows === 'number' ? data.metricSnapshotRows : 0,
     }
+  },
+
+  async updateMetricRetention(
+    retentionDays: number,
+    actor = 'admin',
+  ): Promise<UpdateMetricRetentionResponse> {
+    const { data } = await requestJson<UpdateMetricRetentionResponse>('/system/metrics/retention', {
+      method: 'PUT',
+      body: JSON.stringify({ retentionDays, actor }),
+    })
+    return data
+  },
+
+  async pruneMetricSnapshots(
+    viaConfirmation: boolean,
+    actor = 'admin',
+  ): Promise<PruneMetricSnapshotsResponse> {
+    const { data } = await requestJson<PruneMetricSnapshotsResponse>('/system/metrics/prune', {
+      method: 'POST',
+      body: JSON.stringify({ viaConfirmation, actor }),
+      timeoutMs: 65_000,
+    })
+    return data
   },
 
   async registerHost(payload: RegisterHostRequest): Promise<RegisterHostResponse> {

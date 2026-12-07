@@ -99,6 +99,9 @@ const DEMO_EMBEDDED_PROBE_VERSION = '0.3.2'
 
 let demoMasterVersion = DEMO_INITIAL_MASTER_VERSION
 let demoUpgradeTimer: ReturnType<typeof setTimeout> | null = null
+let demoMetricRetentionDays = 30
+let demoMetricRetentionSource: 'env' | 'db' = 'env'
+let demoMetricSnapshotRows = 42860
 
 interface DemoState {
   hosts: ServerNode[]
@@ -2932,6 +2935,9 @@ export function resetDemoState(): void {
     demoUpgradeTimer = null
   }
   demoMasterVersion = DEMO_INITIAL_MASTER_VERSION
+  demoMetricRetentionDays = 30
+  demoMetricRetentionSource = 'env'
+  demoMetricSnapshotRows = 42860
   state = createInitialDemoState()
   if (typeof sessionStorage !== 'undefined') {
     try {
@@ -3182,6 +3188,7 @@ export async function handleDemoApiRequest<T>(
     )
   }
   if (pathname === '/api/v1/kernel/info' && method === 'GET') {
+    const tableBytes = demoMetricSnapshotRows * 456
     const info: KernelInfoResponse = {
       version: demoMasterVersion,
       masterPublicKey: DEMO_MASTER_PUBKEY,
@@ -3192,8 +3199,70 @@ export async function handleDemoApiRequest<T>(
       availableArtifacts: ['linux-amd64', 'linux-arm64'],
       listenAddr: '127.0.0.1:18090',
       defaultProbeServerUrl: 'https://demo.ops-demo.dev:19114',
+      metricRetentionDays: demoMetricRetentionDays,
+      metricRetentionSource: demoMetricRetentionSource,
+      envMetricRetentionDays: 30,
+      databaseSizeBytes: tableBytes + 11 * 1024 * 1024,
+      metricTableSizeBytes: tableBytes,
+      metricSnapshotRows: demoMetricSnapshotRows,
     }
     return makeResponse(200, info, rawUrl, accept)
+  }
+  if (pathname === '/api/v1/system/metrics/retention' && method === 'PUT') {
+    const days = Number(body.retentionDays)
+    if (!Number.isInteger(days) || days < 0 || days > 3650) {
+      return makeResponse(400, { error: '历史采样保留天数需在 0 到 3650 之间（0 表示不自动清理）' }, rawUrl, accept)
+    }
+    demoMetricRetentionDays = days
+    demoMetricRetentionSource = 'db'
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      targetType: 'system',
+      targetLabel: '历史采样保留策略',
+      action: 'metric_retention_update',
+      result: 'success',
+      detail: days === 0
+        ? '已关闭历史采样自动清理（保留天数设为 0）。'
+        : `已将历史采样保留天数更新为 ${days} 天（演示模式）。`,
+      viaConfirmation: true,
+    })
+    return makeResponse(200, {
+      ok: true,
+      metricRetentionDays: demoMetricRetentionDays,
+      metricRetentionSource: demoMetricRetentionSource,
+      envMetricRetentionDays: 30,
+      auditLog,
+    }, rawUrl, accept)
+  }
+  if (pathname === '/api/v1/system/metrics/prune' && method === 'POST') {
+    if (!body.viaConfirmation) {
+      return makeResponse(400, { error: '执行清理过期历史采样前需要完成二次确认' }, rawUrl, accept)
+    }
+    if (demoMetricRetentionDays <= 0) {
+      return makeResponse(400, { error: '当前已关闭自动清理（保留天数为 0），请先设置保留天数后再执行清理' }, rawUrl, accept)
+    }
+    const targetKeep = Math.min(demoMetricSnapshotRows, Math.max(3, demoMetricRetentionDays * 3 * 240))
+    const deletedRows = Math.max(0, demoMetricSnapshotRows - targetKeep)
+    demoMetricSnapshotRows -= deletedRows
+    const tableBytes = demoMetricSnapshotRows * 456
+    const auditLog = recordAudit({
+      actor: String(body.actor || DEMO_ACTOR),
+      targetType: 'system',
+      targetLabel: '历史采样数据',
+      action: 'metric_snapshots_prune',
+      result: 'success',
+      detail: `已清理 ${deletedRows} 条超过 ${demoMetricRetentionDays} 天的过期历史采样（演示模式），当前剩余 ${demoMetricSnapshotRows} 条。`,
+      viaConfirmation: true,
+    })
+    return makeResponse(200, {
+      ok: true,
+      deletedRows,
+      retentionDays: demoMetricRetentionDays,
+      databaseSizeBytes: tableBytes + 11 * 1024 * 1024,
+      metricTableSizeBytes: tableBytes,
+      metricSnapshotRows: demoMetricSnapshotRows,
+      auditLog,
+    }, rawUrl, accept)
   }
   if (pathname === '/api/v1/system/update-check' && method === 'GET') {
     const outdatedProbeHosts: OutdatedProbeHostDTO[] = state.hosts

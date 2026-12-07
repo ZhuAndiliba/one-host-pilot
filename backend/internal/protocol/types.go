@@ -1113,6 +1113,40 @@ type KernelInfoResponse struct {
 	AvailableArtifacts     []string `json:"availableArtifacts"`
 	ListenAddr             string   `json:"listenAddr"`
 	DefaultProbeServerURL  string   `json:"defaultProbeServerUrl,omitempty"`
+	MetricRetentionDays    int      `json:"metricRetentionDays"`
+	MetricRetentionSource  string   `json:"metricRetentionSource"`
+	EnvMetricRetentionDays int      `json:"envMetricRetentionDays"`
+	DatabaseSizeBytes      int64    `json:"databaseSizeBytes"`
+	MetricTableSizeBytes   int64    `json:"metricTableSizeBytes"`
+	MetricSnapshotRows     int64    `json:"metricSnapshotRows"`
+}
+
+type UpdateMetricRetentionRequest struct {
+	RetentionDays int    `json:"retentionDays"`
+	Actor         string `json:"actor,omitempty"`
+}
+
+type UpdateMetricRetentionResponse struct {
+	OK                     bool          `json:"ok"`
+	MetricRetentionDays    int           `json:"metricRetentionDays"`
+	MetricRetentionSource  string        `json:"metricRetentionSource"`
+	EnvMetricRetentionDays int           `json:"envMetricRetentionDays"`
+	AuditLog               AuditLogEntry `json:"auditLog"`
+}
+
+type PruneMetricSnapshotsRequest struct {
+	ViaConfirmation bool   `json:"viaConfirmation"`
+	Actor           string `json:"actor,omitempty"`
+}
+
+type PruneMetricSnapshotsResponse struct {
+	OK                   bool          `json:"ok"`
+	DeletedRows          int64         `json:"deletedRows"`
+	RetentionDays        int           `json:"retentionDays"`
+	DatabaseSizeBytes    int64         `json:"databaseSizeBytes"`
+	MetricTableSizeBytes int64         `json:"metricTableSizeBytes"`
+	MetricSnapshotRows   int64         `json:"metricSnapshotRows"`
+	AuditLog             AuditLogEntry `json:"auditLog"`
 }
 
 // PluginSettingsDTO returns scoped generic plugin settings, non-sensitive config,

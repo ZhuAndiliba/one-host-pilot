@@ -623,10 +623,31 @@ if [[ "${HEALTH_OK}" -ne 1 ]]; then
   exit 1
 fi
 
+OLD_IMG_IDS=()
+if [[ -f "${ROLLBACK_META}" ]]; then
+  while IFS=$'\t' read -r svc img_ref img_id; do
+    [[ -n "${img_id}" ]] && OLD_IMG_IDS+=("${img_id}")
+  done < "${ROLLBACK_META}"
+fi
 rm -f "${ENV_BAK}" "${ROLLBACK_META}"
 for svc in "${SERVICES[@]}"; do
   docker rmi "ohp-rollback/${svc}:prev" >/dev/null 2>&1 || true
 done
+for old_id in "${OLD_IMG_IDS[@]}"; do
+  in_use=0
+  for svc in "${SERVICES[@]}"; do
+    cur_cid="$(docker compose "${ENV_ARGS[@]}" -f "${COMPOSE_FILE}" ps -q "${svc}" 2>/dev/null | head -n1 || true)"
+    cur_id="$([[ -n "${cur_cid}" ]] && docker inspect --format '{{.Image}}' "${cur_cid}" 2>/dev/null || true)"
+    if [[ "${cur_id}" == "${old_id}" ]]; then
+      in_use=1
+      break
+    fi
+  done
+  if [[ "${in_use}" -eq 0 ]]; then
+    docker rmi "${old_id}" >/dev/null 2>&1 || true
+  fi
+done
+docker image prune -f --filter "until=24h" >/dev/null 2>&1 || true
 echo "[$(date '+%%F %%T')] UPGRADE_OK"
 `, ShellQuote(composeDir), svcArgs, ShellQuote(selfUpgradeLogPath))
 }

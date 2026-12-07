@@ -353,3 +353,20 @@ func registerAndReportHost(
 	}
 	return reg
 }
+
+func TestBuildSelfUpgradeApplyScript_PrunesReplacedAndDanglingImagesAfterHealthOK(t *testing.T) {
+	script := buildSelfUpgradeApplyScript("/opt/one-host-pilot", []string{"ohp-api", "ohp-web", "ohp-claude"})
+
+	healthCheckIdx := strings.Index(script, `if [[ "${HEALTH_OK}" -ne 1 ]]; then`)
+	oldIdsIdx := strings.Index(script, `OLD_IMG_IDS=()`)
+	rmiOldIdx := strings.Index(script, `docker rmi "${old_id}"`)
+	pruneIdx := strings.Index(script, `docker image prune -f --filter "until=24h"`)
+	okIdx := strings.Index(script, `UPGRADE_OK`)
+
+	if healthCheckIdx < 0 || oldIdsIdx < 0 || rmiOldIdx < 0 || pruneIdx < 0 || okIdx < 0 {
+		t.Fatalf("expected post-health image cleanup steps in apply script, got:\n%s", script)
+	}
+	if !(healthCheckIdx < oldIdsIdx && oldIdsIdx < rmiOldIdx && rmiOldIdx < pruneIdx && pruneIdx < okIdx) {
+		t.Fatalf("cleanup steps must execute only after health check passes and before UPGRADE_OK")
+	}
+}

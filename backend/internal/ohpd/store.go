@@ -116,6 +116,13 @@ type DiscoveryPlan struct {
 	Observations []DiscoveryEndpointObservation
 }
 
+// MetricStorageStats reports current database and metric snapshot table footprint.
+type MetricStorageStats struct {
+	DatabaseSizeBytes    int64
+	MetricTableSizeBytes int64
+	MetricSnapshotRows   int64
+}
+
 // DiscoveryApplyStats reports how many records were upserted during a discovery sync.
 type DiscoveryApplyStats struct {
 	ProjectsUpserted  int
@@ -332,6 +339,10 @@ type Store interface {
 	// Probe Ingestion & Freshness State Machine
 	IngestProbeReport(ctx context.Context, params IngestReportParams) (IngestReportResult, error)
 	SweepDisconnectedHosts(ctx context.Context, now time.Time, disconnectThreshold time.Duration) (int, error)
+	PruneMetricSnapshots(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+	GetMetricStorageStats(ctx context.Context) (MetricStorageStats, error)
+	GetMetricRetentionDaysOverride(ctx context.Context) (*int, error)
+	SetMetricRetentionDaysOverride(ctx context.Context, days int, now time.Time) error
 
 	// Host Reads
 	ListHosts(ctx context.Context, now time.Time) ([]protocol.ServerNode, error)

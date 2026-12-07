@@ -107,7 +107,8 @@ type MemStore struct {
 	claudeApprovals    map[string]*protocol.ClaudeApprovalDTO
 	claudeToolPolicies map[string]ClaudeToolPolicyRecord
 	claudeCommandRules map[string]*ClaudeCommandRuleRecord
-	onboarding         *SystemOnboardingRecord
+	onboarding               *SystemOnboardingRecord
+	metricRetentionDaysOv    *int
 	anomalies       []*memAnomaly
 	plugins        []protocol.PluginConfig
 	audits         []protocol.AuditLogEntry
@@ -473,6 +474,114 @@ func (m *MemStore) SweepDisconnectedHosts(_ context.Context, now time.Time, disc
 		}
 	}
 	return count, nil
+}
+
+func (m *MemStore) PruneMetricSnapshots(_ context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if batchSize <= 0 {
+		batchSize = 5000
+	}
+
+	type candidate struct {
+		hostID     string
+		idx        int
+		receivedAt time.Time
+	}
+	var candidates []candidate
+	for hostID, snaps := range m.snapshots {
+		if len(snaps) <= 1 {
+			continue
+		}
+		latestIdx := 0
+		for i := 1; i < len(snaps); i++ {
+			if !snaps[i].ReceivedAt.Before(snaps[latestIdx].ReceivedAt) {
+				latestIdx = i
+			}
+		}
+		for i, snap := range snaps {
+			if i == latestIdx {
+				continue
+			}
+			if snap.ReceivedAt.Before(cutoff) {
+				candidates = append(candidates, candidate{
+					hostID:     hostID,
+					idx:        i,
+					receivedAt: snap.ReceivedAt,
+				})
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].receivedAt.Equal(candidates[j].receivedAt) {
+			return candidates[i].receivedAt.Before(candidates[j].receivedAt)
+		}
+		if candidates[i].hostID != candidates[j].hostID {
+			return candidates[i].hostID < candidates[j].hostID
+		}
+		return candidates[i].idx < candidates[j].idx
+	})
+	if len(candidates) > batchSize {
+		candidates = candidates[:batchSize]
+	}
+
+	toDelete := make(map[string]map[int]struct{})
+	for _, c := range candidates {
+		if toDelete[c.hostID] == nil {
+			toDelete[c.hostID] = make(map[int]struct{})
+		}
+		toDelete[c.hostID][c.idx] = struct{}{}
+	}
+	for hostID, idxs := range toDelete {
+		old := m.snapshots[hostID]
+		kept := make([]memMetricSnapshot, 0, len(old)-len(idxs))
+		for i, snap := range old {
+			if _, drop := idxs[i]; !drop {
+				kept = append(kept, snap)
+			}
+		}
+		m.snapshots[hostID] = kept
+	}
+	return int64(len(candidates)), nil
+}
+
+func (m *MemStore) GetMetricStorageStats(_ context.Context) (MetricStorageStats, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var rows int64
+	for _, snaps := range m.snapshots {
+		rows += int64(len(snaps))
+	}
+	tableBytes := rows * 456
+	dbBytes := tableBytes + 8*1024*1024
+	return MetricStorageStats{
+		DatabaseSizeBytes:    dbBytes,
+		MetricTableSizeBytes: tableBytes,
+		MetricSnapshotRows:   rows,
+	}, nil
+}
+
+func (m *MemStore) GetMetricRetentionDaysOverride(_ context.Context) (*int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.metricRetentionDaysOv == nil {
+		return nil, nil
+	}
+	v := *m.metricRetentionDaysOv
+	return &v, nil
+}
+
+func (m *MemStore) SetMetricRetentionDaysOverride(_ context.Context, days int, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := days
+	m.metricRetentionDaysOv = &v
+	return nil
 }
 
 func (m *MemStore) buildServerNodeLocked(h *memHost, now time.Time) protocol.ServerNode {

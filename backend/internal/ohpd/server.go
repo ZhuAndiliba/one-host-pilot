@@ -88,6 +88,9 @@ func NewServer(cfg Config, store Store) *Server {
 	if cfg.SweepInterval <= 0 {
 		cfg.SweepInterval = deriveSweepInterval(cfg.DisconnectThreshold)
 	}
+	if cfg.MetricPruneInterval <= 0 {
+		cfg.MetricPruneInterval = DefaultMetricPruneInterval
+	}
 	if cfg.ReportIntervalSec <= 0 {
 		cfg.ReportIntervalSec = DefaultReportIntervalSec
 	}
@@ -165,6 +168,8 @@ func NewServer(cfg Config, store Store) *Server {
 	mux.HandleFunc("POST /api/v1/onboarding/complete", s.handleCompleteOnboarding)
 	mux.HandleFunc("POST /api/v1/onboarding/reopen", s.handleReopenOnboarding)
 	mux.HandleFunc("GET /api/v1/kernel/info", s.handleKernelInfo)
+	mux.HandleFunc("PUT /api/v1/system/metrics/retention", s.handleUpdateMetricRetention)
+	mux.HandleFunc("POST /api/v1/system/metrics/prune", s.handlePruneMetricSnapshots)
 	mux.HandleFunc("GET /api/v1/system/update-check", s.handleGetSystemUpdateCheck)
 	mux.HandleFunc("POST /api/v1/system/self-upgrade", s.handleSystemSelfUpgrade)
 	mux.HandleFunc("POST /api/v1/probe/report", s.handleProbeReport)
@@ -408,7 +413,56 @@ func (s *Server) SweepNow(ctx context.Context) (int, error) {
 	return s.store.SweepDisconnectedHosts(ctx, s.now().UTC(), s.cfg.DisconnectThreshold)
 }
 
-// StartSweeper runs the periodic background freshness sweeper until ctx is canceled.
+const (
+	metricPruneBatchSize  = 5000
+	metricPruneMaxBatches = 20
+)
+
+func (s *Server) effectiveMetricRetentionDays(ctx context.Context) (int, string) {
+	if s.store != nil {
+		if ov, err := s.store.GetMetricRetentionDaysOverride(ctx); err == nil && ov != nil {
+			days := *ov
+			if days < 0 {
+				days = 0
+			}
+			return days, "db"
+		}
+	}
+	if s.cfg.MetricRetentionDays < 0 {
+		return 0, "env"
+	}
+	return s.cfg.MetricRetentionDays, "env"
+}
+
+// PruneMetricsNow deletes expired host_metric_snapshots in bounded batches while
+// preserving the latest snapshot for every host.
+func (s *Server) PruneMetricsNow(ctx context.Context) (int64, error) {
+	retentionDays, _ := s.effectiveMetricRetentionDays(ctx)
+	if retentionDays <= 0 {
+		return 0, nil
+	}
+	cutoff := s.now().UTC().Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	var total int64
+	for i := 0; i < metricPruneMaxBatches; i++ {
+		if ctx.Err() != nil {
+			return total, ctx.Err()
+		}
+		batchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		deleted, err := s.store.PruneMetricSnapshots(batchCtx, cutoff, metricPruneBatchSize)
+		cancel()
+		total += deleted
+		if err != nil {
+			return total, err
+		}
+		if deleted < metricPruneBatchSize {
+			break
+		}
+	}
+	return total, nil
+}
+
+// StartSweeper runs the periodic background freshness sweeper and metric
+// snapshot retention pruner until ctx is canceled.
 func (s *Server) StartSweeper(ctx context.Context) {
 	ticker := time.NewTicker(s.cfg.SweepInterval)
 	go func() {
@@ -428,6 +482,50 @@ func (s *Server) StartSweeper(ctx context.Context) {
 				} else if n > 0 {
 					s.logger.Printf("ohpd sweeper marked %d host(s) disconnected (anomalies preserved)", n)
 				}
+			}
+		}
+	}()
+
+	pruneInterval := s.cfg.MetricPruneInterval
+	if pruneInterval <= 0 {
+		pruneInterval = DefaultMetricPruneInterval
+	}
+	initialDelay := 5 * time.Minute
+	if pruneInterval < initialDelay {
+		initialDelay = pruneInterval
+	}
+	go func() {
+		runPrune := func() {
+			pruneCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			days, _ := s.effectiveMetricRetentionDays(pruneCtx)
+			deleted, err := s.PruneMetricsNow(pruneCtx)
+			cancel()
+			if err != nil {
+				if ctx.Err() == nil {
+					s.logger.Printf("ohpd metric retention prune error: %v", err)
+				}
+			} else if deleted > 0 {
+				s.logger.Printf("ohpd metric retention pruned %d expired snapshot(s) (retention=%dd)", deleted, days)
+			}
+		}
+
+		delayTimer := time.NewTimer(initialDelay)
+		defer delayTimer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-delayTimer.C:
+			runPrune()
+		}
+
+		pruneTicker := time.NewTicker(pruneInterval)
+		defer pruneTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-pruneTicker.C:
+				runPrune()
 			}
 		}
 	}()

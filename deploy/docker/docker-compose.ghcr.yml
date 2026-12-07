@@ -1,9 +1,16 @@
 name: one-host-pilot
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   ohp-postgres:
     image: postgres:18-alpine
     container_name: ohp-postgres
+    logging: *default-logging
     env_file:
       - path: ${OHP_ENV_FILE:-.env}
         required: false
@@ -26,6 +33,7 @@ services:
   ohp-api:
     image: ghcr.io/zhuandiliba/one-host-pilot-api:${OHP_IMAGE_TAG:-latest}
     container_name: ohp-api
+    logging: *default-logging
     env_file:
       - path: ${OHP_ENV_FILE:-.env}
         required: false
@@ -36,6 +44,7 @@ services:
       OHP_DEFAULT_PROBE_SERVER_URL: ${OHP_DEFAULT_PROBE_SERVER_URL:-}
       OHP_CORS_ORIGINS: ${OHP_CORS_ORIGINS:-http://localhost:19113,http://127.0.0.1:19113}
       OHP_CLAUDE_RUNNER_SECRET: ${OHP_CLAUDE_RUNNER_SECRET:-}
+      OHP_METRIC_RETENTION_DAYS: ${OHP_METRIC_RETENTION_DAYS:-30}
       OHP_LISTEN_ADDR: 0.0.0.0:18090
       OHP_PROBE_LISTEN_ADDR: 0.0.0.0:19114
       OHP_LOCAL_HOST_ID: none
@@ -72,6 +81,7 @@ services:
   ohp-web:
     image: ghcr.io/zhuandiliba/one-host-pilot-web:${OHP_IMAGE_TAG:-latest}
     container_name: ohp-web
+    logging: *default-logging
     ports:
       - "${OHP_WEB_PORT:-19113}:80"
     depends_on:
@@ -97,10 +107,13 @@ services:
   ohp-claude:
     image: ghcr.io/zhuandiliba/one-host-pilot-claude:${OHP_IMAGE_TAG:-latest}
     container_name: ohp-claude
+    logging: *default-logging
+    mem_limit: ${OHP_CLAUDE_MEM_LIMIT:-768m}
     environment:
       PORT: "18095"
       HOME: /home/claude
       CLAUDE_WORKDIR: /workspace
+      NODE_OPTIONS: ${OHP_CLAUDE_NODE_OPTIONS:---max-old-space-size=384}
       OHP_CLAUDE_RUNNER_SECRET: ${OHP_CLAUDE_RUNNER_SECRET}
     volumes:
       - ./data/claude:/home/claude/.claude

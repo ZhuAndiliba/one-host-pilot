@@ -19,6 +19,8 @@ const (
 	DefaultStaleThreshold      = 120 * time.Second
 	DefaultDisconnectThreshold = 180 * time.Second
 	DefaultReportIntervalSec   = 15
+	DefaultMetricRetentionDays = 30
+	DefaultMetricPruneInterval = 1 * time.Hour
 	DefaultSessionTTL          = 168 * time.Hour // 7 days
 	DefaultMasterSSHPubkeyPath = "/etc/ohp/ssh/ohp_ed25519.pub"
 	DefaultMasterSSHKeyPath    = "/etc/ohp/ssh/ohp_ed25519"
@@ -41,6 +43,8 @@ type Config struct {
 	StaleThreshold        time.Duration
 	DisconnectThreshold   time.Duration
 	SweepInterval         time.Duration
+	MetricRetentionDays   int
+	MetricPruneInterval   time.Duration
 	ReportIntervalSec     int
 	CORSAllowedOrigins    []string
 	MasterSSHPubkeyPath   string
@@ -77,6 +81,8 @@ func DefaultConfig() Config {
 		StaleThreshold:      DefaultStaleThreshold,
 		DisconnectThreshold: DefaultDisconnectThreshold,
 		SweepInterval:       10 * time.Second,
+		MetricRetentionDays: DefaultMetricRetentionDays,
+		MetricPruneInterval: DefaultMetricPruneInterval,
 		ReportIntervalSec:   DefaultReportIntervalSec,
 		CORSAllowedOrigins: []string{
 			"http://localhost:19113",
@@ -103,6 +109,8 @@ func DefaultConfig() Config {
 //   - OHP_STALE_THRESHOLD_SEC or OHP_STALE_THRESHOLD (default 120s)
 //   - OHP_DISCONNECT_THRESHOLD_SEC or OHP_DISCONNECT_THRESHOLD (default 180s)
 //   - OHP_SWEEP_INTERVAL_SEC or OHP_SWEEP_INTERVAL (auto-derived if unset)
+//   - OHP_METRIC_RETENTION_DAYS (default 30; 0 disables automatic pruning)
+//   - OHP_METRIC_PRUNE_INTERVAL_SEC or OHP_METRIC_PRUNE_INTERVAL (default 1h)
 //   - OHP_REPORT_INTERVAL_SEC (default 15)
 //   - OHP_CORS_ORIGINS (comma-separated, default http://localhost:19113,http://127.0.0.1:19113,http://localhost:5173,http://127.0.0.1:5173)
 func LoadConfigFromEnv() (Config, error) {
@@ -187,6 +195,20 @@ func LoadConfigFromEnv() (Config, error) {
 		cfg.SweepInterval = d
 	} else {
 		cfg.SweepInterval = deriveSweepInterval(cfg.DisconnectThreshold)
+	}
+
+	if v := strings.TrimSpace(os.Getenv("OHP_METRIC_RETENTION_DAYS")); v != "" {
+		days, err := strconv.Atoi(v)
+		if err != nil || days < 0 {
+			return cfg, fmt.Errorf("invalid OHP_METRIC_RETENTION_DAYS=%q", v)
+		}
+		cfg.MetricRetentionDays = days
+	}
+
+	if d, ok, err := parseDurationEnv("OHP_METRIC_PRUNE_INTERVAL_SEC", "OHP_METRIC_PRUNE_INTERVAL"); err != nil {
+		return cfg, err
+	} else if ok {
+		cfg.MetricPruneInterval = d
 	}
 
 	if v := strings.TrimSpace(os.Getenv("OHP_REPORT_INTERVAL_SEC")); v != "" {

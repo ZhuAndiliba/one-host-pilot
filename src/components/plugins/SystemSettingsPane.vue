@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Database,
   ExternalLink,
   Eye,
   EyeOff,
@@ -15,10 +16,12 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
 } from 'lucide-vue-next'
 import ClaudePermissionsCenter from '@/components/claude/ClaudePermissionsCenter.vue'
 import { InkCard } from '@/components/looseleaf'
-import { Badge, Button, Input } from '@/components/ui'
+import { Badge, Button, Dialog, Input, Select } from '@/components/ui'
+import { ohpApi } from '@/lib/api'
 import { formatFullLocalTime } from '@/components/host/hostFormat'
 import { useClaudeStore } from '@/stores/claude'
 import { useOnboardingStore } from '@/stores/onboarding'
@@ -249,6 +252,115 @@ function handleBatchUpgradeProbes() {
       await updateStore.upgradeAllEligibleProbes()
     },
   })
+}
+
+// ==================== Group 4b: 数据保留与存储 ====================
+const BASE_RETENTION_OPTIONS = [
+  { value: '7', label: '7 天（小盘推荐）' },
+  { value: '14', label: '14 天' },
+  { value: '30', label: '30 天（默认）' },
+  { value: '90', label: '90 天' },
+  { value: '180', label: '180 天' },
+  { value: '365', label: '365 天' },
+  { value: '0', label: '不自动清理（永久保留）' },
+]
+
+const retentionDraft = ref('30')
+const retentionTouched = ref(false)
+const retentionSaving = ref(false)
+const retentionFeedback = ref<string | null>(null)
+const retentionError = ref<string | null>(null)
+const pruneDialogOpen = ref(false)
+const pruningSnapshots = ref(false)
+
+watch(
+  () => props.kernelInfo?.metricRetentionDays,
+  (days) => {
+    if (typeof days !== 'number' || retentionTouched.value) return
+    retentionDraft.value = String(days)
+  },
+  { immediate: true },
+)
+
+const retentionSelectOptions = computed(() => {
+  const cur = props.kernelInfo?.metricRetentionDays
+  if (
+    typeof cur === 'number' &&
+    !BASE_RETENTION_OPTIONS.some((opt) => opt.value === String(cur))
+  ) {
+    return [
+      ...BASE_RETENTION_OPTIONS,
+      { value: String(cur), label: `${cur} 天（当前自定义）` },
+    ]
+  }
+  return BASE_RETENTION_OPTIONS
+})
+
+const effectiveRetentionDays = computed(() => props.kernelInfo?.metricRetentionDays ?? 30)
+
+const retentionDirty = computed(
+  () => String(effectiveRetentionDays.value) !== retentionDraft.value,
+)
+
+function formatStorageBytes(bytes: number | undefined): string {
+  const n = typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 ? bytes : 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+async function handleSaveMetricRetention() {
+  retentionError.value = null
+  retentionFeedback.value = null
+  const days = Number.parseInt(retentionDraft.value, 10)
+  if (!Number.isInteger(days) || days < 0 || days > 3650) {
+    retentionError.value = '保留天数需为 0 到 3650 之间的整数。'
+    return
+  }
+  retentionSaving.value = true
+  try {
+    const resp = await ohpApi.updateMetricRetention(days)
+    if (resp.auditLog) {
+      opsStore.upsertAuditLogLocal(resp.auditLog)
+    }
+    retentionTouched.value = false
+    retentionDraft.value = String(resp.metricRetentionDays)
+    retentionFeedback.value =
+      resp.metricRetentionDays === 0
+        ? '已关闭历史采样自动清理。'
+        : `已保存：历史采样保留 ${resp.metricRetentionDays} 天（每小时自动分批清理）。`
+    opsStore.setFeedback('success', retentionFeedback.value)
+    emit('refresh-kernel')
+  } catch (err) {
+    retentionError.value = err instanceof Error ? err.message : '保存采样保留策略失败'
+  } finally {
+    retentionSaving.value = false
+  }
+}
+
+async function handleConfirmPruneSnapshots() {
+  retentionError.value = null
+  retentionFeedback.value = null
+  pruningSnapshots.value = true
+  try {
+    const resp = await ohpApi.pruneMetricSnapshots(true)
+    if (resp.auditLog) {
+      opsStore.upsertAuditLogLocal(resp.auditLog)
+    }
+    pruneDialogOpen.value = false
+    retentionFeedback.value =
+      resp.deletedRows > 0
+        ? `已清理 ${resp.deletedRows.toLocaleString()} 条过期采样，当前剩余 ${resp.metricSnapshotRows.toLocaleString()} 条（数据库 ${formatStorageBytes(resp.databaseSizeBytes)}）。`
+        : `当前暂无超过 ${resp.retentionDays} 天的过期采样（共 ${resp.metricSnapshotRows.toLocaleString()} 条）。`
+    opsStore.setFeedback('success', retentionFeedback.value)
+    emit('refresh-kernel')
+  } catch (err) {
+    pruneDialogOpen.value = false
+    retentionError.value = err instanceof Error ? err.message : '清理过期采样失败'
+  } finally {
+    pruningSnapshots.value = false
+  }
 }
 </script>
 
@@ -907,13 +1019,136 @@ function handleBatchUpgradeProbes() {
           </div>
         </InkCard>
 
+        <!-- Data Retention & Storage Card -->
+        <InkCard seed="settings-group-retention" density="crisp" padding="md">
+          <div class="space-y-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <Database class="h-4 w-4 text-ink-muted" aria-hidden="true" />
+                <span class="text-[13px] font-medium text-ink">数据保留与存储</span>
+                <Badge
+                  v-if="kernelInfo"
+                  :variant="kernelInfo.metricRetentionSource === 'db' ? 'secondary' : 'outline'"
+                  size="xs"
+                  class="shrink-0 whitespace-nowrap"
+                >
+                  {{ kernelInfo.metricRetentionSource === 'db' ? '界面自定义' : '环境变量默认' }}
+                </Badge>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                class="shrink-0 whitespace-nowrap"
+                :disabled="!kernelInfo || effectiveRetentionDays <= 0 || pruningSnapshots"
+                @click="pruneDialogOpen = true"
+              >
+                <Loader2 v-if="pruningSnapshots" class="h-3 w-3 animate-spin" />
+                <Trash2 v-else class="h-3 w-3" />
+                <span>{{ pruningSnapshots ? '清理中…' : '立即清理过期采样' }}</span>
+              </Button>
+            </div>
+
+            <dl
+              v-if="kernelInfo"
+              class="grid grid-cols-1 gap-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2.5 text-xs sm:grid-cols-3"
+            >
+              <div class="min-w-0">
+                <dt class="text-[11px] text-ink-faint">数据库总大小</dt>
+                <dd class="font-mono-num mt-0.5 font-medium text-ink">
+                  {{ formatStorageBytes(kernelInfo.databaseSizeBytes) }}
+                </dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="text-[11px] text-ink-faint">历史采样表</dt>
+                <dd class="font-mono-num mt-0.5 font-medium text-ink">
+                  {{ formatStorageBytes(kernelInfo.metricTableSizeBytes) }}
+                  <span class="text-[11px] font-normal text-ink-muted">
+                    ({{ kernelInfo.metricSnapshotRows.toLocaleString() }} 条)
+                  </span>
+                </dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="text-[11px] text-ink-faint">自动清理策略</dt>
+                <dd class="font-mono-num mt-0.5 font-medium text-ink">
+                  {{
+                    effectiveRetentionDays > 0
+                      ? `保留 ${effectiveRetentionDays} 天（每小时分批清理）`
+                      : '已关闭（永久保留）'
+                  }}
+                </dd>
+              </div>
+            </dl>
+
+            <div class="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+              <div class="min-w-0 flex-1 space-y-0.5">
+                <div class="text-xs font-medium text-ink">历史采样保留天数</div>
+                <p class="text-[11px] text-ink-muted">
+                  定期清理超期监控采样以控制磁盘占用，始终保留每台主机的最新快照（含断联主机）。
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-2">
+                <Select
+                  :model-value="retentionDraft"
+                  :options="retentionSelectOptions"
+                  size="sm"
+                  aria-label="选择历史采样保留天数"
+                  class="min-w-[172px]"
+                  @update:model-value="
+                    (val) => {
+                      retentionDraft = val
+                      retentionTouched = true
+                      retentionError = null
+                      retentionFeedback = null
+                    }
+                  "
+                />
+                <Button
+                  size="xs"
+                  :disabled="!retentionDirty || retentionSaving"
+                  class="shrink-0 whitespace-nowrap"
+                  @click="handleSaveMetricRetention"
+                >
+                  <Loader2 v-if="retentionSaving" class="h-3 w-3 animate-spin" />
+                  <span>{{ retentionSaving ? '保存中…' : '保存' }}</span>
+                </Button>
+              </div>
+            </div>
+
+            <p v-if="retentionError" class="text-[11px] text-status-danger">
+              {{ retentionError }}
+            </p>
+            <p v-else-if="retentionFeedback" class="text-[11px] text-status-ok">
+              {{ retentionFeedback }}
+            </p>
+          </div>
+        </InkCard>
+
+        <Dialog
+          :open="pruneDialogOpen"
+          title="确认清理过期历史采样"
+          :description="`将立即删除超过 ${effectiveRetentionDays} 天的历史监控采样记录。每台主机的最新快照会始终保留，断联主机状态不受影响。`"
+          tone="warn"
+          size="sm"
+          confirm-text="确认清理"
+          :confirm-loading="pruningSnapshots"
+          audit-note="该操作将写入系统操作记录。"
+          @update:open="pruneDialogOpen = $event"
+          @confirm="handleConfirmPruneSnapshots"
+        >
+          <p class="text-xs leading-relaxed text-ink-2">
+            当前历史采样表共有
+            <strong class="font-mono-num text-ink">{{ (kernelInfo?.metricSnapshotRows ?? 0).toLocaleString() }}</strong>
+            条记录（占 <strong class="font-mono-num text-ink">{{ formatStorageBytes(kernelInfo?.metricTableSizeBytes) }}</strong>）。清理按小批次执行，不会中断探针上报或面板访问。
+          </p>
+        </Dialog>
+
         <!-- Compact Runtime Info Readout (low-frequency diagnostic) -->
         <InkCard seed="settings-group-runtime" density="subtle" padding="sm">
           <div class="space-y-2">
             <div class="text-xs font-medium text-ink-muted">运行信息</div>
             <dl
               v-if="kernelInfo"
-              class="grid grid-cols-1 gap-x-6 gap-y-2 text-xs sm:grid-cols-3"
+              class="grid grid-cols-1 gap-x-6 gap-y-2 text-xs sm:grid-cols-2 lg:grid-cols-4"
             >
               <div class="min-w-0">
                 <dt class="text-[11px] text-ink-faint">服务监听地址</dt>
@@ -925,6 +1160,12 @@ function handleBatchUpgradeProbes() {
                 <dt class="text-[11px] text-ink-faint">心跳 · 旧样本 · 断联</dt>
                 <dd class="font-mono-num mt-0.5 whitespace-nowrap font-medium text-ink">
                   {{ kernelInfo.reportIntervalSec }}s · {{ kernelInfo.staleThresholdSec }}s · {{ kernelInfo.disconnectThresholdSec }}s
+                </dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="text-[11px] text-ink-faint">历史采样保留</dt>
+                <dd class="font-mono-num mt-0.5 whitespace-nowrap font-medium text-ink">
+                  {{ effectiveRetentionDays > 0 ? `${effectiveRetentionDays} 天` : '不自动清理' }}
                 </dd>
               </div>
               <div class="min-w-0">

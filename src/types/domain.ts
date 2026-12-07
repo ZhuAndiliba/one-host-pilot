@@ -765,6 +765,30 @@ export interface KernelInfoResponse {
   availableArtifacts: string[]
   listenAddr: string
   defaultProbeServerUrl?: string
+  metricRetentionDays: number
+  metricRetentionSource: 'db' | 'env' | string
+  envMetricRetentionDays: number
+  databaseSizeBytes: number
+  metricTableSizeBytes: number
+  metricSnapshotRows: number
+}
+
+export interface UpdateMetricRetentionResponse {
+  ok: boolean
+  metricRetentionDays: number
+  metricRetentionSource: 'db' | 'env' | string
+  envMetricRetentionDays: number
+  auditLog: AuditLogEntry
+}
+
+export interface PruneMetricSnapshotsResponse {
+  ok: boolean
+  deletedRows: number
+  retentionDays: number
+  databaseSizeBytes: number
+  metricTableSizeBytes: number
+  metricSnapshotRows: number
+  auditLog: AuditLogEntry
 }
 
 export interface PluginSettingsDTO {

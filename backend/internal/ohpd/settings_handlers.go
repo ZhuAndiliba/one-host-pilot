@@ -236,6 +236,12 @@ func (s *Server) handleKernelInfo(w http.ResponseWriter, r *http.Request) {
 		listenAddr = DefaultListenAddr
 	}
 
+	retentionDays, retentionSource := s.effectiveMetricRetentionDays(r.Context())
+	storageStats, statsErr := s.store.GetMetricStorageStats(r.Context())
+	if statsErr != nil {
+		s.logger.Printf("ohpd warn: get metric storage stats failed: %v", statsErr)
+	}
+
 	writeJSON(w, http.StatusOK, protocol.KernelInfoResponse{
 		Version:                Version,
 		MasterPublicKey:        pubKey,
@@ -246,6 +252,136 @@ func (s *Server) handleKernelInfo(w http.ResponseWriter, r *http.Request) {
 		AvailableArtifacts:     s.listAvailableArtifacts(),
 		ListenAddr:             listenAddr,
 		DefaultProbeServerURL:  s.effectiveProbeServerURL(),
+		MetricRetentionDays:    retentionDays,
+		MetricRetentionSource:  retentionSource,
+		EnvMetricRetentionDays: s.cfg.MetricRetentionDays,
+		DatabaseSizeBytes:      storageStats.DatabaseSizeBytes,
+		MetricTableSizeBytes:   storageStats.MetricTableSizeBytes,
+		MetricSnapshotRows:     storageStats.MetricSnapshotRows,
+	})
+}
+
+func (s *Server) handleUpdateMetricRetention(w http.ResponseWriter, r *http.Request) {
+	var req protocol.UpdateMetricRetentionRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.RetentionDays < 0 || req.RetentionDays > 3650 {
+		writeError(w, http.StatusBadRequest, "历史采样保留天数需在 0 到 3650 之间（0 表示不自动清理）")
+		return
+	}
+
+	now := s.now().UTC()
+	actor := strings.TrimSpace(req.Actor)
+	if actor == "" {
+		actor = "admin"
+	}
+
+	if err := s.store.SetMetricRetentionDaysOverride(r.Context(), req.RetentionDays, now); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("保存历史采样保留天数失败：%v", err))
+		return
+	}
+
+	detail := fmt.Sprintf("已将历史采样保留天数更新为 %d 天（后台每小时自动分批清理，保留每台主机最新快照）。", req.RetentionDays)
+	if req.RetentionDays == 0 {
+		detail = "已关闭历史采样自动清理（保留天数设为 0）。"
+	}
+	auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
+		ID:              NewID("aud"),
+		CreatedAt:       now,
+		Actor:           actor,
+		TargetType:      "system",
+		TargetLabel:     "历史采样保留策略",
+		Action:          "metric_retention_update",
+		Result:          protocol.AuditResultSuccess,
+		Detail:          detail,
+		ViaConfirmation: true,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("写入审计日志失败：%v", err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, protocol.UpdateMetricRetentionResponse{
+		OK:                     true,
+		MetricRetentionDays:    req.RetentionDays,
+		MetricRetentionSource:  "db",
+		EnvMetricRetentionDays: s.cfg.MetricRetentionDays,
+		AuditLog:               auditEntry,
+	})
+}
+
+func (s *Server) handlePruneMetricSnapshots(w http.ResponseWriter, r *http.Request) {
+	var req protocol.PruneMetricSnapshotsRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	now := s.now().UTC()
+	actor := strings.TrimSpace(req.Actor)
+	if actor == "" {
+		actor = "admin"
+	}
+
+	if !req.ViaConfirmation {
+		_, _ = s.store.AppendAuditLog(r.Context(), AuditLogInput{
+			ID:              NewID("aud"),
+			CreatedAt:       now,
+			Actor:           actor,
+			TargetType:      "system",
+			TargetLabel:     "历史采样数据",
+			Action:          "metric_snapshots_prune",
+			Result:          protocol.AuditResultBlocked,
+			Detail:          "执行「清理过期历史采样」前需要完成二次确认，本次操作已取消。",
+			ViaConfirmation: false,
+		})
+		writeError(w, http.StatusBadRequest, "执行清理过期历史采样前需要完成二次确认")
+		return
+	}
+
+	retentionDays, _ := s.effectiveMetricRetentionDays(r.Context())
+	if retentionDays <= 0 {
+		writeError(w, http.StatusBadRequest, "当前已关闭自动清理（保留天数为 0），请先设置保留天数后再执行清理")
+		return
+	}
+
+	deleted, err := s.PruneMetricsNow(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("清理过期历史采样失败：%v", err))
+		return
+	}
+
+	storageStats, statsErr := s.store.GetMetricStorageStats(r.Context())
+	if statsErr != nil {
+		s.logger.Printf("ohpd warn: refresh metric storage stats after prune failed: %v", statsErr)
+	}
+
+	detail := fmt.Sprintf("已清理 %d 条超过 %d 天的过期历史采样（保留每台主机最新快照），当前剩余 %d 条。", deleted, retentionDays, storageStats.MetricSnapshotRows)
+	auditEntry, err := s.store.AppendAuditLog(r.Context(), AuditLogInput{
+		ID:              NewID("aud"),
+		CreatedAt:       now,
+		Actor:           actor,
+		TargetType:      "system",
+		TargetLabel:     "历史采样数据",
+		Action:          "metric_snapshots_prune",
+		Result:          protocol.AuditResultSuccess,
+		Detail:          detail,
+		ViaConfirmation: true,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("写入审计日志失败：%v", err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, protocol.PruneMetricSnapshotsResponse{
+		OK:                   true,
+		DeletedRows:          deleted,
+		RetentionDays:        retentionDays,
+		DatabaseSizeBytes:    storageStats.DatabaseSizeBytes,
+		MetricTableSizeBytes: storageStats.MetricTableSizeBytes,
+		MetricSnapshotRows:   storageStats.MetricSnapshotRows,
+		AuditLog:             auditEntry,
 	})
 }
 

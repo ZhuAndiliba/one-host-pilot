@@ -334,6 +334,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   host_ssh_config_save: '保存主控 SSH 接入配置',
   probe_remote_upgrade: '远程升级被管机探针',
   system_self_upgrade: '一键更新主控 Docker',
+  metric_retention_update: '修改历史采样保留天数',
+  metric_snapshots_prune: '清理过期历史采样',
   plugin_settings_save: '保存全局插件配置',
   auth_login: '管理密钥登录',
   auth_logout: '退出管理登录',

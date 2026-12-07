@@ -145,8 +145,8 @@ func runServe(args []string) error {
 
 	errCh := make(chan error, 2)
 	go func() {
-		log.Printf("ohpd %s listening on %s (auth=%t stale=%s disconnect=%s sweep=%s)",
-			ohpd.Version, cfg.ListenAddr, strings.TrimSpace(cfg.AdminKey) != "", cfg.StaleThreshold, cfg.DisconnectThreshold, cfg.SweepInterval)
+		log.Printf("ohpd %s listening on %s (auth=%t stale=%s disconnect=%s sweep=%s retention=%dd)",
+			ohpd.Version, cfg.ListenAddr, strings.TrimSpace(cfg.AdminKey) != "", cfg.StaleThreshold, cfg.DisconnectThreshold, cfg.SweepInterval, cfg.MetricRetentionDays)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

@@ -482,6 +482,87 @@ func (s *PGStore) SweepDisconnectedHosts(ctx context.Context, now time.Time, dis
 	return count, nil
 }
 
+// PruneMetricSnapshots deletes up to batchSize expired metric snapshots older than cutoff
+// while always preserving at least the latest snapshot per host (including disconnected hosts).
+func (s *PGStore) PruneMetricSnapshots(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = 5000
+	}
+	tag, err := s.pool.Exec(ctx, `
+		WITH latest_per_host AS (
+			SELECT latest.id
+			FROM hosts h
+			CROSS JOIN LATERAL (
+				SELECT id
+				FROM host_metric_snapshots
+				WHERE host_id = h.id
+				ORDER BY received_at DESC, id DESC
+				LIMIT 1
+			) latest
+		)
+		DELETE FROM host_metric_snapshots
+		WHERE id IN (
+			SELECT s.id
+			FROM host_metric_snapshots s
+			WHERE s.received_at < $1
+			  AND s.id NOT IN (SELECT id FROM latest_per_host)
+			ORDER BY s.received_at ASC
+			LIMIT $2
+		)
+	`, cutoff.UTC(), batchSize)
+	if err != nil {
+		return 0, fmt.Errorf("prune metric snapshots: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// GetMetricStorageStats returns current PostgreSQL database size and host_metric_snapshots footprint.
+func (s *PGStore) GetMetricStorageStats(ctx context.Context) (MetricStorageStats, error) {
+	var stats MetricStorageStats
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(pg_database_size(current_database()), 0)::bigint,
+			COALESCE(pg_total_relation_size('host_metric_snapshots'), 0)::bigint,
+			COALESCE((SELECT COUNT(*) FROM host_metric_snapshots), 0)::bigint
+	`).Scan(&stats.DatabaseSizeBytes, &stats.MetricTableSizeBytes, &stats.MetricSnapshotRows)
+	if err != nil {
+		return stats, fmt.Errorf("get metric storage stats: %w", err)
+	}
+	return stats, nil
+}
+
+// GetMetricRetentionDaysOverride returns the DB-persisted retention override (nil if unset).
+func (s *PGStore) GetMetricRetentionDaysOverride(ctx context.Context) (*int, error) {
+	var val *int
+	err := s.pool.QueryRow(ctx, `
+		SELECT metric_retention_days
+		FROM system_onboarding
+		WHERE id = 1
+	`).Scan(&val)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get metric retention override: %w", err)
+	}
+	return val, nil
+}
+
+// SetMetricRetentionDaysOverride persists the UI-configured retention days in system_onboarding.
+func (s *PGStore) SetMetricRetentionDaysOverride(ctx context.Context, days int, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO system_onboarding (id, metric_retention_days, updated_at)
+		VALUES (1, $1, $2)
+		ON CONFLICT (id) DO UPDATE
+		SET metric_retention_days = EXCLUDED.metric_retention_days,
+		    updated_at = EXCLUDED.updated_at
+	`, days, now.UTC())
+	if err != nil {
+		return fmt.Errorf("set metric retention override: %w", err)
+	}
+	return nil
+}
+
 // ListHosts returns all registered hosts with latest metrics, active anomalies,
 // active credential ID, and hosted project counts.
 func (s *PGStore) ListHosts(ctx context.Context, now time.Time) ([]protocol.ServerNode, error) {
